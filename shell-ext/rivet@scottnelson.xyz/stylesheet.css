@@ -62,3 +62,7 @@
 .rivet-menu .popup-menu-item { font-size: 14px; color: #e6e1d8; padding: 8px 18px; }
 .rivet-menu .popup-menu-item:hover,
 .rivet-menu .popup-menu-item:focus { color: #ffffff; }
+
+/* A see-through top bar with dark text (e.g. Kiwi's panel transparency over a light wallpaper): the black shadow
+   above is made for a dark bar and smudges dark text, so drop it there. */
+#panel.kiwi-panel-dark-text .rivet-count { text-shadow: none; }
