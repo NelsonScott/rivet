@@ -30,6 +30,8 @@
 # against qa/fake-flatpak.sh, and checks that the fake collector never ran. Every scenario gets
 # that fake as `flatpak` (Steam running unless the scratch state.json says otherwise), so no run
 # ever asks the real Steam.
+# "flatpak-groups" (2026-12-07) checks the Flatpak section's grouping (qa/driver-flatpak.js on
+# qa/flatpak-groups-state.py); "flatpak-real" shoots it on THIS box's state.json.
 # warn/fail/crash also open
 # "Show details" and save PNGs of the real WebKit view to $OUT/shots/. After each run
 # it measures the app's CPU while idle: the 2026-09-18 bug was the main loop spinning
@@ -37,7 +39,7 @@
 set -u
 . "$(dirname "$(readlink -f "$0")")/qa/private-runtime.sh"   # own runtime dir: keeps the live document portal
 OUT=${1:-/tmp/rivet-e2e}; mkdir -p "$OUT/shots"; shift || true
-SCENARIOS=${*:-ok warn fail crash held doctor recheck other other-row other-bulk other-remove other-fix other-tick other-tick-fail other-tick-only other-hacore other-hacore-none looks abuse abuse-noclaude second-instance release steam}
+SCENARIOS=${*:-ok warn fail crash held doctor recheck other other-row other-bulk other-remove other-fix other-tick other-tick-fail other-tick-only other-hacore other-hacore-none looks abuse abuse-noclaude second-instance release steam flatpak-groups}
 HERE=$(dirname "$(readlink -f "$0")")
 
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$OUT/shell.log" 2>&1 &
@@ -86,6 +88,14 @@ for SC in $SCENARIOS; do
     # would only reach qa/fake-apply.py anyway)
     DRIVER=$HERE/qa/driver-other.js; LIMIT=60
     mkdir -p "$QAHOME/.local/state/rivet"; cp "$HOME/.local/state/rivet/state.json" "$QAHOME/.local/state/rivet/"
+  fi
+  if [ "$SC" = flatpak-groups ] || [ "$SC" = flatpak-real ]; then
+    # 2026-12-07: the Flatpak section's grouping (qa/driver-flatpak.js): every NVIDIA driver runtime
+    # in one row, a runtime with its .Locale and its user/system twin in one row. Looks only.
+    # flatpak-real: THIS box's state.json, shots only (the driver's counts are the fixture's).
+    DRIVER=$HERE/qa/driver-flatpak.js; LIMIT=80
+    if [ "$SC" = flatpak-real ]; then mkdir -p "$QAHOME/.local/state/rivet"; cp "$HOME/.local/state/rivet/state.json" "$QAHOME/.local/state/rivet/"
+    else python3 "$HERE/qa/flatpak-groups-state.py" "$QAHOME/.local/state/rivet/state.json"; fi
   fi
   if [ "$SC" = looks ]; then
     # 2026-10-31: every look x light/dark through Preferences > Look, painted-contrast scan, g y, type size
@@ -272,6 +282,7 @@ for SC in $SCENARIOS; do
     echo "$SC: bridge ran the core install with --confirmed $n time(s) (want 1)"; [ "$n" = 1 ] || EXTRA=bad
     if python3 -c "import json,sys; r=[p for m,p in json.load(open(sys.argv[1])) if m=='POST']; print('$SC: fake HA got POSTs:', r); sys.exit(r != ['/api/config/core/check_config','/api/services/update/install'])" "$QAHOME/.local/state/rivet/fake-ha-requests.json"; then :; else EXTRA=bad; fi ;;
   esac
+  if [ "$SC" = flatpak-groups ]; then grep -q '\[QA\] flatpak-groups: FAIL' "$LOG" && EXTRA=bad; fi
   if [ "$SC" = other-bulk ]; then
     n=$(grep -c "other restart: .*--ha-restart" "$LOG")
     echo "$SC: bridge restarted Home Assistant $n time(s) (want 1)"; [ "$n" = 1 ] || EXTRA=bad

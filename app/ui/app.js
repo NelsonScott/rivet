@@ -379,13 +379,36 @@
       for (const it of g.items || []) {
         const id = 'cluster:' + clusterKey(it);
         let c = _clusters.get(id);
-        if (!c) { c = { id, group: g.id, members: [] }; _clusters.set(id, c); }
-        c.members.push(it);          // document order (the collector lists a cluster's packages together)
+        if (!c) { c = { id, group: g.id, members: [], twins: [], kind: clusterKind(it) }; _clusters.set(id, c); }
+        // One ref installed for the user AND system-wide arrives as two items with one id:
+        // one member (one checkbox, the plan carries ids), the twin only adds its download.
+        if (c.members.some(m => m.id === it.id)) c.twins.push(it);
+        else c.members.push(it);     // document order (the collector lists a cluster's packages together)
       }
     }
   }
-  const CLUSTERED_GROUPS = new Set(['dnf']);
+  const CLUSTERED_GROUPS = new Set(['dnf', 'flatpak']);
+  const ROUTINE_GROUPS = new Set(['dnf']);     // Flatpak rows are apps people know: grouped, never folded away
+  // Flatpak (UI only, 2026-12-07): every NVIDIA driver runtime (GL + GL32, each driver
+  // version) is one row, and a ref is one row with its .Locale extension and its twin in
+  // the other installation. Anything else stays a row of its own.
+  const NVIDIA_GL_RE = /^org\.freedesktop\.Platform\.(GL32|GL)\.nvidia-(\d+(?:-\d+)*)$/;
+  function nvidiaGl(it) {
+    const m = NVIDIA_GL_RE.exec(String((it && it.name) || ''));
+    return m ? { bits: m[1] === 'GL32' ? '32-bit' : '64-bit', version: m[2].replace(/-/g, '.') } : null;
+  }
+  function clusterKind(it) { return it.source !== 'flatpak' ? 'dnf' : nvidiaGl(it) ? 'nvidia' : 'flatpak'; }
+  function flatpakKey(it) {
+    if (nvidiaGl(it)) return 'flatpak:nvidia-gl';
+    const branch = String(it.ref || it.id || '').split('/').pop();
+    return `flatpak:${String(it.name || '').replace(/\.Locale$/, '')}:${branch}`;
+  }
+  function memberName(it) {
+    const nv = nvidiaGl(it);
+    return nv ? `${nv.version} · ${nv.bits}` : (it.display_name || it.name);
+  }
   function clusterKey(it) {
+    if (it.source === 'flatpak') return flatpakKey(it);
     const a = it.advisory;
     if (a && a.id) return 'adv:' + a.id;
     return `${it.source}:${String(it.name || '').split(/[-_]/)[0].toLowerCase()}:${it.to}`;
@@ -425,10 +448,12 @@
     const security = ms.some(isSecurity);
     return {
       rep: sorted[0], sorted, crit, risk, badge, reboot, blocked, security,
-      size: ms.reduce((s, it) => s + (it.size_bytes || 0), 0),
+      size: ms.concat(c.twins || []).reduce((s, it) => s + (it.size_bytes || 0), 0),
       sameTo: ms.every(it => it.to === ms[0].to), sameFrom: ms.every(it => it.from === ms[0].from),
-      routine: !crit && risk === 'green' && !badge && !reboot && !blocked && !security,
-      name: familyName(ms),
+      routine: ROUTINE_GROUPS.has(c.group) && !crit && risk === 'green' && !badge && !reboot && !blocked && !security,
+      name: c.kind === 'nvidia' ? 'NVIDIA driver for Flatpak apps'
+        : c.kind === 'flatpak' ? (b => b.display_name || b.name)(ms.find(it => !/\.Locale$/.test(it.name || '')) || ms[0])
+        : familyName(ms),
     };
   }
   // What a checkbox id stands for: an item, every member of a cluster, or every routine
@@ -1542,7 +1567,9 @@
   function renderCluster(x, q) {
     const { c, info } = x;
     if (c.members.length === 1) return renderRow(c.members[0]);
-    const rep = info.rep;
+    const nvidia = c.kind === 'nvidia', fp = c.kind !== 'dnf';
+    // the row speaks for the thing itself, not for its translations
+    const rep = c.kind === 'flatpak' ? (sortItems(c.members.filter(it => !/\.Locale$/.test(it.name || '')))[0] || info.rep) : info.rep;
     const pool = c.members.filter(selectable);
     const on = pool.length > 0 && pool.every(it => state.selected.has(it.id));
     const mixed = !on && pool.some(it => state.selected.has(it.id));
@@ -1550,17 +1577,25 @@
     const listOpen = state.openClusters.has(c.id) || (!!q && x.hit.length > 0);   // member list; a filter hit opens it
     const label = riskLabel(rep);
     const n = c.members.length;
-    const ver = info.sameFrom && info.sameTo ? verHtml(rep)
+    const drivers = nvidia ? [...new Set(c.members.map(it => nvidiaGl(it).version))] : [];
+    const ver = nvidia ? (drivers.length === 1 ? esc(drivers[0]) : `${drivers.length} driver versions`)
+      : fp || (info.sameFrom && info.sameTo) ? verHtml(rep)
       : info.sameTo ? `→ ${esc(rep.to)}` : `${n} versions`;
-    const members = sortItems(q ? x.hit : c.members);
+    const noun = nvidia ? 'runtimes' : fp ? 'parts' : 'packages';
+    // Two triage answers (64-bit, 32-bit) sit behind the NVIDIA row, so it gets one line of its own.
+    const verdict = nvidia
+      ? `Flatpak's own copies of the NVIDIA driver, 64-bit and 32-bit${drivers.length > 1 ? `, for ${drivers.length} driver versions` : ''}. Apps and Steam use the one that matches the driver on this PC.`
+      : (rep.verdict || '');
+    const shown = q ? x.hit.filter(it => c.members.includes(it)) : c.members;
+    const members = fp ? shown : sortItems(shown);
     let html = `<div class="row cluster ${info.blocked ? 'blocked' : ''} ${open ? 'open' : ''} ${listOpen ? 'list-open' : ''}" data-action="expand" data-id="${esc(c.id)}" data-members="${n}" role="button" aria-expanded="${open}">
-      <span class="cb ${on ? 'on' : mixed ? 'mixed' : ''} ${pool.length ? '' : 'disabled'}" data-action="toggle-row" data-id="${esc(c.id)}" role="checkbox" aria-checked="${on ? 'true' : mixed ? 'mixed' : 'false'}" tabindex="0" title="${pool.length ? `Include all ${n} packages in this run` : 'Blocked while Steam runs'}"></span>
+      <span class="cb ${on ? 'on' : mixed ? 'mixed' : ''} ${pool.length ? '' : 'disabled'}" data-action="toggle-row" data-id="${esc(c.id)}" role="checkbox" aria-checked="${on ? 'true' : mixed ? 'mixed' : 'false'}" tabindex="0" title="${pool.length ? `Include all ${n} ${noun} in this run` : 'Blocked while Steam runs'}"></span>
       <span class="risk ${info.risk}" title="${esc(label)}"></span>
-      <div class="body"><div class="hd"><span class="name">${esc(info.name)}</span><span class="pkgs" data-action="expand-cluster" data-id="${esc(c.id)}" data-open="${listOpen ? 1 : 0}" role="button" aria-expanded="${listOpen}" title="${listOpen ? 'Hide' : 'Show'} the packages">· ${n} packages</span><span class="ver">${ver}</span></div>
-        <div class="verdict">${esc(rep.verdict || '')}</div></div>
+      <div class="body"><div class="hd"><span class="name">${esc(info.name)}</span><span class="pkgs" data-action="expand-cluster" data-id="${esc(c.id)}" data-open="${listOpen ? 1 : 0}" role="button" aria-expanded="${listOpen}" title="${listOpen ? 'Hide' : 'Show'} the ${noun}">· ${n} ${noun}</span><span class="ver">${ver}</span></div>
+        <div class="verdict">${esc(verdict)}</div></div>
       ${badgeHtml(info)}
       <span class="size">${fmtBytes(info.size)}</span>
-      <span class="chev-btn" data-action="expand-cluster" data-id="${esc(c.id)}" data-open="${listOpen ? 1 : 0}" role="button" aria-expanded="${listOpen}" title="${listOpen ? 'Hide' : 'Show'} the packages">${svgChev}</span></div>`;
+      <span class="chev-btn" data-action="expand-cluster" data-id="${esc(c.id)}" data-open="${listOpen ? 1 : 0}" role="button" aria-expanded="${listOpen}" title="${listOpen ? 'Hide' : 'Show'} the ${noun}">${svgChev}</span></div>`;
     if (open) html += renderDetails(rep, label, c);
     if (listOpen) html += `<div class="members">${members.map(renderMember).join('')}</div>`;
     if (!info.blocked && c.members.some(it => it.name === 'kernel') && flags().akmod_nvidia_pending) html += KERNEL_BANNER;
@@ -1577,7 +1612,7 @@
     let html = `<div class="member ${blocked ? 'blocked' : ''} ${open ? 'open' : ''}" data-action="expand" data-id="${esc(it.id)}" role="button" aria-expanded="${open}">
       <span class="cb ${on ? 'on' : ''} ${blocked ? 'disabled' : ''}" data-action="toggle-row" data-id="${esc(it.id)}" role="checkbox" aria-checked="${on}" tabindex="0" title="${blocked ? 'Blocked while Steam runs' : 'Include in this run'}"></span>
       <span class="risk ${risk}" title="${esc(label)}"></span>
-      <span class="name">${esc(it.display_name || it.name)}</span><span class="ver">${verHtml(it)}</span>
+      <span class="name">${esc(memberName(it))}</span><span class="ver">${verHtml(it)}</span>
       <span class="spacer"></span>
       ${badgeHtml({ crit: isCritical(it), risk, badge: it.badge })}
       <span class="size">${fmtBytes(it.size_bytes)}</span>${svgChev}</div>`;

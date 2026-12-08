@@ -1285,6 +1285,14 @@ title says "125 · in 17 rows". DOM contract for QA drivers: top-level rows are 
 its body in `.routine-body`), every checkbox is `.cb[data-action="toggle-row"][data-id]` where
 `data-id` is an item id, `cluster:<key>` or `routine:<group id>`; members of a collapsed cluster
 have no DOM at all, so a driver reads the selection from `window.rivet.state.selected`.
+Flatpak grouping (added 2026-12-07, UI only): the Flatpak section is clustered too, by its own
+key, never the triage's: every `org.freedesktop.Platform.GL.nvidia-*` / `GL32.nvidia-*` runtime is
+ONE row "NVIDIA driver for Flatpak apps · N runtimes" (members read "615.71.09 · 64-bit"; the row's
+one-line text is the page's own, because two triage answers sit behind it), and a ref is one row
+with its `.Locale` extension ("· 2 parts", the row speaks for the non-Locale member). The same ref
+pending in the user AND the system installation arrives as two items with one id: one member, one
+checkbox, both downloads in the size; the section count is distinct ids. No "Routine updates" fold
+in this section. Same DOM contract and selection semantics as above.
 Window: 1280x860 default, remembers size; GTK4 + WebKitGTK 6.0 via gi (`gi.require_version('WebKit','6.0')`).
 Set `GSK_RENDERER=cairo` and `WEBKIT_DISABLE_DMABUF_RENDERER=1` in the launcher (WebKitGTK
 needs both on some NVIDIA setups).
