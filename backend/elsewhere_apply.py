@@ -377,8 +377,9 @@ def _run_core(em, it, ctx, base, auth, eid, target, sleep) -> int:
     try:
         ctx.http_json(f"{base}/api/services/update/install", headers=auth, data=data, timeout=30)
     except E.HttpError as exc:
-        if exc.status < 500:
-            return _ha_fail(em, it, f"Home Assistant refused the install ({exc})")
+        if exc.status < 500 or exc.message:     # a 500 with a reason is a refusal, not HA going down
+            return _ha_fail(em, it, f"Home Assistant refused the install: {exc.message}" if exc.message
+                            else f"Home Assistant refused the install ({exc})")
         em.emit(STEP, "progress", None, "Home Assistant is going down to install it…", f"({exc})")
     except Exception as exc:  # noqa: BLE001
         if _nothing_sent(exc):
@@ -517,7 +518,10 @@ def run_ha(em, it: dict, *, ctx: E.Ctx | None = None, sleep=time.sleep) -> int:
         # HA answers a service call after ~10 s even when the update is still running
         ctx.http_json(f"{base}/api/services/update/install", headers=auth, data=data, timeout=30)
     except E.HttpError as exc:
-        why = f"Home Assistant refused the install ({exc})"
+        if exc.message and HACS_ACK_RE.search(exc.message):
+            return _ha_needs_you(em, it, base, exc.message)
+        why = (f"Home Assistant refused the install: {exc.message}" if exc.message
+               else f"Home Assistant refused the install ({exc})")
         return _ha_fail(em, it, why)
     except Exception as exc:  # noqa: BLE001 - a client timeout: HA may well be working on it
         if E.unreachable(exc):
@@ -582,6 +586,27 @@ def _ha_installed(em, it: dict, a: dict, target: str | None, *, already: bool = 
     em.done("ok", reboot_required=False, kmod_verified=None, summary=msg,
             other={"id": it["id"], "result": "installed", "item": row, "restart_pending": pending})
     return 0
+
+
+# HACS (2026-12, it calls itself the Marketplace) refuses every install until someone opens it
+# and accepts a warning: "Open the Marketplace and read the warning first, installing and
+# updating work once it is accepted". Only a person can do that; Fix it would only retry.
+HACS_ACK_RE = re.compile(r"warning.{0,80}\baccept|\baccept.{0,80}warning", re.I | re.S)
+
+
+def _ha_needs_you(em, it, base: str, said: str) -> int:
+    """The install waits on something only the user can do in Home Assistant: `needs_you`
+    (not `failed`, so no Fix it), with the page to do it on in `last_run.link`."""
+    link = f"{base}/hacs/dashboard"
+    why = (f"HACS is waiting for you to accept its warning once. Open HACS, accept it, then install again "
+           f"(Home Assistant said: \u201c{said}\u201d)")
+    em.emit(STEP, "fail", 100, why, None)
+    row = updated_row(it, None, result="needs_you", note=why)
+    row["last_run"]["link"] = link
+    patch_state(row)
+    em.done("fail", reboot_required=False, kmod_verified=None, summary=f"{it['name']}: {why}.",
+            cause=why, other={"id": it["id"], "result": "needs_you", "item": row, "link": link})
+    return 1
 
 
 def _ha_fail(em, it, why: str, *, unreachable: bool = False) -> int:
@@ -791,18 +816,31 @@ def run_remove(em, it: dict, *, ctx: E.Ctx | None = None, sleep=time.sleep) -> i
         raise Refused(f"no Home Assistant token ({why or E.HA_NO_TOKEN}).")
     base = E.ha_base(ctx)
     em.emit(STEP, "start", 0, f"Checking that nothing in Home Assistant uses {name}…",
-            f"POST {base}/api/template integration_entities('{domain}') | count")
-    # state.json may be hours old: count the entities again, now, and refuse on any doubt
+            f"POST {base}/api/template integration_entities('{domain}'); GET {base}/api/config/config_entries/entry")
+    # state.json may be hours old: count the entities again, now, the same way the list did
+    # (E.ha_backing: the add-on's own config entry, loaded), and refuse on any doubt
+    auth = {"Authorization": f"Bearer {token}"}
     try:
-        got = ctx.http_json(f"{base}/api/template", headers={"Authorization": f"Bearer {token}"},
-                            data={"template": "{{ {'n': integration_entities('%s') | count} | tojson }}" % domain},
-                            timeout=15)
-        n = int((got or {}).get("n"))
+        got = ctx.http_json(f"{base}/api/template", headers=auth,
+                            data={"template": E.ha_backs_template(domain)}, timeout=15) or {}
+        cnt = int(got.get("n"))
     except Exception as exc:  # noqa: BLE001
         return _remove_fail(em, it, f"could not confirm that nothing uses it ({E._why(exc)}); nothing was removed")
+    entries = E.ha_entries(ctx, base, auth, timeout=15)
+    if entries is None:
+        return _remove_fail(em, it, "could not read Home Assistant's integrations to confirm that nothing uses it; "
+                            "nothing was removed")
+    b = E.ha_backing(name, {"counts": {domain: cnt}, "ents": {domain: got.get("ents") or []},
+                            "entry_of": {domain: got.get("entry_of") or []}}, entries)
+    if b["loading"]:
+        return _remove_fail(em, it, f"Home Assistant has not finished loading the {label} integration, so Rivet "
+                            "cannot tell what uses it; nothing was removed. Try again in a minute")
+    n = b["n"]
+    if n is None:
+        return _remove_fail(em, it, "could not confirm that nothing uses it; nothing was removed")
     if n:
-        return _remove_fail(em, it, f"the {label} integration has {n} entit{'y' if n == 1 else 'ies'} now, "
-                            "so something uses it; nothing was removed")
+        return _remove_fail(em, it, f"{name} has {n} {label} entit{'y' if n == 1 else 'ies'} now "
+                            f"({', '.join(b['entities'][:3])}), so something uses it; nothing was removed")
     em.emit(STEP, "progress", 10, f"0 {label} entities. Asking the Supervisor about {name}…", None)
     try:
         ws = ctx.ha_ws(base, token)

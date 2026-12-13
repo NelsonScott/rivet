@@ -138,6 +138,17 @@
 > `rebuilt`, `stateful`, `runbook`, `runbook_title`, `manual`. Details in "Containers" under
 > "Other software". `ROW_VERSION` 3 (the 6 h podman reuse is dropped once).
 
+> **Changed 2026-12-13: HA says why; "unused" is counted per add-on (additive).** A refused
+> `update.install` shows Home Assistant's own reason (the `message` of its HTTP 500 body) instead
+> of "HTTP 500". HACS's "Open the Marketplace and read the warning first…" ends `done fail` with
+> `other.result: "needs_you"`, `other.link` = `<ha>/hacs/dashboard`, and the row's
+> `last_run: {result: "needs_you", note, link}`: an amber row with **Open HACS ↗**, never Fix it,
+> and "N waiting on you" (not "failed") on the result screen. `unused` / `used_by` count only
+> the add-on's own config entry (title = add-on name, else the whole domain) and never call an
+> add-on unused while that entry is not `loaded` or the entries cannot be read; a voice add-on
+> whose stt/tts entities no Assist pipeline names says so in `used_by`. Remove re-checks the
+> same way. Details in "The `unused` rule".
+
 > **Changed 2026-11-01: Remove uninstalls an unused Home Assistant add-on (additive).** The
 > "Remove?" link on an `unused: true` add-on row becomes a **Remove** button with a
 > confirmation; new bridge command `otherRemove {id}` → `rivet-apply --other-remove ID`
@@ -479,7 +490,8 @@ carried unchanged in the `checking` stub and in `error` documents):
      "action": "update | ha_install | open | copy" | null,
      "confirm": true,                // a major bump asks once in the row before it runs
      "prefix": "/home/you/.npm-global", "npm": "/home/…/v26.12.1/bin/npm",
-     "last_run": {"at": "…", "result": "updated | installed | pulled | failed", "note": "…" | null}}
+     "last_run": {"at": "…", "result": "updated | installed | pulled | failed | needs_you", "note": "…" | null,
+                  "link": "<ha>/hacs/dashboard"}}   // link: needs_you only (2026-12-13)
   ]
 }
 ```
@@ -618,7 +630,18 @@ own my-link handler, which maps to the add-on page of whatever frontend version 
 
 **The `unused` rule.** `unused` is present (and only ever `true`) on an `addon` row whose title
 is a key of `HA_BACKS` (Matter Server → `matter`, Mosquitto broker → `mqtt`, Piper / Whisper →
-`wyoming`, …) when `integration_entities(<domain>) | count` was 0 at the last check. No other
+`wyoming`, …) when it had 0 entities at the last check. Since 2026-12-13 (Whisper and Piper both
+back `wyoming`; Whisper read "nothing uses it" 24 s after HA started, then Remove found Piper's
+entity): only the entities of the add-on's OWN config entry count (an entry of that domain titled
+like the add-on, as HA names a discovered one; else every entry of the domain), and `unused` is
+never set while such an entry is not `loaded` (HA starting, retrying) or
+`/api/config/config_entries/entry` cannot be read: `integration_entities` lists only running
+entities, so a count taken while HA loads says 0. `used_by` then reads "Home Assistant was still
+loading the <X> integration, so what uses it is unknown". When every counted entity is an
+`stt.` / `tts.` / `wake_word.` entity and no Assist pipeline (websocket
+`assist_pipeline/pipeline/list`) names one, `used_by` adds ", but no Assist pipeline uses <entity>
+(remove it in Home Assistant if you do not call it from automations)"; that never sets `unused`
+(an automation may still call it). The Remove re-check uses the same rule. No other
 row has it: an add-on Rivet cannot map to an integration is never "unused", and an HA row only
 exists while its `update.*` entity is `on` (an add-on with nothing pending is not listed at all).
 

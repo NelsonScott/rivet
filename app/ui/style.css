@@ -523,6 +523,7 @@ input{font-family:var(--font)}
 .ew-run.queued{border-style:dashed;background:transparent;color:var(--fg-3);padding:7px 14px}
 .ew-run.queued .st{font-weight:600}
 .ew-run.skipped{border-style:dashed;background:transparent;color:var(--fg-2)}
+.ew-run.needs{border-color:var(--yellow-line);background:var(--yellow-banner);color:var(--fg)}
 .actions .no-claude{align-self:center}
 .ew-log{margin:8px 0 0;padding:8px 10px;border-radius:6px;background:var(--log-bg);color:var(--log-fg);font-size:11.5px;line-height:1.45;
   max-height:150px;overflow:auto;white-space:pre-wrap;word-break:break-all}

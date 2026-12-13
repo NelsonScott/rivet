@@ -867,6 +867,7 @@
   function ewBusy() { return !!(ewRunning() || state.ewBatch || state.ewHaRestart); }
   const EW_FAILED = ['failed', 'fix_failed'];      // update failures; a failed Remove keeps its HA link
   // a row whose last run failed (and is not running now) can ask Claude to fix it (otherFix)
+  function ewNeedsYou(it) { return (it.last_run || {}).result === 'needs_you'; }
   function ewFixable(it) { return EW_FAILED.includes((it.last_run || {}).result) && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running'); }
   // Fix it needs the Claude Code CLI (2026-11-01 abuse pass): without it the button is a quiet note
   const NO_CLAUDE_TITLE = 'Fix it asks Claude Code to look into a failure. Install Claude Code (claude.com/claude-code), run claude once to log in, then reopen Rivet.';
@@ -969,6 +970,8 @@
     if (it.status === 'failed') return ['bad', it.hint || 'The check failed.'];
     if (it.status === 'cant_check') return ['', it.hint || 'Rivet cannot check this one.'];
     if (it.restart_pending && !state.ewRuns[it.id]) return ['warn', 'Downloaded; Home Assistant needs a restart to load it.'];
+    // 2026-12-13: waiting on the user in Home Assistant (HACS's one-time warning): amber, no Fix it
+    if (ewNeedsYou(it) && !state.ewRuns[it.id]) return ['warn', it.last_run.note || 'Home Assistant is waiting for you.'];
     if (ewFixable(it) && !state.ewRuns[it.id]) return ['bad', (it.last_run.note || 'The last update failed.').replace(/^(Not fixed: )?/, it.last_run.result === 'fix_failed' ? 'Not fixed: ' : '')];
     if (it.status === 'updated' || it.status === 'rebuilt') return null;
     // HA core (2026-11-10): the release-notes verdict, red when it touches something in use
@@ -1015,6 +1018,7 @@
     let extra = '';
     if (ewFixable(it) && !state.ewRuns[it.id] && noClaude()) extra += noClaudeNote('small');
     else if (ewFixable(it) && !state.ewRuns[it.id]) extra += `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${busy || ' title="Claude looks into it (Home Assistant state and logs), retries once, restarts Home Assistant only if a restart is pending"'}>Fix it</button>`;
+    if (ewNeedsYou(it) && it.last_run.link && !state.ewRuns[it.id]) extra += `<button class="btn small ew-open" data-action="open-url" data-url="${esc(it.last_run.link)}" title="${esc(it.last_run.link)}">Open HACS ↗</button>`;
     if (it.restart_pending && it.source === 'ha' && !state.ewRuns[it.id]) extra += `<button class="btn small ew-restart" data-action="ew-restart-ask" data-id="${esc(it.id)}"${busy || ' title="Restart Home Assistant so it loads the downloaded version (asks first)"'}>Restart HA</button>`;
     return extra + ewSecondaryRemove(it);
   }
@@ -1054,12 +1058,14 @@
     const restart = r.restart ? `<button class="btn small ew-copy" data-action="ew-copy" data-text="${esc(r.restart)}" title="Copy: ${esc(r.restart)}">${svgCopy}Copy restart</button>` : '';
     const ha = r.kind === 'remove' && !r.ok && (r.link || ewRemoveLink(it));
     const fallback = ha ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(ha)}" title="${esc(ha)}">Open in Home Assistant ↗</button>` : '';
-    const fixable = !r.ok && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove';
+    const needs = r.result === 'needs_you';      // waiting on the user in HA: amber, its page, no Fix it
+    const hacs = needs && r.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(r.link)}" title="${esc(r.link)}">Open HACS ↗</button>` : '';
+    const fixable = !r.ok && !needs && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove';
     const fix = fixable && noClaude() ? noClaudeNote('small') : fixable ? `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ' title="Claude looks into it (state and logs), retries once, restarts Home Assistant only if a restart is pending"'}>${r.kind === 'fix' ? 'Try again' : 'Fix it'}</button>` : '';
     const skipped = r.result === 'skipped';       // nothing ran (HA went away mid-bulk): neutral, not red
-    return `<div class="ew-run ${skipped ? 'skipped' : r.ok ? 'ok' : 'fail'}${r.kind === 'fix' ? ' fix' : ''}" data-id="${esc(it.id)}"><div class="st">${skipped ? '–' : r.ok ? '✓' : '✕'} ${esc(r.summary || (r.ok ? 'Done.' : 'It did not work.'))}${restart}${fallback}${fix}
+    return `<div class="ew-run ${skipped ? 'skipped' : r.ok ? 'ok' : needs ? 'needs' : 'fail'}${r.kind === 'fix' ? ' fix' : ''}" data-id="${esc(it.id)}"><div class="st">${skipped ? '–' : r.ok ? '✓' : needs ? '⚠' : '✕'} ${esc(r.summary || (r.ok ? 'Done.' : 'It did not work.'))}${restart}${fallback}${hacs}${fix}
         <button class="btn small ghost" data-action="ew-dismiss" data-id="${esc(it.id)}">Dismiss</button></div>
-      ${!r.ok && lines.length ? `<pre class="ew-log mono">${lines.map(esc).join('\n')}</pre>` : ''}</div>`;
+      ${!r.ok && !needs && lines.length ? `<pre class="ew-log mono">${lines.map(esc).join('\n')}</pre>` : ''}</div>`;
   }
   // "Restart Home Assistant?" in the row (the Restart HA button of a downloaded integration)
   function renderEwRestartConfirm(it) {
@@ -1798,10 +1804,11 @@
     }
     const rows = ids.map(id => (a.thenRows || {})[id] || ewItemById(id)).filter(Boolean);
     const runs = ids.map(id => state.ewRuns[id]).filter(r => r && r.phase === 'done');
-    const ok = runs.filter(r => r.ok).length, bad = runs.filter(r => !r.ok && r.result !== 'refused' && r.result !== 'skipped').length;
+    const ok = runs.filter(r => r.ok).length, bad = runs.filter(r => !r.ok && r.result !== 'refused' && r.result !== 'skipped' && r.result !== 'needs_you').length,
+      wait = runs.filter(r => r.result === 'needs_you').length;
     const b = state.ewBatch && state.ewBatch.ticked ? state.ewBatch : null;
     const head = b ? ewBatchRun(b) : a.thenState === 'running' ? `<span class="ew-bulk-run"><span class="spin"></span><span>${esc((state.ewHaRestart && state.ewHaRestart.msg) || 'Finishing…')}</span></span>`
-      : `<span class="then-sum">${esc([ok ? `${ok} done` : '', bad ? `${bad} failed` : '', ids.length - ok - bad ? `${ids.length - ok - bad} not run` : ''].filter(Boolean).join(' · '))}</span>`;
+      : `<span class="then-sum">${esc([ok ? `${ok} done` : '', bad ? `${bad} failed` : '', wait ? `${wait} waiting on you` : '', ids.length - ok - bad - wait ? `${ids.length - ok - bad - wait} not run` : ''].filter(Boolean).join(' · '))}</span>`;
     return `<div class="ew-then">
       <div class="ew-sub"><span class="ew-sub-t">Other software<span class="n">${rows.length}</span></span>${head}</div>
       <div class="card ew-card pc">${rows.map(it => renderEwRow(it, 'pc', false)).join('')}</div>

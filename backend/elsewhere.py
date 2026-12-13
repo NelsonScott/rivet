@@ -139,7 +139,7 @@ class Ctx:
             with urllib.request.urlopen(req, timeout=timeout if timeout is not None else self.left()) as r:
                 return json.loads(r.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
-            raise HttpError(e.code, url) from None
+            raise HttpError(e.code, url, _said(e)) from None
 
     def http_text(self, url: str, *, headers: dict | None = None, timeout: float | None = None,
                   limit: int = 8 * 2 ** 20) -> str:
@@ -163,9 +163,27 @@ class Ctx:
 
 
 class HttpError(Exception):
-    def __init__(self, status: int, url: str):
+    """`message`: what the server said in a JSON error body (`{"message": ...}`), else None.
+    2026-12-13: Home Assistant answers a failed service call with HTTP 500 and the reason in
+    that body (HACS: "Open the Marketplace and read the warning first..."); Rivet used to show
+    only "HTTP 500" for weeks of failed HACS installs."""
+
+    def __init__(self, status: int, url: str, message: str | None = None):
         super().__init__(f"HTTP {status} from {urllib.parse.urlsplit(url).netloc}")
         self.status = status
+        self.message = message
+
+
+def _said(e) -> str | None:
+    """The `message` of a JSON error body, one line, at most 300 characters."""
+    try:
+        doc = json.loads(e.read(64 * 1024).decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - no body, not JSON: there is nothing to say
+        return None
+    msg = doc.get("message") if isinstance(doc, dict) else None
+    if not isinstance(msg, str) or not msg.strip():
+        return None
+    return " ".join(msg.split())[:300]
 
 
 class HaWsError(Exception):
@@ -662,7 +680,87 @@ HA_TEMPLATE = (
     " 'hacs': integration_entities('hacs') | select('match','update\\.') | list,"
     " 'devices': ns.rows, 'counts': {" + ", ".join(
         f"'{d}': integration_entities('{d}') | count" for d in sorted({v[0] for v in HA_BACKS.values()}))
+    + "}, 'ents': {" + ", ".join(
+        f"'{d}': integration_entities('{d}') | list" for d in sorted({v[0] for v in HA_BACKS.values()}))
+    + "}, 'entry_of': {" + ", ".join(
+        f"'{d}': integration_entities('{d}') | map('config_entry_id') | list"
+        for d in sorted({v[0] for v in HA_BACKS.values()}))
     + "}} | tojson }}")
+# the one-domain version the Remove button renders right before it uninstalls anything
+def ha_backs_template(domain: str) -> str:
+    return ("{{ {'n': integration_entities('%s') | count, 'ents': integration_entities('%s') | list,"
+            " 'entry_of': integration_entities('%s') | map('config_entry_id') | list} | tojson }}"
+            % (domain, domain, domain))
+
+
+def ha_entries(ctx: "Ctx", base: str, auth: dict, timeout: float = 10) -> list | None:
+    """Home Assistant's config entries [{entry_id, domain, title, state}], None if unreadable."""
+    try:
+        got = ctx.http_json(f"{base}/api/config/config_entries/entry", headers=auth, timeout=timeout)
+    except Exception:  # noqa: BLE001 - callers then say less, and never call anything unused
+        return None
+    return [e for e in got if isinstance(e, dict)] if isinstance(got, list) else None
+
+
+def ha_backing(name: str, info: dict, entries: list | None) -> dict | None:
+    """What uses an add-on, from the integration it backs (HA_BACKS):
+    {label, n, entities, loading}; None when Rivet does not know what it backs.
+
+    2026-12-13 (Whisper said "nothing uses it", then Remove said "2 entities"): two bugs.
+    (1) Whisper and Piper both back `wyoming`; counting the whole domain gave Whisper Piper's
+    entity too. An add-on's own config entry (titled like the add-on, as HA names a
+    discovered one) is counted when there is one, else the whole domain. (2) The count came
+    24 s after Home Assistant started, before Wyoming had loaded: `integration_entities`
+    only lists entities that are running, so it said 0. Now an entry that is not `loaded`
+    (or entries that cannot be read) means "cannot tell" (`n` None), never "unused"."""
+    back = HA_BACKS.get(name)
+    if not back:
+        return None
+    dom, label = back
+    ents = list((info.get("ents") or {}).get(dom) or [])
+    owner = list((info.get("entry_of") or {}).get(dom) or [])
+    out = {"label": label, "n": None, "entities": [], "loading": False}
+    if entries is None or len(owner) != len(ents):
+        # an older template, or no entries: the domain count, but never "unused" from it
+        cnt = (info.get("counts") or {}).get(dom)
+        if isinstance(cnt, int) and cnt:
+            out.update(n=cnt, entities=ents)
+        return out
+    doms = [e for e in entries if e.get("domain") == dom]
+    mine = [e for e in doms if str(e.get("title") or "").casefold() == name.casefold()] or doms
+    if any(e.get("state") != "loaded" for e in mine if e.get("disabled_by") is None):
+        out["loading"] = True                  # starting, retrying or failed: cannot tell
+        return out
+    ids = {e.get("entry_id") for e in mine}
+    hit = [e for e, o in zip(ents, owner) if o in ids]
+    out.update(n=len(hit), entities=hit)
+    return out
+
+
+VOICE_RE = re.compile(r"^(stt|tts|wake_word)\.")
+
+
+def ha_pipeline_uses(ctx: "Ctx", base: str, token: str) -> set | None:
+    """Every stt / tts / wake word entity an Assist pipeline names; None if unreadable."""
+    try:
+        ws = ctx.ha_ws(base, token, timeout=min(10, max(2, ctx.left(5))))
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        got = ws.call({"type": "assist_pipeline/pipeline/list"}) or {}
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        try:
+            ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+    out = set()
+    for pl in got.get("pipelines") or []:
+        for k in ("stt_engine", "tts_engine", "wake_word_entity"):
+            if pl.get(k):
+                out.add(str(pl[k]))
+    return out
 
 
 def ha_kind(entity_id: str, a: dict, info: dict) -> str:
@@ -711,11 +809,19 @@ def ha_used_by(kind: str, title: str, a: dict, entity_id: str, info: dict) -> st
             out = f"Add-on on the HA VM. Not the {title} on this PC"
     else:
         return "Home Assistant update."
-    back = HA_BACKS.get(title)
-    if back and back[0] in (info.get("counts") or {}):
-        n = int(info["counts"][back[0]] or 0)
-        out += (f"; backs the {back[1]} integration ({n} entities)" if n else
-                f"; nothing uses it yet (0 {back[1]} entities)")
+    b = info.get("_backing", {}).get(title) if isinstance(info.get("_backing"), dict) else None
+    if b and b["loading"]:
+        out += f"; Home Assistant was still loading the {b['label']} integration, so what uses it is unknown"
+    elif b and b["n"] == 0:
+        out += f"; nothing uses it yet (0 {b['label']} entities)"
+    elif b and b["n"]:
+        n = b["n"]
+        out += f"; backs the {b['label']} integration ({n} entit{'y' if n == 1 else 'ies'})"
+        voice = [e for e in b["entities"] if VOICE_RE.match(e)]
+        uses = info.get("_pipeline_uses")
+        if voice and len(voice) == len(b["entities"]) and isinstance(uses, set) and not uses & set(voice):
+            out += (f", but no Assist pipeline uses {voice[0] if len(voice) == 1 else 'them'}"
+                    " (remove it in Home Assistant if you do not call it from automations)")
     return out + "."
 
 
@@ -744,6 +850,11 @@ def collect_ha(ctx: Ctx) -> dict:
                 info = {}
         except Exception:  # noqa: BLE001 - classification falls back to the attributes
             info = {}
+    if info:
+        entries = ha_entries(ctx, base, auth, timeout=ctx.left(5))
+        info["_backing"] = {n: ha_backing(n, info, entries) for n in HA_BACKS}
+        if any(VOICE_RE.match(e) for b in info["_backing"].values() if b for e in b["entities"]):
+            info["_pipeline_uses"] = ha_pipeline_uses(ctx, base, token)
     items = []
     for s in on:
         a = s.get("attributes") or {}
@@ -794,9 +905,8 @@ def ha_addon_facts(kind: str, name: str, dev: list, info: dict, base: str) -> di
     if slug and re.fullmatch(r"[A-Za-z0-9_.-]+", slug):
         out["addon_slug"] = slug
         out["addon_link"] = f"{base}/_my_redirect/supervisor_addon?addon={slug}"
-    back = HA_BACKS.get(name)
-    counts = info.get("counts") or {}
-    if back and back[0] in counts and not int(counts[back[0]] or 0):
+    b = (info.get("_backing") or {}).get(name)
+    if b and b["n"] == 0 and not b["loading"]:
         out["unused"] = True
     return out
 

@@ -18,7 +18,8 @@
 # (confirmation, a refused first try with the HA fallback, then the row goes; the bridge must
 # have run rivet-apply --other-remove twice); "other-fix" (2026-11-01) checks containers are off by
 # default, fails Alexa Media Player and drives Fix it (the real other_fix.run on canned evidence,
-# qa/fake-claude.py instead of claude); "other-tick" / "other-tick-fail" / "other-tick-only"
+# qa/fake-claude.py instead of claude); "other-hacs" (2026-12-13) HACS's unaccepted warning: amber, Open HACS,
+# no Fix it (the real run_ha against fake_ha.py); "other-tick" / "other-tick-fail" / "other-tick-only"
 # (2026-11-10) tick Other-software rows for Update now (system run first, then the rows on the
 # result screen; a failed system run keeps them ticked; only Other rows: no system run at all; the
 # bridge's start order is checked in its log); "other-hacore" / "other-hacore-none" (2026-11-10) show the
@@ -39,7 +40,7 @@
 set -u
 . "$(dirname "$(readlink -f "$0")")/qa/private-runtime.sh"   # own runtime dir: keeps the live document portal
 OUT=${1:-/tmp/rivet-e2e}; mkdir -p "$OUT/shots"; shift || true
-SCENARIOS=${*:-ok warn fail crash held doctor recheck other other-row other-bulk other-remove other-fix other-tick other-tick-fail other-tick-only other-hacore other-hacore-none looks abuse abuse-noclaude second-instance release steam flatpak-groups}
+SCENARIOS=${*:-ok warn fail crash held doctor recheck other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none looks abuse abuse-noclaude second-instance release steam flatpak-groups}
 HERE=$(dirname "$(readlink -f "$0")")
 
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$OUT/shell.log" 2>&1 &
@@ -126,6 +127,13 @@ for SC in $SCENARIOS; do
     # 2026-11-01: a failed HA install, then Fix it through the bridge's otherFix -> fake-apply.py
     # --other-fix -> the REAL backend on canned evidence with qa/fake-claude.py
     DRIVER=$HERE/qa/driver-other.js; LIMIT=110
+    mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json"
+  fi
+  if [ "$SC" = other-hacs ]; then
+    # 2026-12-13: HACS refuses every install until its warning is accepted (HTTP 500, the reason in
+    # the body). Install in HA on Alexa runs the REAL run_ha against fake_ha.py `hacs`: the row must
+    # say so in amber with Open HACS and no Fix it.
+    DRIVER=$HERE/qa/driver-other.js; LIMIT=80
     mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json"
   fi
   if [ "$SC" = other-remove ]; then
@@ -236,6 +244,11 @@ for SC in $SCENARIOS; do
     if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print('fake claude saw:', d['allowed'][:1], '... problems:', d['problems']); sys.exit(bool(d['problems']) or not d['session'])" "$QAHOME/.local/state/rivet/fake-claude-argv.json"; then :; else EXTRA=bad; fi
     k=$(grep -c '"step": "fix".*Fixed: HACS had downloaded' "$QAHOME/.local/state/rivet/logs/apply.log" 2>/dev/null)
     echo "$SC: apply.log has the Fix it result: $k line(s)"; [ "${k:-0}" -ge 1 ] || EXTRA=bad
+  fi
+  if [ "$SC" = other-hacs ]; then
+    n=$(grep -c "other fix: " "$LOG")
+    echo "$SC: Fix it processes started: $n (want 0)"; [ "$n" = 0 ] || EXTRA=bad
+    if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); r=[i for i in d['elsewhere']['items'] if i['id']=='ha:update.alexa_media_player_update'][0]['last_run']; print('$SC: scratch state.json last_run:', r['result'], r.get('link')); sys.exit(r['result']!='needs_you' or not r.get('link','').endswith('/hacs/dashboard'))" "$QAHOME/.local/state/rivet/state.json"; then :; else EXTRA=bad; fi
   fi
   if [ "$SC" = second-instance ]; then
     a=$(grep -c 'activate: Rivet is already open' "$LOG")

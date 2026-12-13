@@ -42,7 +42,7 @@
   const btnText = (id) => txt('.ew-btn .btn', row(id));
   const SEV = { major: 0, minor: 1, patch: 2, unknown: 3 };
   let wait = 0, bad = 0, sel0 = -1, count0 = ''; const t0 = Date.now();
-  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-(tick|hacore)/.test(SC) ? 110000 : 55000;
+  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
   const check = (cond, what) => { if (!cond) { bad++; log('CHECK FAILED: ' + what); } else log('ok: ' + what); };
   const steps = [];
   const then = (fn, w) => steps.push([fn, w || 3]);
@@ -403,6 +403,35 @@
     then(() => shot('fix-done-' + theme()), 8);
     toggleTheme();
     then(() => shot('fix-done-' + theme()), 8);
+  }
+
+  if (SC === 'other-hacs') {
+    // 2026-12-13: HACS answers every install with HTTP 500 until its warning is accepted
+    const AL = 'ha:update.alexa_media_player_update';
+    then(() => { scrollTo(row(AL)); row(AL).querySelector('[data-action="ew-update"]').click(); }, 1);
+    until(() => runOf(AL) && runOf(AL).classList.contains('needs'), 'Alexa waits on the user', () => {
+      const r = runOf(AL);
+      log('waiting: "' + txt('.st', r) + '"');
+      check(/HACS is waiting for you to accept its warning once/.test(txt('.st', r)), 'the row says HACS wants its warning accepted');
+      check(/Open the Marketplace and read the warning first/.test(txt('.st', r)), 'with what Home Assistant said');
+      const o = r.querySelector('[data-action="open-url"]');
+      check(o && txt('[data-action="open-url"]', r) === 'Open HACS ↗' && /\/hacs\/dashboard$/.test(o.dataset.url), 'an Open HACS button to its page');
+      check(!r.querySelector('[data-action="ew-fix"]') && !r.classList.contains('fail'), 'no Fix it, not red');
+      check(!/HTTP 500/.test(txt('.st', r)), 'no bare "HTTP 500"');
+      scrollTo(row(AL));
+    });
+    then(() => shot('hacs-needs-you-' + theme()), 8);
+    toggleTheme();
+    then(() => shot('hacs-needs-you-' + theme()), 8);
+    then(() => runOf(AL).querySelector('[data-action="ew-dismiss"]').click(), 2);
+    then(() => {
+      const r = row(AL), h = r.querySelector('.ew-hint');
+      log('after dismiss: hint="' + txt('.ew-hint', r) + '" buttons=' + qa('.ew-row[data-id="' + AL + '"] .btn').map(b => b.textContent.trim()).join('/'));
+      check(h && h.classList.contains('warn') && /accept its warning/.test(h.textContent), 'the row keeps an amber hint');
+      check(!!r.querySelector('[data-action="open-url"][data-url$="/hacs/dashboard"]') && !r.querySelector('[data-action="ew-fix"]'), 'and Open HACS, no Fix it');
+      scrollTo(row(AL));
+      shot('hacs-row-' + theme());
+    }, 8);
   }
 
   if (SC === 'other-remove') {

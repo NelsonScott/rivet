@@ -68,6 +68,9 @@ class FakeCtx(E.Ctx):
                 return val
         raise AssertionError(f"unexpected GET {url}")
 
+    def ha_ws(self, base, token, timeout=15):
+        raise OSError("no websocket in tests")
+
 
 NPM_OUTDATED = json.dumps({
     "@openhands/agent-canvas": {"current": "1.4.0", "wanted": "1.16.0", "latest": "1.34.0",
@@ -316,8 +319,14 @@ class HomeAssistant(unittest.TestCase):
                                                            [["hassio", "core_matter_server"]]],
                            "update.samba_share_update2": ["Community", "Home Assistant App", "Samba share", [["hassio", "core_samba"]]],
                            "update.smart_plug_firmware": ["Acme", "SP-100", "Smart Plug"]},
-               "counts": {"matter": 0, "alexa_media": 34, "mqtt": 48, "wyoming": 2}}
-        ctx = FakeCtx(http={"/api/states": states, "/api/template": tpl}, env={"HA_TOKEN": "t"})
+               "counts": {"matter": 0, "alexa_media": 34, "mqtt": 48, "wyoming": 2},
+               "ents": {"matter": [], "alexa_media": [f"sensor.echo_{i}" for i in range(34)]},
+               "entry_of": {"matter": [], "alexa_media": ["am1"] * 34}}
+        entries = [{"entry_id": "m1", "domain": "matter", "title": "Matter", "state": "loaded", "disabled_by": None},
+                   {"entry_id": "am1", "domain": "alexa_media", "title": "me - amazon.com", "state": "loaded",
+                    "disabled_by": None}]
+        ctx = FakeCtx(http={"/api/states": states, "/api/template": tpl,
+                            "/api/config/config_entries/entry": entries}, env={"HA_TOKEN": "t"})
         r = E.collect_ha(ctx)
         self.assertTrue(any(len(u) == 3 and "template" in u[2] for u in ctx.urls))   # one POST /api/template
         doc = E.collect(registry=[("ha", "Home Assistant", lambda c: r, 2, 0)])
@@ -345,6 +354,80 @@ class HomeAssistant(unittest.TestCase):
         self.assertNotIn("addon_slug", by["Alexa Media Player"])               # an integration, not an add-on
         self.assertNotIn("unused", by["Alexa Media Player"])
         self.assertNotIn("addon_link", by["Home Assistant Operating System"])
+
+    def test_whisper_counts_its_own_wyoming_entry_and_says_no_pipeline_uses_it(self):
+        """2026-12-13: Whisper said "nothing uses it" in the list, then Remove said "the Wyoming
+        voice integration has 2 entities". Whisper and Piper share `wyoming`; each add-on is now
+        counted by its own config entry, and an stt entity no Assist pipeline names says so."""
+        states = [{"entity_id": f"update.{n.lower()}_update", "state": "on", "attributes": {
+            "title": n, "installed_version": "1.0.0", "latest_version": "1.1.0", "supported_features": 29}}
+            for n in ("Whisper", "Piper")]
+        tpl = {"hassio": ["update.whisper_update", "update.piper_update"], "hacs": [],
+               "devices": {"update.whisper_update": ["Official apps", "Home Assistant App", "Whisper",
+                                                     [["hassio", "core_whisper"]]],
+                           "update.piper_update": ["Official apps", "Home Assistant App", "Piper",
+                                                   [["hassio", "core_piper"]]]},
+               "counts": {"wyoming": 2}, "ents": {"wyoming": ["stt.faster_whisper", "tts.piper"]},
+               "entry_of": {"wyoming": ["w1", "p1"]}}
+        entries = [{"entry_id": "w1", "domain": "wyoming", "title": "Whisper", "state": "loaded", "disabled_by": None},
+                   {"entry_id": "p1", "domain": "wyoming", "title": "Piper", "state": "loaded", "disabled_by": None}]
+
+        class Ctx(FakeCtx):
+            def ha_ws(self, base, token, timeout=15):
+                class Ws:
+                    def call(self, msg, timeout=None):
+                        assert msg["type"] == "assist_pipeline/pipeline/list"
+                        return {"pipelines": [{"stt_engine": "stt.deepgram_stt", "tts_engine": "tts.piper"}]}
+
+                    def close(self):
+                        pass
+                return Ws()
+        ctx = Ctx(http={"/api/states": states, "/api/template": tpl, "/api/config/config_entries/entry": entries},
+                  env={"HA_TOKEN": "t"})
+        by = {i["name"]: i for i in E.collect_ha(ctx)["items"]}
+        self.assertIn("(1 entity), but no Assist pipeline uses stt.faster_whisper", by["Whisper"]["used_by"])
+        self.assertNotIn("unused", by["Whisper"])                 # it has an entity: no Remove button
+        self.assertIn("(1 entity).", by["Piper"]["used_by"])       # the pipeline speaks with it
+        self.assertNotIn("Assist", by["Piper"]["used_by"])
+
+    def test_an_integration_still_loading_is_never_called_unused(self):
+        """The 0 came 24 s after Home Assistant started: Wyoming had not loaded, so
+        integration_entities listed nothing. Not loaded (or no entries) = cannot tell."""
+        states = [{"entity_id": "update.whisper_update", "state": "on", "attributes": {
+            "title": "Whisper", "installed_version": "1.0.0", "latest_version": "1.1.0", "supported_features": 29}}]
+        tpl = {"hassio": ["update.whisper_update"], "hacs": [],
+               "devices": {"update.whisper_update": ["Official apps", "Home Assistant App", "Whisper",
+                                                     [["hassio", "core_whisper"]]]},
+               "counts": {"wyoming": 0}, "ents": {"wyoming": []}, "entry_of": {"wyoming": []}}
+        for entries, want in (
+                ([{"entry_id": "w1", "domain": "wyoming", "title": "Whisper", "state": "setup_in_progress",
+                   "disabled_by": None}], "still loading the Wyoming voice integration"),
+                (E.HttpError(500, "http://ha/x"), "Add-on on the HA VM, not on this PC.")):
+            ctx = FakeCtx(http={"/api/states": states, "/api/template": tpl,
+                                "/api/config/config_entries/entry": entries}, env={"HA_TOKEN": "t"})
+            it = E.collect_ha(ctx)["items"][0]
+            self.assertIn(want, it["used_by"])
+            self.assertNotIn("unused", it)
+        # loaded with no entities at all: that one IS unused
+        ctx = FakeCtx(http={"/api/states": states, "/api/template": tpl, "/api/config/config_entries/entry": [
+            {"entry_id": "w1", "domain": "wyoming", "title": "Whisper", "state": "loaded", "disabled_by": None}]},
+            env={"HA_TOKEN": "t"})
+        it = E.collect_ha(ctx)["items"][0]
+        self.assertTrue(it["unused"])
+        self.assertIn("nothing uses it yet (0 Wyoming voice entities)", it["used_by"])
+
+    def test_http_error_keeps_what_the_server_said(self):
+        import io
+        import urllib.error
+        e = urllib.error.HTTPError("http://ha/x", 500, "Internal Server Error", {},
+                                   io.BytesIO(b'{"message": "Open the Marketplace and read the warning first, '
+                                              b'installing and updating work once it is accepted"}'))
+        self.assertTrue(E._said(e).startswith("Open the Marketplace"))
+        e.close()
+        e = urllib.error.HTTPError("http://ha/x", 500, "x", {}, io.BytesIO(b"<html>"))
+        self.assertIsNone(E._said(e))
+        e.close()
+        self.assertEqual(str(E.HttpError(500, "http://ha:8123/api/x", "boom")), "HTTP 500 from ha:8123")
 
     def test_template_failure_falls_back_to_the_attributes(self):
         st = [{"entity_id": "update.x_update", "state": "on", "attributes": {
@@ -998,6 +1081,47 @@ class OtherUpdate(unittest.TestCase):
         self.assertEqual(EA.run_ha(em, it, ctx=Stuck(env={"HA_TOKEN": "t"}), sleep=lambda s: None), 1)
         self.assertIn("stopped without installing", em.last["cause"])
 
+    def test_hacs_warning_not_accepted_is_waiting_on_you_not_a_failure(self):
+        """2026-12-13: every HACS install since Nov 28 got HTTP 500 and the row said only that.
+        HA's body said why: HACS wants its warning accepted once. That is the user's to do."""
+        it = E.decide_action(E.row("ha", "Adaptive Lighting", "v1.32.0", "v1.35.1", kind="integration",
+                                   installable=True, entity_id="update.adaptive_lighting_update",
+                                   key="update.adaptive_lighting_update"))
+        _doc, path = write_state([it])
+        said = "Open the Marketplace and read the warning first, installing and updating work once it is accepted"
+
+        class HaCtx(FakeCtx):
+            def http_json(self, url, *, headers=None, timeout=None, data=None):
+                if data is not None:
+                    raise E.HttpError(500, url, said)
+                if self.urls:
+                    raise AssertionError("no polling after a refusal")
+                self.urls.append(url)
+                return {"state": "on", "attributes": {"installed_version": "v1.32.0", "latest_version": "v1.35.1",
+                                                      "supported_features": 23}}
+        em = FakeEm()
+        self.assertEqual(EA.run_ha(em, it, ctx=HaCtx(env={"HA_TOKEN": "t"}), sleep=lambda s: None), 1)
+        o = em.last["other"]
+        self.assertEqual(o["result"], "needs_you")
+        self.assertEqual(o["link"], E.HA_URL_DEFAULT + "/hacs/dashboard")
+        self.assertIn("accept its warning", em.last["summary"])
+        self.assertIn(said, em.last["summary"])
+        row = json.loads(path.read_text())["elsewhere"]["items"][0]
+        self.assertEqual((row["last_run"]["result"], row["last_run"]["link"]), ("needs_you", o["link"]))
+        import other_fix
+        self.assertIn("no failed run to fix", other_fix.refusal(row, row["id"]))   # no Fix it for this
+
+        # any other reason HA gives is shown instead of the bare status
+        class Other(HaCtx):
+            def http_json(self, url, *, headers=None, timeout=None, data=None):
+                if data is not None:
+                    raise E.HttpError(500, url, "Repository is archived")
+                return {}
+        em = FakeEm()
+        self.assertEqual(EA.run_ha(em, it, ctx=Other(env={"HA_TOKEN": "t"}), sleep=lambda s: None), 1)
+        self.assertEqual(em.last["other"]["result"], "failed")
+        self.assertIn("refused the install: Repository is archived", em.last["cause"])
+
 
 def matter_row(**kw):
     it = E.decide_action(E.row("ha", "Matter Server", "8.4.0", "9.3.0", kind="addon", installable=True,
@@ -1030,17 +1154,29 @@ class FakeWs:
         self.closed = True
 
 
+MATTER_ENTRY = {"entry_id": "m1", "domain": "matter", "title": "Matter", "state": "loaded", "disabled_by": None}
+
+
 class RemoveCtx(FakeCtx):
-    def __init__(self, ws, entities=0, **kw):
+    """`entities`: how many matter entities the template finds now (or an Exception);
+    `entries`: the config entries HA lists (or an Exception)."""
+
+    def __init__(self, ws, entities=0, entries=None, **kw):
         super().__init__(env={"HA_TOKEN": "t"}, **kw)
         self.ws, self.entities = ws, entities
+        self.entries = [MATTER_ENTRY] if entries is None else entries
 
     def http_json(self, url, *, headers=None, timeout=None, data=None):
         self.urls.append((url, data))
+        if url.endswith("/api/config/config_entries/entry"):
+            if isinstance(self.entries, Exception):
+                raise self.entries
+            return self.entries
         assert url.endswith("/api/template"), url
         if isinstance(self.entities, Exception):
             raise self.entities
-        return {"n": self.entities}
+        n = self.entities
+        return {"n": n, "ents": [f"switch.m{i}" for i in range(n)], "entry_of": ["m1"] * n}
 
     def ha_ws(self, base, token, timeout=15):
         return self.ws
@@ -1109,13 +1245,22 @@ class OtherRemove(unittest.TestCase):
         self.assertEqual(em.last["other"]["result"], "removed")
 
     def test_something_uses_it_now_or_the_count_is_unknown_removes_nothing(self):
-        for entities, want in ((3, "has 3 entities now"), (1, "has 1 entity now"),
+        for entities, want in ((3, "has 3 Matter entities now"), (1, "has 1 Matter entity now"),
                                (E.HttpError(500, "http://ha/api/template"), "could not confirm")):
             it = matter_row()
             _doc, path = write_state([it])
             ws = FakeWs([INSTALLED])
             em = FakeEm()
             self.assertEqual(EA.run_remove(em, it, ctx=RemoveCtx(ws, entities=entities), sleep=lambda s: None), 1)
+            self.assertIn(want, em.last["cause"])
+            self.assertEqual(ws.calls, [], "no Supervisor call at all")
+        for entries, want in (([dict(MATTER_ENTRY, state="setup_retry")], "has not finished loading"),
+                              (E.HttpError(500, "http://ha/x"), "could not read Home Assistant's integrations")):
+            it = matter_row()
+            write_state([it])
+            ws = FakeWs([INSTALLED])
+            em = FakeEm()
+            self.assertEqual(EA.run_remove(em, it, ctx=RemoveCtx(ws, entries=entries), sleep=lambda s: None), 1)
             self.assertIn(want, em.last["cause"])
             self.assertEqual(ws.calls, [], "no Supervisor call at all")
             self.assertEqual(em.last["other"]["link"], it["addon_link"], "the UI keeps an Open in HA fallback")

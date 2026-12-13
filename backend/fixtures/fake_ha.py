@@ -11,6 +11,8 @@ client gets "connection refused") and coming back, like a core update does:
   invalid   check_config says the configuration is invalid (nothing may be installed)
   nobackup  like ok, but the entity has no BACKUP feature
   idle      install accepted, nothing ever happens (never goes down, never moves)
+  hacs      (2026-12-13) a HACS integration's update.install answers HTTP 500 with HACS's
+            "accept the warning first" message in the body, as Home Assistant does
 
 The same server stands in for GitHub's releases API (/gh/<tag>) and the release posts (/blog/...)
 from backend/fixtures/ha_core/, so ha_core.fetch_notes reads canned text over real HTTP.
@@ -26,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent / "ha_core"
+HACS_SAID = "Open the Marketplace and read the warning first, installing and updating work once it is accepted"
+HACS_ENTITY = "update.alexa_media_player_update"
 TOKEN = "fake-token"
 # made-up but realistic: what a small Home Assistant loads (platform entries like "mqtt.sensor")
 COMPONENTS = ["homeassistant", "http", "api", "frontend", "automation", "script", "template", "recorder",
@@ -180,6 +184,10 @@ class FakeHA:
                                         "state": "setup_retry" if hurt and d == doms[0] else "loaded",
                                         "reason": "Host is unreachable" if hurt and d == doms[0] else None}
                                        for i, d in enumerate(doms)])
+        if path == f"/api/states/{HACS_ENTITY}":
+            return self._json(h, 200, {"entity_id": HACS_ENTITY, "state": "on", "attributes": {
+                "installed_version": "v5.15.7", "latest_version": "v5.18.0", "in_progress": False,
+                "supported_features": 23}})
         if path == "/api/states/update.home_assistant_core_update":
             return self._json(h, 200, self.entity())
         if path == "/api/states":
@@ -195,6 +203,8 @@ class FakeHA:
                 return self._json(h, 200, {"result": "invalid", "errors": "Integration error: mqtt - Integration 'mqtt' not found."})
             return self._json(h, 200, {"result": "valid", "errors": None})
         if path == "/api/services/update/install" and method == "POST":
+            if self.story == "hacs":
+                return self._json(h, 500, {"message": HACS_SAID})
             if self.story == "idle":
                 return self._json(h, 200, [])
             with self.lock:

@@ -165,6 +165,23 @@ if "--other-update" in sys.argv and sys.argv[sys.argv.index("--other-update") + 
     srv.stop()
     sys.exit(rc)
 
+if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "other-hacs" \
+        and sys.argv[sys.argv.index("--other-update") + 1] == "ha:update.alexa_media_player_update":
+    # 2026-12-13: the REAL elsewhere_apply.run_ha against fake_ha.py's `hacs` story (HTTP 500 with
+    # HACS's "accept the warning first" in the body) -> result needs_you, an Open HACS link
+    backend = os.path.join(HERE, "..", "..", "backend")
+    sys.path[:0] = [backend, os.path.join(backend, "fixtures")]
+    import fake_ha
+    srv = fake_ha.FakeHA("hacs").start()
+    os.environ.update(srv.env(), RIVET_HA_POLL_S="0.5")
+    import rivet_apply
+    rc = rivet_apply.main(sys.argv[1:])
+    sd = os.environ.get("RIVET_STATE_DIR") or os.path.expanduser("~/.local/state/rivet")
+    with open(os.path.join(sd, "fake-ha-requests.json"), "w") as fh:
+        json.dump([[m, p] for m, p, _d in srv.requests], fh)
+    srv.stop()
+    sys.exit(rc)
+
 if "--other-update" in sys.argv:
     # Other software's Update / Install in HA (2026-10-31 b): a canned stream for the row,
     # nothing runs. The nginx image row always fails (the driver checks the red path).
