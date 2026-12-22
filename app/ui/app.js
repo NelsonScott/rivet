@@ -646,12 +646,34 @@
       : state.modal === 'ew-bulk' ? renderEwBulkConfirm() : state.modal === 'ew-remove' ? renderEwRemoveConfirm() : '')
       + (state.toast ? renderToast() : '');
     const keep = SCROLLERS.map(sel => { const n = el.main.querySelector(sel); return n && n.scrollTop ? [sel, n.scrollTop] : null; }).filter(Boolean);
+    const shown = new Set(entering().map(enterKey));
     renderHeader();
     el.main.innerHTML = html;
     keep.forEach(([sel, top]) => { const n = el.main.querySelector(sel); if (n) n.scrollTop = top; });
     if (state.view === 'applying' || (state.view === 'doctor' && state.doctor && /working|fixing/.test(state.doctor.phase))) { const log = el.main.querySelector('.log'); if (log) log.scrollTop = log.scrollHeight; }
     el.overlay.innerHTML = overlay;
+    holdStill(shown);
     scheduleCheckTick();
+  }
+
+  // Every event re-renders with innerHTML, and a run emits one per output line. Without this
+  // an open details panel (fade-in) blinked out and back on every line, and every spinner
+  // jumped back to its first frame (Dec 22 2026: "it sometimes flashes"). An element that was
+  // already on screen skips its entrance animation; looping animations (spinners, pulse,
+  // shimmer) run on the document clock, so a fresh copy continues where the old one was.
+  const ENTER_SEL = '.expand, .backdrop, .toast';
+  function entering() { return [...el.main.querySelectorAll(ENTER_SEL), ...el.overlay.querySelectorAll(ENTER_SEL)]; }
+  function enterKey(n) {
+    const prev = n.previousElementSibling;
+    return n.className.replace(/\s*\bstill\b/, '') + '|' + (n.dataset.id || (prev && prev.dataset.id) || '');
+  }
+  function holdStill(shown) {
+    entering().forEach(n => { if (shown.has(enterKey(n))) n.classList.add('still'); });
+    if (!document.getAnimations) return;
+    for (const a of document.getAnimations()) {
+      const t = a.effect && a.effect.getTiming && a.effect.getTiming();
+      if (t && t.iterations === Infinity && a.startTime !== 0) a.startTime = 0;
+    }
   }
 
   /* ---- health checks (backend/health.py, 2026-11-01) ---- */

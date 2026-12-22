@@ -132,7 +132,21 @@
     then(() => q('.ew-link').click(), 3);
     then(() => shot('other-' + theme()), 8);
     // --- Update, no confirm (ruff 0.13 -> 0.14)
-    then(() => { log('Update on ruff'); row('uv:ruff').querySelector('[data-action="ew-update"]').click(); }, 1);
+    // 2026-12-22 "it flashes": an open details panel must not fade in again, and a spinner must
+    // not restart, on the re-render each output line of a run causes (app.js holdStill)
+    const flash = { renders: 0, faded: 0, spins: 0, spinReset: 0 };
+    const flashMo = new MutationObserver(() => {
+      const x = q('.ew-expand[data-id="npm:pnpm"]');
+      if (x) { flash.renders++; if (parseFloat(getComputedStyle(x).opacity) < 0.99) flash.faded++; }
+      const s = q('.ew-run .spin'), a = s && s.getAnimations ? s.getAnimations()[0] : null;
+      if (a) { flash.spins++; if (a.currentTime < 1000) flash.spinReset++; }
+    });
+    then(() => { row('npm:pnpm').click(); }, 2);
+    then(() => {
+      check(!!q('.ew-expand[data-id="npm:pnpm"]'), 'pnpm details open before the ruff run');
+      flashMo.observe(q('#main'), { childList: true });
+      log('Update on ruff'); row('uv:ruff').querySelector('[data-action="ew-update"]').click();
+    }, 1);
     until(() => runOf('uv:ruff'), 'the run panel opens', () => {
       check(qa('.ew-row [data-action="ew-update"]:disabled').length > 0, 'other Update buttons are disabled while one runs');
       check(qa('.ew-bulk:disabled').length === qa('.ew-bulk').length, 'the bulk buttons are disabled while one runs');
@@ -142,6 +156,11 @@
       check(txt('.badge', row('uv:ruff')) === 'UPDATED' && /now 0\.14\.1/.test(txt('.ver', row('uv:ruff'))), 'the row refreshes: UPDATED, now 0.14.1');
       check(!row('uv:ruff').querySelector('[data-action="ew-update"]'), 'no Update button after it ran');
       check(st().selected.size === sel0 && txt('[data-action="update-now"] .count') === count0, 'the dnf selection is untouched');
+      flashMo.disconnect();
+      log('flash: ' + JSON.stringify(flash));
+      check(flash.renders >= 3 && flash.faded === 0, 'the open details panel never fades in again during the run (' + flash.faded + ' of ' + flash.renders + ' re-renders)');
+      check(flash.spins >= 2 && flash.spinReset === 0, 'the run spinner never restarts (' + flash.spinReset + ' of ' + flash.spins + ')');
+      row('npm:pnpm').click();
     });
     // --- major bump: confirm in the row (pnpm 9 -> 12)
     then(() => { row('npm:pnpm').querySelector('[data-action="ew-update"]').click(); }, 2);

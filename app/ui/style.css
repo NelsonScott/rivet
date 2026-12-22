@@ -368,6 +368,8 @@ input{font-family:var(--font)}
 .hero .crash-msg{margin:16px 0 0;padding:10px 14px;text-align:left;border-radius:10px;background:var(--log-bg);color:var(--log-fg);
   font:12px/1.6 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:160px;overflow:auto}
 
+/* already on screen before this render: no entrance animation again (app.js holdStill) */
+.still{animation:none!important}
 /* screenshot QA: ?mock=1&view=… disables animations so captures are deterministic */
 :root.no-anim *{animation:none!important;transition:none!important}
 
