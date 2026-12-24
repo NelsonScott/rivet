@@ -15,7 +15,8 @@
 #   RIVET_TEST_OUT    where logs and screenshots go (default: a fresh directory under
 #                     ${XDG_CACHE_HOME:-~/.cache}/rivet-test; PNGs are large, so not /tmp)
 #   RIVET_TEST_JOBS   parallel jobs for the backend modules (default: one per module)
-#   RIVET_E2E_JOBS    headless shells qa-e2e.sh runs side by side (passed on as QA_JOBS)
+#   RIVET_E2E_JOBS    headless shells qa-e2e.sh runs side by side (passed on as QA_JOBS; default 4)
+#   RIVET_MEDIUM_SERIAL=1  medium runs its small shell runs after the e2e run (0: never; default: by free inotify instances)
 #   RIVET_TEST_GPU=1  let the nested shells and WebKit use the graphics card. The default forces Mesa's
 #                     software renderer, so a test run never competes for graphics memory.
 #   RIVET_HEAVY_LIVE=1  heavy also runs qa-render.sh, which opens a window on the live session.
@@ -86,7 +87,11 @@ tier_small() {
   jobs=${RIVET_TEST_JOBS:-$(echo "$BACKEND_MODULES" | wc -l)}
   for f in $BACKEND_MODULES; do
     while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
-    ( cd "$ROOT/backend" && s=$(now) && "$PY" -m unittest discover -s tests -p "$f" > "$OUT/backend-${f%.py}.log" 2>&1
+    # a scratch state and config dir per module: a test that does not set its own must never
+    # write this machine's ~/.local/state/rivet (test_release used to append to the real collect.log)
+    ( mkdir -p "$OUT/scratch-${f%.py}/state" "$OUT/scratch-${f%.py}/config"
+      export RIVET_STATE_DIR="$OUT/scratch-${f%.py}/state" RIVET_CONFIG_DIR="$OUT/scratch-${f%.py}/config"
+      cd "$ROOT/backend" && s=$(now) && "$PY" -m unittest discover -s tests -p "$f" > "$OUT/backend-${f%.py}.log" 2>&1
       rc=$?; echo "$rc $(awk -v a="$s" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }')" > "$OUT/backend-${f%.py}.rc" ) &
   done
   wait
@@ -122,6 +127,31 @@ for fd in fds: os.close(fd)
 PY
 }
 
+inotify_free() {   # how many inotify instances this user can still open, counted up to $1
+  "$PY" -c "import ctypes, sys; c = ctypes.CDLL(None); print(sum(c.inotify_init1(0) >= 0 for _ in range(int(sys.argv[1]))))" "$1"
+}
+
+bg() {      # key name command...   start one test program in the background (see collect)
+  local key=$1 name=$2; shift 2
+  echo "$name" > "$OUT/.$key.name"
+  ( t0=$(now); "$@" > "$OUT/$key.log" 2>&1; echo "$? $(since "$t0")" > "$OUT/.$key.rc" ) &
+}
+
+collect() { # key...   wait for the background programs and record them in this order
+  wait
+  local key rc secs name n
+  for key in "$@"; do
+    read -r rc secs < "$OUT/.$key.rc"; name=$(cat "$OUT/.$key.name")
+    if [ "$key" = e2e ]; then
+      n=$(grep -ac ': PASS$' "$OUT/e2e.log")
+      if [ "$rc" = 0 ]; then record ok "$secs" "$name" "$n scenarios"
+      else record FAIL "$secs" "$name" "$n passed, log: $OUT/e2e.log"; grep -a ': FAIL$\|: CHECK FAILED\|^E2E\|no headless' "$OUT/e2e.log" | sed 's/^.*\[QA\] //' | awk '!seen[$0]++' | sed 's/^/      /'; fi
+      grep -a '^note:' "$OUT/e2e.log" | sed 's/^/  /'
+    elif [ "$rc" = 0 ]; then record ok "$secs" "$name" ""
+    else record FAIL "$secs" "$name" "log: $OUT/$key.log"; tail -n 25 "$OUT/$key.log" | sed 's/^/      /'; fi
+  done
+}
+
 tier_medium() {
   out_dir; echo "medium: logs and screenshots in $OUT"
   local need missing=""
@@ -130,21 +160,26 @@ tier_medium() {
   if [ -n "$missing" ]; then record FAIL 0 "medium needs" "missing:$missing"; return; fi
   software_gl
   inotify_note
-  step "app selftest (bridge, no window)" "$OUT/selftest.log" "$PY" "$ROOT/app/selftest.py"
-  local t0 log=$OUT/e2e.log n
-  t0=$(now)
-  # shellcheck disable=SC2086
-  if QA_JOBS=${RIVET_E2E_JOBS:-} timeout 1500 dbus-run-session -- bash "$ROOT/app/qa-e2e.sh" "$OUT/e2e" $E2E_DEFAULT > "$log" 2>&1; then
-    n=$(grep -c ': PASS$' "$log"); record ok "$(since "$t0")" "app e2e (nested headless shell)" "$n scenarios"
-  else
-    n=$(grep -c ': PASS$' "$log"); record FAIL "$(since "$t0")" "app e2e (nested headless shell)" "$n passed, log: $log"
-    grep -a ': FAIL$\|E2E\|no headless' "$log" | sed 's/^/      /'
+  # Every nested shell and every app needs inotify instances, and a user has 128 in all
+  # (fs.inotify.max_user_instances). With room, everything runs side by side; without, the three
+  # small shells wait until the e2e workers are done, so nobody runs without its file monitor.
+  local free roomy=1; free=$(inotify_free 48)
+  if [ "$free" -lt 48 ] && [ "${RIVET_MEDIUM_SERIAL:-}" != 0 ]; then
+    roomy=0; echo "  note: only $free inotify instances free: the three small shell runs go after the e2e run (slower)"
   fi
-  step "app e2e hardening" "$OUT/e2e-hardening.log" timeout 300 dbus-run-session -- bash "$ROOT/app/ui/qa/e2e-hardening.sh" "$OUT/e2e-hardening"
-  step "shell extension: badge and menu" "$OUT/shell-ext-headless.log" \
+  [ "${RIVET_MEDIUM_SERIAL:-}" = 1 ] && roomy=0
+  bg selftest "app selftest (bridge, no window)" "$PY" "$ROOT/app/selftest.py"
+  # shellcheck disable=SC2086
+  bg e2e "app e2e (nested headless shells)" env ${RIVET_E2E_JOBS:+QA_JOBS=$RIVET_E2E_JOBS} timeout 1500 dbus-run-session -- bash "$ROOT/app/qa-e2e.sh" "$OUT/e2e" $E2E_DEFAULT
+  [ "$roomy" = 1 ] || wait
+  bg e2e-hardening "app e2e hardening" timeout 300 dbus-run-session -- bash "$ROOT/app/ui/qa/e2e-hardening.sh" "$OUT/e2e-hardening"
+  [ "$roomy" = 1 ] || wait
+  bg shell-ext-headless "shell extension: badge and menu" \
     env RIVET_STATE="$ROOT/shell-ext/fixtures/state-13.json" timeout 200 dbus-run-session -- bash "$ROOT/shell-ext/qa-headless.sh" "$OUT/shell-ext"
-  step "shell extension: state transitions" "$OUT/shell-ext-transitions.log" \
+  [ "$roomy" = 1 ] || wait
+  bg shell-ext-transitions "shell extension: state transitions" \
     timeout 300 dbus-run-session -- bash "$ROOT/shell-ext/qa-transitions.sh" "$OUT/shell-ext-transitions"
+  collect selftest e2e e2e-hardening shell-ext-headless shell-ext-transitions
 }
 
 # ------------------------------------------------------------------ heavy
@@ -165,7 +200,7 @@ tier_heavy() {
   if [ -e "$HOME/.local/state/rivet/state.json" ]; then
     t0=$(now)
     # shellcheck disable=SC2086
-    if QA_JOBS=${RIVET_E2E_JOBS:-} timeout 900 dbus-run-session -- bash "$ROOT/app/qa-e2e.sh" "$OUT/e2e-real" $E2E_REAL > "$log" 2>&1; then
+    if env ${RIVET_E2E_JOBS:+QA_JOBS=$RIVET_E2E_JOBS} timeout 900 dbus-run-session -- bash "$ROOT/app/qa-e2e.sh" "$OUT/e2e-real" $E2E_REAL > "$log" 2>&1; then
       n=$(grep -c ': PASS$' "$log"); record ok "$(since "$t0")" "app e2e on this machine's state.json" "$n scenarios"
     else
       n=$(grep -c ': PASS$' "$log"); record FAIL "$(since "$t0")" "app e2e on this machine's state.json" "$n passed, log: $log"

@@ -49,7 +49,7 @@ scripts/test.sh list     # what is in each tier, with counts
 | tier | needs | measured (2026-12-24, 32 cores) |
 |------|-------|----------|
 | small | `/usr/bin/python3` with python3-rpm. No network, window or GPU | 11 s (was 43 s as one `unittest discover`) |
-| medium | PyGObject, GTK4, WebKitGTK 6, gnome-shell, dbus-run-session. Fakes only, scratch HOME | see below |
+| medium | PyGObject, GTK4, WebKitGTK 6, gnome-shell, dbus-run-session. Fakes only, scratch HOME | 307 s (was 1210 s serial); e2e alone 240 s (was 1102 s) |
 | heavy | `~/.local/state/rivet/state.json` from a real collect; a live GNOME session for `qa-render.sh` | not timed |
 
 - The runner uses `/usr/bin/python3` (override: `RIVET_PYTHON`). A uv or pyenv python first on
@@ -58,6 +58,14 @@ scripts/test.sh list     # what is in each tier, with counts
 - Medium and heavy force Mesa's software renderer so a test run never takes graphics memory
   (`RIVET_TEST_GPU=1` turns that off). Logs and PNGs go to `~/.cache/rivet-test/<run>`
   (`RIVET_TEST_OUT`), not `/tmp`.
+- `app/qa-e2e.sh` runs 4 nested shells side by side (`QA_JOBS`, `RIVET_E2E_JOBS` through the
+  runner); `looks` alone takes about 225 s and sets the floor. Medium runs the selftest beside it,
+  and the three small shell runs too when 48 inotify instances are free (otherwise after it: the
+  307 s above was measured that way, on a box with 14 free).
+- Known red on 2026-12-24, both older than the tiers: e2e `looks` (the "AI" tag is 4.19:1 in Nord
+  dark) and e2e `abuse-noclaude` (the check `!/restart/i` meets "No restart needed.").
+- Small gives every test module a scratch `RIVET_STATE_DIR` / `RIVET_CONFIG_DIR`. Run by hand
+  without one, `test_release` appends to the real `~/.local/state/rivet/logs/collect.log`.
 - The selftest's two file-monitor checks need a free inotify instance. On a box at
   `fs.inotify.max_user_instances` they fail; the runner prints a note when that is the case.
 
