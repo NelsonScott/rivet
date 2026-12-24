@@ -153,7 +153,7 @@ collect() { # key...   wait for the background programs and record them in this 
 }
 
 tier_medium() {
-  out_dir; echo "medium: logs and screenshots in $OUT"
+  out_dir; echo "medium: logs and screenshots in $OUT"; rm -f "$OUT"/.*.rc
   local need missing=""
   for need in gnome-shell dbus-run-session timeout; do command -v "$need" > /dev/null || missing="$missing $need"; done
   "$PY" -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version('WebKit', '6.0')" 2> /dev/null || missing="$missing PyGObject/GTK4/WebKitGTK6"
@@ -165,21 +165,22 @@ tier_medium() {
   # small shells wait until the e2e workers are done, so nobody runs without its file monitor.
   local free roomy=1; free=$(inotify_free 48)
   if [ "$free" -lt 48 ] && [ "${RIVET_MEDIUM_SERIAL:-}" != 0 ]; then
-    roomy=0; echo "  note: only $free inotify instances free: the three small shell runs go after the e2e run (slower)"
+    roomy=0; echo "  note: only $free inotify instances free: the small shell runs go after the e2e run (slower)"
   fi
   [ "${RIVET_MEDIUM_SERIAL:-}" = 1 ] && roomy=0
   bg selftest "app selftest (bridge, no window)" "$PY" "$ROOT/app/selftest.py"
   # shellcheck disable=SC2086
   bg e2e "app e2e (nested headless shells)" env ${RIVET_E2E_JOBS:+QA_JOBS=$RIVET_E2E_JOBS} timeout 1500 dbus-run-session -- bash "$ROOT/app/qa-e2e.sh" "$OUT/e2e" $E2E_DEFAULT
   [ "$roomy" = 1 ] || wait
+  # hardening beside the two shell-extension runs (those two one after the other): two shells at a time
   bg e2e-hardening "app e2e hardening" timeout 300 dbus-run-session -- bash "$ROOT/app/ui/qa/e2e-hardening.sh" "$OUT/e2e-hardening"
-  [ "$roomy" = 1 ] || wait
   bg shell-ext-headless "shell extension: badge and menu" \
     env RIVET_STATE="$ROOT/shell-ext/fixtures/state-13.json" timeout 200 dbus-run-session -- bash "$ROOT/shell-ext/qa-headless.sh" "$OUT/shell-ext"
-  [ "$roomy" = 1 ] || wait
+  if [ "$roomy" != 1 ]; then while [ ! -e "$OUT/.shell-ext-headless.rc" ]; do sleep 0.2; done; fi
   bg shell-ext-transitions "shell extension: state transitions" \
     timeout 300 dbus-run-session -- bash "$ROOT/shell-ext/qa-transitions.sh" "$OUT/shell-ext-transitions"
   collect selftest e2e e2e-hardening shell-ext-headless shell-ext-transitions
+  grep -qs 'file monitor unavailable' "$OUT/e2e-hardening/app.log" && echo "  note: the hardening app ran without its state.json monitor (no free inotify instance)"
 }
 
 # ------------------------------------------------------------------ heavy
