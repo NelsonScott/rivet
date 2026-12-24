@@ -172,7 +172,9 @@
     until(() => q('.hero.result') && (q('[data-action="back-to-list"]') || q('[data-action="restart-later"]')), 'the result screen', () => {
       log('result: h1="' + txt('main h1') + '" cause="' + txt('.hero .cause') + '" tally="' + txt('.hero .tally') + '"');
       check(txt('main h1') === 'Update failed', 'the run failed (nothing landed, firmware not staged after the refusal)');
-      check(!/restart/i.test(txt('.hero .rebootline')), 'no "restart to finish" when nothing was installed (' + txt('.hero .rebootline') + ')');
+      // "No restart needed." is the right line here; what must not come back is a line that asks for one
+      check(txt('.hero .rebootline') === 'No restart needed.' && !q('[data-action="restart-later"]'),
+        'nothing asks for a restart when nothing was installed (' + txt('.hero .rebootline') + ')');
       check(txt('.hero .cause') === 'The administrator password prompt was cancelled or denied, so nothing was installed.', 'the cause says the prompt was cancelled');
       check(!q('[data-action="fix-it"]') && txt('.hero .no-claude') === 'Install Claude Code to enable Fix it', 'no Fix it, the install note instead');
       shot('abuse-cancelled');
