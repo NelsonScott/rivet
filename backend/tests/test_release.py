@@ -23,6 +23,9 @@ import unittest
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent
+# release.check() logs through common.log, which appends to collect.log in the state dir: run on
+# its own (unittest -p test_release.py) this module must not write the machine's real one
+os.environ.setdefault("RIVET_STATE_DIR", tempfile.mkdtemp(prefix="rivet-test-"))
 sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(BACKEND / "fixtures"))
 
