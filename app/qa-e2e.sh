@@ -10,6 +10,11 @@
 # and in the order of the list, then E2E PASS / E2E FAIL. Files in $OUT: app-<sc>.log, home-<sc>/,
 # driver-<sc>.js, shots/<name>.png; the shell's own log is shell.log with one worker, else shell-<n>.log
 # (and worker-<n>.log for what a worker says outside a scenario).
+# Every shell and app needs inotify instances, and a user has only 128 (fs.inotify.max_user_instances).
+# Without one the app cannot watch state.json and a scenario checks less than it says, still green. So a
+# worker keeps desktop services nobody here uses off its bus and reserves an instance for its next app,
+# and the default of 4 workers drops when there is no room for them (2 instances each: bus and app).
+# A scenario that ran without its monitor is named in a note at the end.
 #
 # Nested headless gnome-shell (same trick as shell-ext/qa-headless.sh) + the actual
 # app with a scratch HOME, fake apply/collect backends, and qa/driver.js clicking
@@ -54,6 +59,50 @@ LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhe
 
 kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill "$1" 2>/dev/null; }
 
+mask_services() {   # worker only: these hold 10 or so inotify instances per session, and index the real HOME
+  local dir=$XDG_RUNTIME_DIR/dbus-1/services f name; mkdir -p "$dir"
+  for f in /usr/share/dbus-1/services/*; do
+    name=$(sed -n 's/^Name=//p' "$f" | head -1)
+    case "$name" in org.freedesktop.portal.*|org.freedesktop.impl.portal.*|org.gtk.vfs.*|org.gnome.Nautilus*|org.freedesktop.FileManager1|org.freedesktop.LocalSearch3*|org.freedesktop.Tracker3.*|org.gnome.evolution.dataserver.*|org.gnome.OnlineAccounts|org.gnome.Identity|org.gnome.Shell.CalendarServer)
+      printf '[D-BUS Service]\nName=%s\nExec=/bin/false\n' "$name" > "$dir/$name.service" ;;
+    esac
+  done
+  dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig > /dev/null
+}
+
+inotify_free() {   # inotify_free MAX: how many instances can be had right now, counted up to MAX
+  python3 -c "import ctypes, sys; c = ctypes.CDLL(None); print(sum(c.inotify_init1(0) >= 0 for _ in range(int(sys.argv[1]))))" "$1"
+}
+
+reserve_inotify() {   # worker only: hold the instance the next app's file monitor needs; WebKit would take it otherwise
+  rm -f "$QA_WORK/held-$QA_WORKER"
+  python3 -c "
+import ctypes, fcntl, os, sys, time
+c, parent, lock = ctypes.CDLL(None), os.getppid(), open(sys.argv[2], 'a')
+while os.getppid() == parent:
+    fcntl.flock(lock, fcntl.LOCK_EX)   # never while an app is starting: that would take the one just freed for it
+    got = c.inotify_init1(0) >= 0
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    if got: open(sys.argv[1], 'w').close(); break
+    time.sleep(0.3)
+while os.getppid() == parent: time.sleep(0.5)" "$QA_WORK/held-$QA_WORKER" "$QA_WORK/launch.lock" 8>&- &
+  HOLDER=$!
+}
+
+launch_turn() {   # worker only: one app starts at a time, on the instance held for it
+  local t0=$SECONDS
+  for _ in $(seq 1 450); do [ -e "$QA_WORK/held-$QA_WORKER" ] && break; sleep 0.2; done
+  [ -e "$QA_WORK/held-$QA_WORKER" ] || echo "$SC: no free inotify instance after 90 s, starting anyway" >&2
+  exec 8>> "$QA_WORK/launch.lock"; flock 8
+  kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
+  [ $((SECONDS - t0)) -lt 3 ] || echo "$SC: waited $((SECONDS - t0)) s for its turn to start" >&2
+}
+
+launch_done() {   # the page is up: the app has its monitor, its WebKit processes took what was left
+  for _ in $(seq 1 50); do grep -q 'RIVET_QA_JS: running' "$LOG" && break; sleep 0.2; done
+  flock -u 8
+}
+
 run_parallel() {   # run_parallel JOBS OUT SCENARIO...
   local jobs=$1 out=$2 work sc n pids="" queue="" failed=0; shift 2
   work=$out/.work; rm -rf "$work"; mkdir -p "$work" "$out/shots"
@@ -87,6 +136,8 @@ run_parallel() {   # run_parallel JOBS OUT SCENARIO...
   wait
   trap - TERM INT HUP
   for n in $(seq 1 "$jobs"); do grep -a '^headless display\|^no headless' "$out/worker-$n.log" | sed "s/^/worker $n: /"; done
+  n=$(for sc in "$@"; do grep -qs 'file monitor unavailable' "$out/app-$sc.log" && printf ' %s' "$sc"; done)
+  [ -z "$n" ] || echo "note: no inotify instance was free, so no state.json monitor in:$n"
   rm -rf "$work"
   ls -l "$out/shots" 2>/dev/null | tail -n +2
   [ "$failed" = 0 ] && echo "E2E PASS" || { echo "E2E FAIL"; exit 1; }
@@ -98,6 +149,13 @@ if [ -z "${RIVET_QA_RUNTIME_DIR:-}" ] && [ -z "${QA_WORKER:-}" ]; then
   if [ $# -gt 1 ]; then P_LIST=${*:2}; else P_LIST=$DEFAULT_SCENARIOS; fi
   P_N=$(echo "$P_LIST" | wc -w)
   [ "$JOBS" -gt "$P_N" ] && JOBS=$P_N
+  if [ -z "${QA_JOBS:-}" ] && [ "$JOBS" -gt 1 ]; then
+    P_FIT=$(( $(inotify_free $((2 * JOBS))) / 2 )); [ "$P_FIT" -ge 1 ] || P_FIT=1
+    if [ "$P_FIT" -lt "$JOBS" ]; then
+      echo "note: $P_FIT worker(s) instead of $JOBS: too few free inotify instances (fs.inotify.max_user_instances)"
+      JOBS=$P_FIT
+    fi
+  fi
   # the same scenario twice would share one home: only the serial path can do that
   [ "$(echo "$P_LIST" | tr -s ' ' '\n' | sort | uniq -d)" = "" ] || JOBS=1
   if [ "$JOBS" -gt 1 ]; then
@@ -112,6 +170,7 @@ OUT=${1:-/tmp/rivet-e2e}; mkdir -p "$OUT/shots"; shift || true
 SCENARIOS=${*:-$DEFAULT_SCENARIOS}
 HERE=$(dirname "$(readlink -f "$0")")
 
+[ -n "${QA_WORKER:-}" ] && { reserve_inotify; mask_services; }
 SHELL_LOG=$OUT/shell${QA_WORKER:+-$QA_WORKER}.log; rm -f "$SHELL_LOG"
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$SHELL_LOG" 2>&1 &
 SH=$!
@@ -266,6 +325,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   if [ "$SC" != steam ] && python3 -c "import json,os,sys; p=sys.argv[1]; sys.exit(os.path.exists(p) and json.load(open(p)).get('flags',{}).get('steam_running') is False)" \
       "$QAHOME/.local/state/rivet/state.json" 2>/dev/null; then touch "$FAKE_STEAM_DIR/steam-running"; fi
   { echo "const SCENARIO = \"$SC\";"; [ -n "${QA_CUT:-}" ] && echo "const QA_CUT = $QA_CUT;"; cat "$DRIVER"; } > "$OUT/driver-$SC.js"
+  [ -n "${QA_WORKER:-}" ] && launch_turn
   env $ENVX HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" WAYLAND_DISPLAY="$WD" GDK_BACKEND=wayland \
     PATH="$QAHOME/fakebin:$PATH" FAKE_STEAM_DIR="$FAKE_STEAM_DIR" \
     RIVET_APPLY_CMD="python3 $HERE/qa/fake-apply.py" RIVET_FAKE_SCENARIO="$APPLY_SC" \
@@ -274,6 +334,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     RIVET_QA_JS="$OUT/driver-$SC.js" RIVET_QA_SHOTS="$SHOTS" RIVET_NO_NOTIFY=1 \
     "$HERE/rivet-updater" --demo > "$LOG" 2>&1 &
   APP=$!
+  [ -n "${QA_WORKER:-}" ] && launch_done
   if [ "$SC" = steam ]; then
     # the driver asks for Steam to "start" (or to refuse to quit) with "[QA] steam: want <marker>"
     ( seen=0
@@ -304,6 +365,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   kill $APP 2>/dev/null; sleep 1; kill "$PY" 2>/dev/null   # the launcher forwards TERM, this is belt and braces
   # the parent copies this scenario's PNGs to $OUT/shots: let the log name the place they end up in
   [ "$SHOTS" = "$OUT/shots" ] || sed -i "s|$SHOTS/|$OUT/shots/|" "$LOG"
+  [ -n "${QA_WORKER:-}" ] && reserve_inotify
   grep -E '\[QA\]|\[rivet\]' "$LOG" | sed 's/^CONSOLE LOG //'
   echo "$SC: idle CPU: $ticks ticks in 3 s (100 ticks = one full core)"
   EXTRA=ok
@@ -389,7 +451,7 @@ for S in $SCENARIOS; do
     run_scenario "$S" || FAILED=1
   fi
 done
-kill $SH 2>/dev/null; wait 2>/dev/null
+kill $SH ${HOLDER:-} 2>/dev/null; wait 2>/dev/null
 [ -n "${QA_WORKER:-}" ] && exit 0
 ls -l "$OUT/shots" 2>/dev/null | tail -n +2
 [ "$FAILED" = 0 ] && echo "E2E PASS" || { echo "E2E FAIL"; exit 1; }
