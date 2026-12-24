@@ -9,18 +9,16 @@
 # double-clicked Update now, and the app idle afterwards (< 30 ticks in 3 s).
 set -u
 . "$(dirname "$(readlink -f "$0")")/../../qa/private-runtime.sh"   # own runtime dir: keeps the live document portal
+. "$(dirname "$(readlink -f "$0")")/../../qa/nested-shell.sh"      # qa_mask_services, qa_wait_display
 OUT=${1:-/tmp/rivet-e2e-hardening}; mkdir -p "$OUT/shots"
 HERE=$(dirname "$(readlink -f "$0")")          # app/ui/qa
 APP=$(readlink -f "$HERE/../..")               # app
 
+qa_mask_services
+rm -f "$OUT/shell.log"
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$OUT/shell.log" 2>&1 &
 SH=$!
-WD=""
-for _ in $(seq 1 40); do
-  sleep 1
-  WD=$(grep -o "Using Wayland display name '[^']*'" "$OUT/shell.log" | head -1 | sed "s/.*'\(.*\)'/\1/")
-  [ -n "$WD" ] && break
-done
+WD=$(qa_wait_display "$OUT/shell.log")
 if [ -z "$WD" ]; then echo "no headless wayland display"; tail -5 "$OUT/shell.log"; kill $SH; exit 1; fi
 sleep 3
 echo "headless display: $WD"

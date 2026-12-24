@@ -564,6 +564,42 @@ def run():
     if os.path.exists(U.STATE_FILE):
         os.remove(U.STATE_FILE)
 
+    # 2026-12-24: rivet-collect writes the list, then waits for the model. A check asked for in
+    # that second half (Update now just finished) must not wait for it, nor show its old list.
+    print("\na check asked for while the collector only waits for the model:")
+    two = os.path.join(TMP, "fake-collect-two-halves.py")
+    with open(two, "w") as fh:
+        fh.write("import json, os, sys, time\n"
+                 "p = os.path.expanduser('~/.local/state/rivet/state.json'); os.makedirs(os.path.dirname(p), exist_ok=True)\n"
+                 "n = p + '.runs'; k = int(open(n).read()) + 1 if os.path.exists(n) else 1; open(n, 'w').write(str(k))\n"
+                 "if k == 1 and sys.argv[1] == 'slow': time.sleep(1)\n"
+                 "json.dump({'schema':1,'status':'ok','error':None,'checked_at':'run %d' % k,'host':{},'flags':{},'summary':{'total':k,'total_bytes':0},'groups':[]}, open(p + '.t', 'w')); os.replace(p + '.t', p)\n"
+                 "if k == 1 and sys.argv[1] == 'model': time.sleep(30)\n")
+    runs = U.STATE_FILE + ".runs"
+    wait_for(lambda: False, 700)      # the 600 ms post-apply refresh of an earlier bridge would count as a run
+    for how in ("model", "slow"):
+        os.environ["RIVET_COLLECT_CMD"] = "%s %s %s" % (sys.executable, two, how)
+        out = []
+        b = U.Bridge(out.append)
+        t0 = time.monotonic()
+        b.handle(json.dumps({"cmd": "refresh"}))
+        if how == "model":
+            wait_for(lambda: b.load_state().get("checked_at") == "run 1", 6000)
+            del out[:]
+        b.handle(json.dumps({"cmd": "refresh"}))
+        b.handle(json.dumps({"cmd": "refresh"}))      # an impatient second press changes nothing
+        wait_for(lambda: b._collect_proc is None and out[-1]["state"].get("status") == "ok", 8000)
+        seen = [(m["state"]["status"], m["state"]["summary"]["total"]) for m in out if m.get("type") == "state"]
+        if how == "model":
+            check(open(runs).read() == "2" and time.monotonic() - t0 < 10 and seen[-1] == ("ok", 2)
+                  and seen[0][0] == "checking" and all(s[0] == "checking" for s in seen[:-1]) and len(seen) == len(out),
+                  "it is stopped, a fresh one runs, no old list and no error shown (%s)" % seen)
+        else:
+            check(open(runs).read() == "1" and seen[-1] == ("ok", 1), "before its list is out it is left to finish (%s)" % seen)
+        for f in (runs, U.STATE_FILE):
+            os.remove(f)
+    del os.environ["RIVET_COLLECT_CMD"]
+
     print("\ncollector stderr is drained (a chatty collector must not block on a full pipe):")
     chatty = os.path.join(TMP, "fake-collect-chatty.py")
     with open(chatty, "w") as fh:

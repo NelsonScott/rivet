@@ -143,6 +143,8 @@ class Bridge:
         self._fake_timer = None
         self._procs = []             # live Gio.Subprocess objects; emptied by _release()
         self._collect_proc = None    # the running rivet-collect, if any (one at a time)
+        self._collect_from = None    # checked_at of state.json when that one started
+        self._collect_again = False  # it was stopped to make room for a fresh check
         self._buf = b""
         self._held_watch = None      # the --verify-held process, while it is watching
         self._held_verdict = False   # the watcher reached a verdict and is acting on it
@@ -417,6 +419,8 @@ class Bridge:
             Gio.FileMonitorEvent.MOVED_IN,
             Gio.FileMonitorEvent.RENAMED,
         ):
+            if self._collect_again:
+                return                 # the old check's list; the fresh check's is on its way
             if self.applying or self.doctor_active:
                 # A state push makes the UI redraw the list, which would throw the
                 # user out of the progress / doctor screen. Hold it until they leave.
@@ -493,8 +497,18 @@ class Bridge:
             self._batch["refresh"] = True
             return
         if self._collect_proc is not None:
-            # the escape-hatch button on a slow check: one collector at a time
-            log("refresh: a collector is already running, not starting another")
+            doc = self.load_state()
+            if doc.get("status") != "ok" or doc.get("checked_at") == self._collect_from:
+                # the escape-hatch button on a slow check: one collector at a time
+                log("refresh: a collector is already running, not starting another")
+                return
+            # 2026-12-24: its list is out and only the model's comments are missing. That list
+            # is old news now (an update may just have installed half of it): stop it, start over.
+            if not self._collect_again:
+                log("refresh: the running collector already wrote its list; stopping it for a fresh check")
+                self._collect_again = True
+                self._push_checking(doc)
+                self._collect_proc.send_signal(15)
             return
         cmd = os.environ.get("RIVET_COLLECT_CMD")
         argv = shlex.split(cmd) if cmd else [COLLECT_BIN, "--quiet"]
@@ -504,10 +518,7 @@ class Bridge:
             self.push_error("rivet-collect is not installed yet (%s)." % COLLECT_BIN)
             return
         doc = self.load_state()
-        doc = dict(doc)
-        doc["status"] = "checking"
-        doc["generated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")   # a fresh stub, not a stale one
-        self.push({"type": "state", "state": doc})
+        self._push_checking(doc)
         try:
             proc = Gio.Subprocess.new(
                 argv, Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE
@@ -518,8 +529,13 @@ class Bridge:
             return
         self._track(proc)
         self._collect_proc = proc
+        self._collect_from = doc.get("checked_at")
         ctx = {"proc": proc, "buf": b"", "argv": argv, "last": None, "lines": 0}
         self._collect_read(proc.get_stderr_pipe(), ctx)
+
+    def _push_checking(self, doc):
+        now = datetime.now().astimezone().isoformat(timespec="seconds")   # a fresh stub, not a stale one
+        self.push({"type": "state", "state": dict(doc, status="checking", generated_at=now)})
 
     def _collect_read(self, stream, ctx):
         stream.read_bytes_async(self.CHUNK, GLib.PRIORITY_DEFAULT, None, self._collect_chunk, ctx)
@@ -564,6 +580,7 @@ class Bridge:
 
     def _collect_done(self, proc, res, ctx):
         self._collect_proc = None
+        again, self._collect_again = self._collect_again, False
         try:
             try:
                 proc.wait_finish(res)
@@ -571,7 +588,7 @@ class Bridge:
             except GLib.Error as exc:
                 self.push_error("collector failed: %s" % exc.message)
                 rc, how = None, None
-            if rc != 0 and how is not None:
+            if rc != 0 and how is not None and not again:
                 tail = (" Last message: %s" % ctx["last"][:200]) if ctx.get("last") else ""
                 name = os.path.basename(ctx["argv"][0])
                 if self._interrupted(proc, rc):
@@ -586,7 +603,10 @@ class Bridge:
             log("collector exit handling failed:\n" + traceback.format_exc())
         finally:
             self._release(proc)
-            self.push_state()
+            if again:
+                self.cmd_refresh({})
+            else:
+                self.push_state()
             self._steam_resume()
 
     def cmd_apply(self, msg):

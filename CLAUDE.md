@@ -33,6 +33,54 @@ timeout 900 dbus-run-session -- bash app/qa-e2e.sh /tmp/rivet-e2e [scenario ...]
 rivet-updater --demo                                    # serves app/ui/sample-state.json when there is no state
 ```
 
+## Testing
+
+One entry point, three tiers by cost. Small before every commit, medium before merging,
+heavy before a release.
+
+```sh
+scripts/test.sh small    # 335 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
+scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
+scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
+scripts/test.sh list     # what is in each tier, with counts
+```
+
+| tier | needs | measured (2026-12-24, 32 cores) |
+|------|-------|----------|
+| small | `/usr/bin/python3` with python3-rpm. No network, window or GPU | 11 s (was 43 s as one `unittest discover`) |
+| medium | PyGObject, GTK4, WebKitGTK 6, gnome-shell, dbus-run-session. Fakes only, scratch HOME | 283 s (was 1210 s serial); e2e alone 240 s (was 1102 s) |
+| heavy | `~/.local/state/rivet/state.json` from a real collect; a live GNOME session for `qa-render.sh` | not timed |
+
+- The runner uses `/usr/bin/python3` (override: `RIVET_PYTHON`). A uv or pyenv python first on
+  PATH has no `rpm` and no `gi`: `test_apply.VerifyTest.test_epoch_zero_and_newer_than_planned`
+  fails under it and the app cannot start.
+- Medium and heavy force Mesa's software renderer so a test run never takes graphics memory
+  (`RIVET_TEST_GPU=1` turns that off). Logs and PNGs go to `~/.cache/rivet-test/<run>`
+  (`RIVET_TEST_OUT`), not `/tmp`.
+- `app/qa-e2e.sh` runs 4 nested shells side by side (`QA_JOBS`, `RIVET_E2E_JOBS` through the
+  runner); `looks` alone takes about 225 s and sets the floor. Medium runs the selftest beside it,
+  and the small shell runs too when 48 inotify instances are free (otherwise after it, two at a
+  time: the 283 s above was measured that way, on a box with 14 free).
+- Every script that starts a nested shell sources `app/qa/nested-shell.sh` and calls
+  `qa_mask_services` first: portals, gvfs, evolution and the file indexer stay off the private bus
+  (they cost about 10 inotify instances a session and would index the real HOME).
+- Known red on 2026-12-24, both older than the tiers: e2e `looks` (the "AI" tag is 4.19:1 in Nord
+  dark) and e2e `abuse-noclaude` (the check `!/restart/i` meets "No restart needed.").
+- Small gives every test module a scratch `RIVET_STATE_DIR` / `RIVET_CONFIG_DIR`; a module run
+  by hand must set its own before importing the backend (see the top of `test_apply.py`).
+- The selftest's two file-monitor checks need a free inotify instance. On a box at
+  `fs.inotify.max_user_instances` they fail; the runner prints a note when that is the case.
+
+## Speed
+
+`scripts/perf.sh` (about 2 min, fixtures only, one nested headless shell) prints start-up, page
+work on a 300-update day, memory, idle CPU and the backend on a fixture; `--compare baseline`
+shows the change against `docs/perf/baseline.json`, `--save NAME` writes a new one. Baseline
+2026-12-24: list on screen 535 ms after launch, a 300-update render 10 ms, a click 21 ms, 178 MB,
+idle CPU 0. The real collector is not in it (dnf5, flatpak, the network; 2.2 s typical in
+`collect.log`, 15 s when new updates go to the model).
+
 ## QA rules ("it compiles" is not "it works")
 
 1. Backend tests, selftest and looks-contrast clean before any commit; CI runs the
@@ -52,6 +100,8 @@ rivet-updater --demo                                    # serves app/ui/sample-s
   Every write is tmp + fsync + rename.
 - Risk colour is deterministic first (`backend/rules.py`); the model may raise a
   colour, never lower it.
+- The list never waits for the model: rivet-collect writes state.json, then asks, then
+  `update_state` patches the rows on disk (2026-12-24, `test_collect_triage`, e2e `triage-late`).
 - Kernel + akmod-nvidia: Rivet waits for the module build and verifies it before it
   offers a reboot (`kmod_verified`).
 - Other software rows are rebuilt from state.json on apply; the UI never sends a
