@@ -75,17 +75,19 @@ inotify_free() {   # inotify_free MAX: how many instances can be had right now, 
 }
 
 reserve_inotify() {   # worker only: hold the instance the next app's file monitor needs; WebKit would take it otherwise
+  # $1 = seconds during which the caller has the launch lock for it (0: the holder locks for itself)
   rm -f "$QA_WORK/held-$QA_WORKER"
   python3 -c "
 import ctypes, fcntl, os, sys, time
 c, parent, lock = ctypes.CDLL(None), os.getppid(), open(sys.argv[2], 'a')
+ours = time.time() + float(sys.argv[3])
 while os.getppid() == parent:
-    fcntl.flock(lock, fcntl.LOCK_EX)   # never while an app is starting: that would take the one just freed for it
+    if time.time() >= ours: fcntl.flock(lock, fcntl.LOCK_EX)   # never while an app is starting: that would take the one just freed for it
     got = c.inotify_init1(0) >= 0
     fcntl.flock(lock, fcntl.LOCK_UN)
     if got: open(sys.argv[1], 'w').close(); break
-    time.sleep(0.3)
-while os.getppid() == parent: time.sleep(0.5)" "$QA_WORK/held-$QA_WORKER" "$QA_WORK/launch.lock" 8>&- &
+    time.sleep(0.1)
+while os.getppid() == parent: time.sleep(0.5)" "$QA_WORK/held-$QA_WORKER" "$QA_WORK/launch.lock" "$1" 8>&- &
   HOLDER=$!
 }
 
@@ -170,7 +172,7 @@ OUT=${1:-/tmp/rivet-e2e}; mkdir -p "$OUT/shots"; shift || true
 SCENARIOS=${*:-$DEFAULT_SCENARIOS}
 HERE=$(dirname "$(readlink -f "$0")")
 
-[ -n "${QA_WORKER:-}" ] && { reserve_inotify; mask_services; }
+[ -n "${QA_WORKER:-}" ] && { reserve_inotify 0; mask_services; }
 SHELL_LOG=$OUT/shell${QA_WORKER:+-$QA_WORKER}.log; rm -f "$SHELL_LOG"
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$SHELL_LOG" 2>&1 &
 SH=$!
@@ -362,10 +364,16 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   PY=$(pgrep -P $APP -f rivet_app.py || echo $APP)
   t1=$(awk '{print $14+$15}' /proc/$PY/stat 2>/dev/null); sleep 3; t2=$(awk '{print $14+$15}' /proc/$PY/stat 2>/dev/null)
   ticks=$(( ${t2:-0} - ${t1:-0} ))
+  # a worker stops its app and takes the instance back while no other app starts (its WebKit would get it)
+  [ -n "${QA_WORKER:-}" ] && { exec 8>> "$QA_WORK/launch.lock"; flock 8; }
   kill $APP 2>/dev/null; sleep 1; kill "$PY" 2>/dev/null   # the launcher forwards TERM, this is belt and braces
   # the parent copies this scenario's PNGs to $OUT/shots: let the log name the place they end up in
   [ "$SHOTS" = "$OUT/shots" ] || sed -i "s|$SHOTS/|$OUT/shots/|" "$LOG"
-  [ -n "${QA_WORKER:-}" ] && reserve_inotify
+  if [ -n "${QA_WORKER:-}" ]; then
+    reserve_inotify 5
+    for _ in $(seq 1 45); do [ -e "$QA_WORK/held-$QA_WORKER" ] && break; sleep 0.1; done
+    flock -u 8
+  fi
   grep -E '\[QA\]|\[rivet\]' "$LOG" | sed 's/^CONSOLE LOG //'
   echo "$SC: idle CPU: $ticks ticks in 3 s (100 ticks = one full core)"
   EXTRA=ok
