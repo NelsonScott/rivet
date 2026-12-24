@@ -1,7 +1,15 @@
 #!/bin/bash
 # End-to-end QA of the real GTK/WebKit app without touching the live session.
 #
-#   timeout 150 dbus-run-session -- bash app/qa-e2e.sh /tmp/rivet-e2e [scenario ...]
+#   timeout 900 dbus-run-session -- bash app/qa-e2e.sh /tmp/rivet-e2e [scenario ...]
+#   QA_JOBS=1 ...    one shell, scenarios one after another in the order given
+#
+# QA_JOBS=N (default 4, never more than the scenarios asked for) runs N workers side by side. Each
+# worker is this script again with its own runtime dir, D-Bus session and nested gnome-shell; it takes
+# the next scenario, longest first, until none is left. The parent prints every scenario's block whole
+# and in the order of the list, then E2E PASS / E2E FAIL. Files in $OUT: app-<sc>.log, home-<sc>/,
+# driver-<sc>.js, shots/<name>.png; the shell's own log is shell.log with one worker, else shell-<n>.log
+# (and worker-<n>.log for what a worker says outside a scenario).
 #
 # Nested headless gnome-shell (same trick as shell-ext/qa-headless.sh) + the actual
 # app with a scratch HOME, fake apply/collect backends, and qa/driver.js clicking
@@ -38,25 +46,88 @@
 # it measures the app's CPU while idle: the 2026-09-18 bug was the main loop spinning
 # after rivet-apply exited.
 set -u
+
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+# hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
+# a scenario missing here still runs, before the others
+LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-row second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck fail abuse-noclaude"
+
+kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill "$1" 2>/dev/null; }
+
+run_parallel() {   # run_parallel JOBS OUT SCENARIO...
+  local jobs=$1 out=$2 work sc n pids="" queue="" failed=0; shift 2
+  work=$out/.work; rm -rf "$work"; mkdir -p "$work" "$out/shots"
+  for sc in "$@"; do case " $LONGEST_FIRST " in *" $sc "*) ;; *) queue="$queue $sc" ;; esac; done
+  for sc in $LONGEST_FIRST; do case " $* " in *" $sc "*) queue="$queue $sc" ;; esac; done
+  for n in $(seq 1 "$jobs"); do
+    # without RIVET_QA_RUNTIME_DIR, private-runtime.sh gives the worker a runtime dir and a bus of its own
+    # shellcheck disable=SC2086
+    env -u RIVET_QA_RUNTIME_DIR QA_WORKER="$n" QA_WORK="$work" bash "$0" "$out" $queue > "$out/worker-$n.log" 2>&1 &
+    pids="$pids $!"
+  done
+  # shellcheck disable=SC2064
+  trap "for p in $pids; do kill_tree \$p; done; exit 143" TERM INT HUP
+  for sc in "$@"; do
+    while [ ! -e "$work/$sc.rc" ]; do
+      # shellcheck disable=SC2086
+      if ! kill -0 $pids 2>/dev/null && [ ! -e "$work/$sc.rc" ]; then break; fi   # every worker is gone
+      sleep 0.2
+    done
+    if [ -e "$work/$sc.rc" ]; then
+      # A scenario shoots into its own dir: two scenarios may use the same name (doctor-working), and the
+      # later one in the list has to win, as in a serial run.
+      cp -rp "$work/shots-$sc/." "$out/shots/"
+      cat "$work/$sc.out"
+      [ "$(cat "$work/$sc.rc")" = 0 ] || failed=1
+    else
+      cat "$work/$sc.out" 2>/dev/null
+      echo "$sc: no result, its worker ended early (see $out/worker-*.log)"; echo "$sc: FAIL"; failed=1
+    fi
+  done
+  wait
+  trap - TERM INT HUP
+  for n in $(seq 1 "$jobs"); do grep -a '^headless display\|^no headless' "$out/worker-$n.log" | sed "s/^/worker $n: /"; done
+  rm -rf "$work"
+  ls -l "$out/shots" 2>/dev/null | tail -n +2
+  [ "$failed" = 0 ] && echo "E2E PASS" || { echo "E2E FAIL"; exit 1; }
+}
+
+if [ -z "${RIVET_QA_RUNTIME_DIR:-}" ] && [ -z "${QA_WORKER:-}" ]; then
+  JOBS=${QA_JOBS:-4}
+  case "$JOBS" in *[!0-9]*|0) echo "QA_JOBS must be a number from 1 up, not '$JOBS'" >&2; exit 2 ;; esac
+  if [ $# -gt 1 ]; then P_LIST=${*:2}; else P_LIST=$DEFAULT_SCENARIOS; fi
+  P_N=$(echo "$P_LIST" | wc -w)
+  [ "$JOBS" -gt "$P_N" ] && JOBS=$P_N
+  # the same scenario twice would share one home: only the serial path can do that
+  [ "$(echo "$P_LIST" | tr -s ' ' '\n' | sort | uniq -d)" = "" ] || JOBS=1
+  if [ "$JOBS" -gt 1 ]; then
+    # shellcheck disable=SC2086
+    run_parallel "$JOBS" "${1:-/tmp/rivet-e2e}" $P_LIST
+    exit 0
+  fi
+fi
+
 . "$(dirname "$(readlink -f "$0")")/qa/private-runtime.sh"   # own runtime dir: keeps the live document portal
 OUT=${1:-/tmp/rivet-e2e}; mkdir -p "$OUT/shots"; shift || true
-SCENARIOS=${*:-ok warn fail crash held doctor recheck other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none looks abuse abuse-noclaude second-instance release steam flatpak-groups}
+SCENARIOS=${*:-$DEFAULT_SCENARIOS}
 HERE=$(dirname "$(readlink -f "$0")")
 
-gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$OUT/shell.log" 2>&1 &
+SHELL_LOG=$OUT/shell${QA_WORKER:+-$QA_WORKER}.log; rm -f "$SHELL_LOG"
+gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$SHELL_LOG" 2>&1 &
 SH=$!
 WD=""
-for _ in $(seq 1 40); do
-  sleep 1
-  WD=$(grep -o "Using Wayland display name '[^']*'" "$OUT/shell.log" | head -1 | sed "s/.*'\(.*\)'/\1/")
+for _ in $(seq 1 200); do
+  sleep 0.2
+  WD=$(grep -o "Using Wayland display name '[^']*'" "$SHELL_LOG" 2>/dev/null | head -1 | sed "s/.*'\(.*\)'/\1/")
   [ -n "$WD" ] && break
 done
-if [ -z "$WD" ]; then echo "no headless wayland display"; tail -5 "$OUT/shell.log"; kill $SH; exit 1; fi
+if [ -z "$WD" ]; then echo "no headless wayland display"; tail -5 "$SHELL_LOG"; kill $SH; exit 1; fi
 sleep 3
 echo "headless display: $WD"
 
-FAILED=0
-for SC in $SCENARIOS; do
+run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it passed
+  SC=$1
+  SHOTS=$OUT/shots; [ -n "${QA_WORKER:-}" ] && { SHOTS=$QA_WORK/shots-$SC; mkdir -p "$SHOTS"; }
   QAHOME=$OUT/home-$SC; rm -rf "$QAHOME"; mkdir -p "$QAHOME"
   LOG=$OUT/app-$SC.log
   DRIVER=$HERE/qa/driver.js; LIMIT=45
@@ -200,7 +271,7 @@ for SC in $SCENARIOS; do
     RIVET_APPLY_CMD="python3 $HERE/qa/fake-apply.py" RIVET_FAKE_SCENARIO="$APPLY_SC" \
     RIVET_DOCTOR_CMD="python3 $HERE/qa/fake-doctor.py" RIVET_DOCTOR_SCENARIO="$DOCTOR_SC" \
     RIVET_COLLECT_CMD="python3 $HERE/qa/fake-collect.py" \
-    RIVET_QA_JS="$OUT/driver-$SC.js" RIVET_QA_SHOTS="$OUT/shots" RIVET_NO_NOTIFY=1 \
+    RIVET_QA_JS="$OUT/driver-$SC.js" RIVET_QA_SHOTS="$SHOTS" RIVET_NO_NOTIFY=1 \
     "$HERE/rivet-updater" --demo > "$LOG" 2>&1 &
   APP=$!
   if [ "$SC" = steam ]; then
@@ -213,21 +284,26 @@ for SC in $SCENARIOS; do
       done ) &
   fi
   if [ "$SC" = second-instance ]; then
-    for _ in $(seq 1 20); do sleep 1; grep -q '\[QA\]' "$LOG" && break; done
+    for _ in $(seq 1 100); do sleep 0.2; grep -q '\[QA\]' "$LOG" && break; done
     t0=$(date +%s%N)
     env $ENVX HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" WAYLAND_DISPLAY="$WD" GDK_BACKEND=wayland \
       RIVET_NO_NOTIFY=1 timeout 20 "$HERE/rivet-updater" --demo > "$OUT/app-$SC-second.log" 2>&1
     rc2=$?; dt=$(( ($(date +%s%N) - t0) / 1000000 ))
     echo "$SC: the second launch exited $rc2 after ${dt} ms"
   fi
-  for _ in $(seq 1 $LIMIT); do sleep 1; grep -q 'DRIVER DONE\|DRIVER TIMEOUT' "$LOG" && break; done
+  # DRIVER FAILED ends the wait too: the driver is finished, the verdict below still wants DRIVER DONE
+  for _ in $(seq 1 $((LIMIT * 5))); do sleep 0.2; grep -q 'DRIVER DONE\|DRIVER TIMEOUT\|DRIVER FAILED' "$LOG" && break; done
   # let the last qaShot finish: get_snapshot + save_to_png of a full-size texture costs ~3 s of
-  # main-thread CPU on the DMA-BUF tiers and would otherwise be read as "idle" load
-  sleep 4
+  # main-thread CPU on the DMA-BUF tiers and would otherwise be read as "idle" load.
+  # 6 s, not 4: after a run's "Done" the app redraws for about 3 s and is quiet again about 5 s after
+  # DRIVER DONE (ok, doctor, release; the page has no animation then). A spinning main loop never stops.
+  sleep 6
   PY=$(pgrep -P $APP -f rivet_app.py || echo $APP)
   t1=$(awk '{print $14+$15}' /proc/$PY/stat 2>/dev/null); sleep 3; t2=$(awk '{print $14+$15}' /proc/$PY/stat 2>/dev/null)
   ticks=$(( ${t2:-0} - ${t1:-0} ))
   kill $APP 2>/dev/null; sleep 1; kill "$PY" 2>/dev/null   # the launcher forwards TERM, this is belt and braces
+  # the parent copies this scenario's PNGs to $OUT/shots: let the log name the place they end up in
+  [ "$SHOTS" = "$OUT/shots" ] || sed -i "s|$SHOTS/|$OUT/shots/|" "$LOG"
   grep -E '\[QA\]|\[rivet\]' "$LOG" | sed 's/^CONSOLE LOG //'
   echo "$SC: idle CPU: $ticks ticks in 3 s (100 ticks = one full core)"
   EXTRA=ok
@@ -300,8 +376,20 @@ for SC in $SCENARIOS; do
     n=$(grep -c "other restart: .*--ha-restart" "$LOG")
     echo "$SC: bridge restarted Home Assistant $n time(s) (want 1)"; [ "$n" = 1 ] || EXTRA=bad
   fi
-  if grep -q 'DRIVER DONE' "$LOG" && [ "$ticks" -lt 30 ] && [ "$EXTRA" = ok ]; then echo "$SC: PASS"; else echo "$SC: FAIL"; tail -20 "$LOG"; FAILED=1; fi
+  if grep -q 'DRIVER DONE' "$LOG" && [ "$ticks" -lt 30 ] && [ "$EXTRA" = ok ]; then echo "$SC: PASS"; else echo "$SC: FAIL"; tail -20 "$LOG"; return 1; fi
+}
+
+FAILED=0
+for S in $SCENARIOS; do
+  if [ -n "${QA_WORKER:-}" ]; then
+    mkdir "$QA_WORK/claim-$S" 2>/dev/null || continue   # mkdir is the lock: another worker has this one
+    run_scenario "$S" > "$QA_WORK/$S.out"; echo $? > "$QA_WORK/rc.$QA_WORKER"
+    mv "$QA_WORK/rc.$QA_WORKER" "$QA_WORK/$S.rc"
+  else
+    run_scenario "$S" || FAILED=1
+  fi
 done
 kill $SH 2>/dev/null; wait 2>/dev/null
+[ -n "${QA_WORKER:-}" ] && exit 0
 ls -l "$OUT/shots" 2>/dev/null | tail -n +2
 [ "$FAILED" = 0 ] && echo "E2E PASS" || { echo "E2E FAIL"; exit 1; }
