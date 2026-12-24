@@ -9,9 +9,11 @@
 # Produces $OUT/menu.png (menu open) and $OUT/bar.png (panel only).
 set -u
 . "$(dirname "$(readlink -f "$0")")/../app/qa/private-runtime.sh"   # own runtime dir: keeps the live document portal
+. "$(dirname "$(readlink -f "$0")")/../app/qa/nested-shell.sh"      # qa_mask_services
 OUT=${1:-/tmp/rivet-qa}
 mkdir -p "$OUT"
 
+qa_mask_services
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x720 > "$OUT/shell.log" 2>&1 &
 SH=$!
 for _ in $(seq 1 40); do sleep 1; grep -q '\[rivet\] enable' "$OUT/shell.log" && break; done

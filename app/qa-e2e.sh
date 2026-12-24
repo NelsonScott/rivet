@@ -59,17 +59,6 @@ LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhe
 
 kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill "$1" 2>/dev/null; }
 
-mask_services() {   # these hold 10 or so inotify instances per session, and index the real HOME
-  local dir=$XDG_RUNTIME_DIR/dbus-1/services f name; mkdir -p "$dir"
-  for f in /usr/share/dbus-1/services/*; do
-    name=$(sed -n 's/^Name=//p' "$f" | head -1)
-    case "$name" in org.freedesktop.portal.*|org.freedesktop.impl.portal.*|org.gtk.vfs.*|org.gnome.Nautilus*|org.freedesktop.FileManager1|org.freedesktop.LocalSearch3*|org.freedesktop.Tracker3.*|org.gnome.evolution.dataserver.*|org.gnome.OnlineAccounts|org.gnome.Identity|org.gnome.Shell.CalendarServer)
-      printf '[D-BUS Service]\nName=%s\nExec=/bin/false\n' "$name" > "$dir/$name.service" ;;
-    esac
-  done
-  dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ReloadConfig > /dev/null
-}
-
 inotify_free() {   # inotify_free MAX: how many instances can be had right now, counted up to MAX
   python3 -c "import ctypes, sys; c = ctypes.CDLL(None); print(sum(c.inotify_init1(0) >= 0 for _ in range(int(sys.argv[1]))))" "$1"
 }
@@ -173,21 +162,17 @@ if [ -z "${RIVET_QA_RUNTIME_DIR:-}" ] && [ -z "${QA_WORKER:-}" ]; then
 fi
 
 . "$(dirname "$(readlink -f "$0")")/qa/private-runtime.sh"   # own runtime dir: keeps the live document portal
+. "$(dirname "$(readlink -f "$0")")/qa/nested-shell.sh"      # qa_mask_services, qa_wait_display
 OUT=${1:-/tmp/rivet-e2e}; mkdir -p "$OUT/shots"; shift || true
 SCENARIOS=${*:-$DEFAULT_SCENARIOS}
 HERE=$(dirname "$(readlink -f "$0")")
 
 [ -n "${QA_WORKER:-}" ] && reserve_inotify 0
-mask_services
+qa_mask_services
 SHELL_LOG=$OUT/shell${QA_WORKER:+-$QA_WORKER}.log; rm -f "$SHELL_LOG"
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$SHELL_LOG" 2>&1 &
 SH=$!
-WD=""
-for _ in $(seq 1 200); do
-  sleep 0.2
-  WD=$(grep -o "Using Wayland display name '[^']*'" "$SHELL_LOG" 2>/dev/null | head -1 | sed "s/.*'\(.*\)'/\1/")
-  [ -n "$WD" ] && break
-done
+WD=$(qa_wait_display "$SHELL_LOG")
 if [ -z "$WD" ]; then echo "no headless wayland display"; tail -5 "$SHELL_LOG"; kill $SH; exit 1; fi
 sleep 3
 echo "headless display: $WD"

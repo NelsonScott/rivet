@@ -32,6 +32,7 @@ fi
 if [ -z "${RIVET_PERF_OUT:-}" ]; then RIVET_PERF_OUT="${XDG_CACHE_HOME:-$HOME/.cache}/rivet-perf/$(date +%Y%m%d-%H%M%S)-$$"; fi
 mkdir -p "$RIVET_PERF_OUT"; RIVET_PERF_OUT=$(cd "$RIVET_PERF_OUT" && pwd); export RIVET_PERF_OUT
 . "$ROOT/app/qa/private-runtime.sh"     # re-executes this script on a private runtime dir and bus
+. "$ROOT/app/qa/nested-shell.sh"        # qa_mask_services, qa_wait_display
 OUT=$RIVET_PERF_OUT
 MODE=""; NAME=""
 case "${1:-}" in --save|--compare) MODE=$1; NAME=${2:?name}; ;; "") ;; *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
@@ -40,15 +41,12 @@ N=${RIVET_PERF_STARTS:-5}
 ms() { echo $(( $(date +%s%N) / 1000000 )); }
 median() { sort -n | awk '{ a[NR] = $1 } END { if (NR) print a[int((NR + 1) / 2)]; else print "null" }'; }
 
+qa_mask_services
+rm -f "$OUT/shell.log"
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$OUT/shell.log" 2>&1 &
 SH=$!
 trap 'kill $SH 2>/dev/null' EXIT
-WD=""
-for _ in $(seq 1 200); do
-  sleep 0.2
-  WD=$(grep -o "Using Wayland display name '[^']*'" "$OUT/shell.log" 2>/dev/null | head -1 | sed "s/.*'\(.*\)'/\1/")
-  [ -n "$WD" ] && break
-done
+WD=$(qa_wait_display "$OUT/shell.log")
 [ -n "$WD" ] || { echo "no headless wayland display"; tail -5 "$OUT/shell.log"; exit 1; }
 sleep 3
 
