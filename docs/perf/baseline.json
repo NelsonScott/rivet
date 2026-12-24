@@ -1,0 +1,24 @@
+{
+ "schema": 1,
+ "commit": "b777198",
+ "starts": 5,
+ "renderer": "software",
+ "cpus": 32,
+ "metrics": {
+  "start_page_ms": 478.0,
+  "start_page_first_ms": 466.0,
+  "start_list_ms": 535.0,
+  "start_list_first_ms": 535.0,
+  "page_list_ms": 106.0,
+  "render300_ms": 10.0,
+  "accordion300_ms": 19.0,
+  "click300_ms": 21.0,
+  "filter300_ms": 2.0,
+  "rss_mb": 178.0,
+  "idle_ticks": 0.0,
+  "after_run_ticks": 43.0,
+  "collect_fixture_ms": 140.0,
+  "steam_check_ms": 36.0,
+  "ui_bytes": 242081
+ }
+}

@@ -69,6 +69,15 @@ scripts/test.sh list     # what is in each tier, with counts
 - The selftest's two file-monitor checks need a free inotify instance. On a box at
   `fs.inotify.max_user_instances` they fail; the runner prints a note when that is the case.
 
+## Speed
+
+`scripts/perf.sh` (about 2 min, fixtures only, one nested headless shell) prints start-up, page
+work on a 300-update day, memory, idle CPU and the backend on a fixture; `--compare baseline`
+shows the change against `docs/perf/baseline.json`, `--save NAME` writes a new one. Baseline
+2026-12-24: list on screen 535 ms after launch, a 300-update render 10 ms, a click 21 ms, 178 MB,
+idle CPU 0. The real collector is not in it (dnf5, flatpak, the network; 2.2 s typical in
+`collect.log`, 15 s when new updates go to the model).
+
 ## QA rules ("it compiles" is not "it works")
 
 1. Backend tests, selftest and looks-contrast clean before any commit; CI runs the
