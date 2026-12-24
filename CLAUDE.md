@@ -33,6 +33,34 @@ timeout 900 dbus-run-session -- bash app/qa-e2e.sh /tmp/rivet-e2e [scenario ...]
 rivet-updater --demo                                    # serves app/ui/sample-state.json when there is no state
 ```
 
+## Testing
+
+One entry point, three tiers by cost. Small before every commit, medium before merging,
+heavy before a release.
+
+```sh
+scripts/test.sh small    # 328 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
+scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
+scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
+scripts/test.sh list     # what is in each tier, with counts
+```
+
+| tier | needs | measured (2026-12-24, 32 cores) |
+|------|-------|----------|
+| small | `/usr/bin/python3` with python3-rpm. No network, window or GPU | 11 s (was 43 s as one `unittest discover`) |
+| medium | PyGObject, GTK4, WebKitGTK 6, gnome-shell, dbus-run-session. Fakes only, scratch HOME | see below |
+| heavy | `~/.local/state/rivet/state.json` from a real collect; a live GNOME session for `qa-render.sh` | not timed |
+
+- The runner uses `/usr/bin/python3` (override: `RIVET_PYTHON`). A uv or pyenv python first on
+  PATH has no `rpm` and no `gi`: `test_apply.VerifyTest.test_epoch_zero_and_newer_than_planned`
+  fails under it and the app cannot start.
+- Medium and heavy force Mesa's software renderer so a test run never takes graphics memory
+  (`RIVET_TEST_GPU=1` turns that off). Logs and PNGs go to `~/.cache/rivet-test/<run>`
+  (`RIVET_TEST_OUT`), not `/tmp`.
+- The selftest's two file-monitor checks need a free inotify instance. On a box at
+  `fs.inotify.max_user_instances` they fail; the runner prints a note when that is the case.
+
 ## QA rules ("it compiles" is not "it works")
 
 1. Backend tests, selftest and looks-contrast clean before any commit; CI runs the
