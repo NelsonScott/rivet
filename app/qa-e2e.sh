@@ -11,9 +11,9 @@
 # driver-<sc>.js, shots/<name>.png; the shell's own log is shell.log with one worker, else shell-<n>.log
 # (and worker-<n>.log for what a worker says outside a scenario).
 # Every shell and app needs inotify instances, and a user has only 128 (fs.inotify.max_user_instances).
-# Without one the app cannot watch state.json and a scenario checks less than it says, still green. So a
-# worker keeps desktop services nobody here uses off its bus and reserves an instance for its next app,
-# and the default of 4 workers drops when there is no room for them (2 instances each: bus and app).
+# Without one the app cannot watch state.json and a scenario checks less than it says, still green. So the
+# nested session keeps desktop services nobody here uses off its bus, a worker reserves an instance for
+# its next app, and the default of 4 workers drops when there is no room for them (2 instances each: bus and app).
 # A scenario that ran without its monitor is named in a note at the end.
 #
 # Nested headless gnome-shell (same trick as shell-ext/qa-headless.sh) + the actual
@@ -59,7 +59,7 @@ LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhe
 
 kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill "$1" 2>/dev/null; }
 
-mask_services() {   # worker only: these hold 10 or so inotify instances per session, and index the real HOME
+mask_services() {   # these hold 10 or so inotify instances per session, and index the real HOME
   local dir=$XDG_RUNTIME_DIR/dbus-1/services f name; mkdir -p "$dir"
   for f in /usr/share/dbus-1/services/*; do
     name=$(sed -n 's/^Name=//p' "$f" | head -1)
@@ -105,6 +105,12 @@ launch_done() {   # the page is up: the app has its monitor, its WebKit processe
   flock -u 8
 }
 
+monitor_note() {   # monitor_note OUT SCENARIO...: which scenarios ran without the app's state.json monitor
+  local out=$1 sc n; shift
+  n=$(for sc in "$@"; do grep -qs 'file monitor unavailable' "$out/app-$sc.log" && printf ' %s' "$sc"; done)
+  [ -z "$n" ] || echo "note: no inotify instance was free, so no state.json monitor in:$n"
+}
+
 run_parallel() {   # run_parallel JOBS OUT SCENARIO...
   local jobs=$1 out=$2 work sc n pids="" queue="" failed=0; shift 2
   work=$out/.work; rm -rf "$work"; mkdir -p "$work" "$out/shots"
@@ -138,8 +144,7 @@ run_parallel() {   # run_parallel JOBS OUT SCENARIO...
   wait
   trap - TERM INT HUP
   for n in $(seq 1 "$jobs"); do grep -a '^headless display\|^no headless' "$out/worker-$n.log" | sed "s/^/worker $n: /"; done
-  n=$(for sc in "$@"; do grep -qs 'file monitor unavailable' "$out/app-$sc.log" && printf ' %s' "$sc"; done)
-  [ -z "$n" ] || echo "note: no inotify instance was free, so no state.json monitor in:$n"
+  monitor_note "$out" "$@"
   rm -rf "$work"
   ls -l "$out/shots" 2>/dev/null | tail -n +2
   [ "$failed" = 0 ] && echo "E2E PASS" || { echo "E2E FAIL"; exit 1; }
@@ -172,7 +177,8 @@ OUT=${1:-/tmp/rivet-e2e}; mkdir -p "$OUT/shots"; shift || true
 SCENARIOS=${*:-$DEFAULT_SCENARIOS}
 HERE=$(dirname "$(readlink -f "$0")")
 
-[ -n "${QA_WORKER:-}" ] && { reserve_inotify 0; mask_services; }
+[ -n "${QA_WORKER:-}" ] && reserve_inotify 0
+mask_services
 SHELL_LOG=$OUT/shell${QA_WORKER:+-$QA_WORKER}.log; rm -f "$SHELL_LOG"
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$SHELL_LOG" 2>&1 &
 SH=$!
@@ -461,5 +467,7 @@ for S in $SCENARIOS; do
 done
 kill $SH ${HOLDER:-} 2>/dev/null; wait 2>/dev/null
 [ -n "${QA_WORKER:-}" ] && exit 0
+# shellcheck disable=SC2086
+monitor_note "$OUT" $SCENARIOS
 ls -l "$OUT/shots" 2>/dev/null | tail -n +2
 [ "$FAILED" = 0 ] && echo "E2E PASS" || { echo "E2E FAIL"; exit 1; }
