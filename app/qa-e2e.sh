@@ -44,6 +44,8 @@
 # against qa/fake-flatpak.sh, and checks that the fake collector never ran. Every scenario gets
 # that fake as `flatpak` (Steam running unless the scratch state.json says otherwise), so no run
 # ever asks the real Steam.
+# "triage-late" (2026-12-24) runs the real rivet-collect with a slow fake claude: the list shows before the
+# model answers, then a row changes colour in place (qa/driver-triage.js).
 # "flatpak-groups" (2026-12-07) checks the Flatpak section's grouping (qa/driver-flatpak.js on
 # qa/flatpak-groups-state.py); "flatpak-real" shoots it on THIS box's state.json.
 # warn/fail/crash also open
@@ -52,10 +54,10 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-row second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-row second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill "$1" 2>/dev/null; }
 
@@ -183,7 +185,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   QAHOME=$OUT/home-$SC; rm -rf "$QAHOME"; mkdir -p "$QAHOME"
   LOG=$OUT/app-$SC.log
   DRIVER=$HERE/qa/driver.js; LIMIT=45
-  APPLY_SC=$SC; DOCTOR_SC=ok; ENVX=""
+  APPLY_SC=$SC; DOCTOR_SC=ok; ENVX=""; COLLECT=$HERE/qa/fake-collect.py
   if [ "$SC" = abuse ] || [ "$SC" = abuse-noclaude ]; then
     # 2026-11-01 abuse pass (qa/driver-abuse.js, docs/QA-MATRIX.md). abuse: a stale document portal
     # (fake-doctor's health world), HA going away mid-bulk (fake-apply abuse), 0 and 300 updates.
@@ -192,6 +194,14 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json"
     if [ "$SC" = abuse ]; then ENVX="RIVET_HEALTH_SCENARIO=portal-stale"
     else APPLY_SC=cancel; ENVX="RIVET_CLAUDE_BIN=$QAHOME/no-such-claude"; fi
+  fi
+  if [ "$SC" = triage-late ]; then
+    # 2026-12-24: the REAL rivet-collect on qa/triage-late.json with a `claude` that takes 6 s: the
+    # list is on screen before the model answers, then one row turns amber in place
+    DRIVER=$HERE/qa/driver-triage.js; LIMIT=60
+    mkdir -p "$QAHOME/.config/rivet"; echo '{"ai_triage": true}' > "$QAHOME/.config/rivet/settings.json"
+    ENVX="RIVET_CLAUDE_BIN=$HERE/../backend/fixtures/fake_triage_claude.py FAKE_TRIAGE_DIR=$QAHOME FAKE_TRIAGE_SLEEP=6 RIVET_NO_ELSEWHERE=1"
+    COLLECT="$HERE/../backend/rivet_collect.py --quiet --fixture $HERE/qa/triage-late.json"
   fi
   if [ "$SC" = second-instance ]; then
     # 2026-11-01: a second `rivet-updater` while one is open must only raise the first window (GApplication
@@ -323,7 +333,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     PATH="$QAHOME/fakebin:$PATH" FAKE_STEAM_DIR="$FAKE_STEAM_DIR" \
     RIVET_APPLY_CMD="python3 $HERE/qa/fake-apply.py" RIVET_FAKE_SCENARIO="$APPLY_SC" \
     RIVET_DOCTOR_CMD="python3 $HERE/qa/fake-doctor.py" RIVET_DOCTOR_SCENARIO="$DOCTOR_SC" \
-    RIVET_COLLECT_CMD="python3 $HERE/qa/fake-collect.py" \
+    RIVET_COLLECT_CMD="python3 $COLLECT" \
     RIVET_QA_JS="$OUT/driver-$SC.js" RIVET_QA_SHOTS="$SHOTS" RIVET_NO_NOTIFY=1 \
     "$HERE/rivet-updater" --demo > "$LOG" 2>&1 &
   APP=$!
@@ -432,6 +442,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     echo "$SC: bridge ran the core install with --confirmed $n time(s) (want 1)"; [ "$n" = 1 ] || EXTRA=bad
     if python3 -c "import json,sys; r=[p for m,p in json.load(open(sys.argv[1])) if m=='POST']; print('$SC: fake HA got POSTs:', r); sys.exit(r != ['/api/config/core/check_config','/api/services/update/install'])" "$QAHOME/.local/state/rivet/fake-ha-requests.json"; then :; else EXTRA=bad; fi ;;
   esac
+  if [ "$SC" = triage-late ]; then grep -q '\[QA\] triage-late: FAIL' "$LOG" && EXTRA=bad; fi
   if [ "$SC" = flatpak-groups ]; then grep -q '\[QA\] flatpak-groups: FAIL' "$LOG" && EXTRA=bad; fi
   if [ "$SC" = other-bulk ]; then
     n=$(grep -c "other restart: .*--ha-restart" "$LOG")

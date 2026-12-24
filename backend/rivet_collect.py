@@ -22,6 +22,10 @@ extension/AppImage staleness runs on its own thread from the start (10 s per sou
 lands as the top-level `elsewhere` object and never touches the groups, the counts or
 the notification. If it is somehow still running when dnf/Flatpak/fwupd are done, the
 document is written with the previous `elsewhere` first and again once it finishes.
+
+The list never waits for the model (2026-12-24): with AI triage on, state.json is written as
+soon as the sources answered, new rows with their rule-based colour and line, and written
+again when the model answers. A model that fails, hangs or is killed leaves the first list.
 """
 from __future__ import annotations
 
@@ -174,6 +178,56 @@ def read_prev() -> dict | None:
         return None
 
 
+def put_verdict(row: dict, v: dict) -> bool:
+    """One verdict onto one row; True when the row changed. The model may raise a colour,
+    never lower it."""
+    new = {"verdict": v["verdict"], "reasoning": v.get("reasoning", ""),
+           "risk": rules.raise_risk(row["risk"], v.get("risk_raise"))}
+    changed = any(row.get(k) != val for k, val in new.items())
+    row.update(new)
+    return changed
+
+
+def update_state(doc: dict, change) -> dict:
+    """Write state.json again after the list went out. The file is read back first: while the
+    model was thinking, the Steam re-check or an Other-software run may have corrected a row,
+    and that must survive. `change(doc)` edits it in place and says whether to write.
+
+    Another check may also have started (Check now, an update that just finished): then the
+    file is no longer this run's list, and it is left alone. Returns this run's document."""
+    disk = read_prev()
+    if (not isinstance(disk, dict) or disk.get("status") != "ok"
+            or disk.get("checked_at") != doc["checked_at"]):
+        change(doc)
+        log("state.json now belongs to another check; not written again", quiet=True)
+        return doc
+    if change(disk):
+        disk["generated_at"] = now_iso()
+        write_json_atomic(STATE_PATH, disk)
+    return disk
+
+
+def ask_model(doc: dict, items: list[dict], todo: list[dict], *, quiet: bool, force: bool) -> dict:
+    """Second half of a check with new updates: the model's verdicts for `todo`, put on the
+    list that is already on disk. Never raises: the first list is complete without it."""
+    try:
+        verdicts = triage_mod.triage(todo, quiet=quiet, force=force)
+        for it in items:                     # the notification below reads these
+            if it["id"] in verdicts:
+                put_verdict(it, verdicts[it["id"]])
+        versions = {i["id"]: i.get("to") for i in todo}
+
+        def change(d: dict) -> bool:
+            rows = [r for g in d["groups"] if g["id"] != HELD_GROUP[0] for r in g["items"]
+                    if r["id"] in verdicts and r.get("to") == versions[r["id"]]]
+            return any([put_verdict(r, verdicts[r["id"]]) for r in rows])
+
+        return update_state(doc, change)
+    except Exception as exc:  # noqa: BLE001
+        log(f"triage: {type(exc).__name__}: {exc}; the list stays as written", quiet=quiet)
+        return doc
+
+
 def load_fixture(path: str) -> dict:
     """QA hook: inject raw source output so the rules can be exercised
     deterministically even when the real box has nothing pending."""
@@ -318,22 +372,15 @@ def main(argv=None) -> int:
         flags["held_count"] = len(held)
         flags["held_candidates"] = sum(1 for i in held if i.get("hold_state") == "candidate")
 
-        if not use_ai:
-            for it in items:
-                d = triage_mod.deterministic(it)
-                it["verdict"], it["reasoning"] = d["verdict"], d["reasoning"]
-        else:
+        # What is known without asking: the model's earlier answers, else the rules' own words.
+        # `todo` goes to the model after the list is on disk (ask_model).
+        verdicts, todo = {}, []
+        if use_ai:
             # the newer-Fedora row has no notes to read and its own fixed words: not the model's
-            verdicts = triage_mod.triage([i for i in items if not release_mod.is_release(i)],
-                                         quiet=args.quiet, force=args.force_triage)
-            for it in items:
-                v = verdicts.get(it["id"]) or triage_mod.deterministic(it)
-                it["verdict"] = v["verdict"]
-                it["reasoning"] = v.get("reasoning", "")
-                # the model may raise a colour, never lower it
-                it["risk"] = rules.raise_risk(it["risk"], v.get("risk_raise"))
-            # a raise can create new reds; keep derived counts honest
-            flags["blocked_count"] = sum(1 for i in items if i.get("blocked_by"))
+            verdicts, todo = triage_mod.cached([i for i in items if not release_mod.is_release(i)],
+                                               force=args.force_triage)
+        for it in items:
+            put_verdict(it, verdicts.get(it["id"]) or triage_mod.deterministic(it))
 
         groups = [
             {
@@ -378,6 +425,8 @@ def main(argv=None) -> int:
                 doc["elsewhere"] = prev["elsewhere"]      # last run's, until this one lands
         write_json_atomic(STATE_PATH, doc)
         guard.armed = False          # the result is on disk; a late signal must not replace it
+        log(f"list written ({time.monotonic()-t0:.1f}s)"
+            + (f"; {len(todo)} rows still to be read by the model" if todo else ""), quiet=args.quiet)
         # Health checks (2026-11-01, backend/health.py): a stat and a systemctl call each, their
         # own file (health.json), never a reason to fail the run; not with a fixture (QA).
         if fixture is None and os.environ.get("RIVET_NO_HEALTH") != "1":
@@ -389,10 +438,17 @@ def main(argv=None) -> int:
                     log("health: " + ", ".join(c["id"] for c in hdoc["checks"]), quiet=args.quiet)
             except Exception as exc:  # noqa: BLE001
                 log(f"health: {type(exc).__name__}: {exc}", quiet=args.quiet)
+        if todo:
+            doc = ask_model(doc, items, todo, quiet=args.quiet, force=args.force_triage)
+
+        def put_elsewhere(new: dict):
+            def change(d: dict) -> bool:
+                d["elsewhere"] = new
+                return True
+            return change
+
         if late and ew.wait():
-            doc["elsewhere"] = ew.doc
-            doc["generated_at"] = now_iso()
-            write_json_atomic(STATE_PATH, doc)
+            doc = update_state(doc, put_elsewhere(ew.doc))
             log("elsewhere finished after the main check; state.json written again", quiet=args.quiet)
         # Home Assistant core (2026-11-10, ha_core.py): read the release notes of a pending core
         # update and judge them against what this Home Assistant uses, once per (installed ->
@@ -405,8 +461,7 @@ def main(argv=None) -> int:
                 budget = min(ha_core.BUDGET_S, 950 - (time.monotonic() - t0))
                 if budget >= 15 and ha_core.investigate(doc["elsewhere"].get("items") or [], use_ai=use_ai,
                                                         budget=budget, log=lambda m: log(m, quiet=args.quiet)):
-                    doc["generated_at"] = now_iso()
-                    write_json_atomic(STATE_PATH, doc)
+                    doc = update_state(doc, put_elsewhere(doc["elsewhere"]))
             except Exception as exc:  # noqa: BLE001
                 log(f"ha-core: {type(exc).__name__}: {exc}", quiet=args.quiet)
         # Other software: the "what it is / used by" lines nothing else could fill come from
@@ -419,8 +474,7 @@ def main(argv=None) -> int:
                 budget = min(know.AI_BUDGET_S, 950 - (time.monotonic() - t0))
                 if budget >= 15 and know.fill_ai(doc["elsewhere"].get("items") or [], budget=budget,
                                                  log=lambda m: log(m, quiet=args.quiet)):
-                    doc["generated_at"] = now_iso()
-                    write_json_atomic(STATE_PATH, doc)
+                    doc = update_state(doc, put_elsewhere(doc["elsewhere"]))
             except Exception as exc:  # noqa: BLE001
                 log(f"know: {type(exc).__name__}: {exc}", quiet=args.quiet)
 

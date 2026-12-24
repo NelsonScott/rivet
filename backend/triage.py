@@ -26,7 +26,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from common import TRIAGE_CACHE_PATH, log, write_json_atomic
+from common import TRIAGE_CACHE_PATH, kill_and_wait, log, tracked, write_json_atomic
 from rules import RISK_ORDER
 
 CLAUDE_TIMEOUT = 110      # per chunk
@@ -184,16 +184,23 @@ def ask_locked(prompt: str, *, model: str = "sonnet", timeout: float = CLAUDE_TI
     code and the envelope have to be checked.
     """
     env = {k: v for k, v in os.environ.items() if k not in _DROP_ENV}
-    cp = subprocess.run(
+    proc = subprocess.Popen(
         [claude_bin(), "-p", "--model", model, "--output-format", "json", "--no-session-persistence",
          "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands"],
-        input=neutralize_mentions(prompt),
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout,
         cwd=tempfile.gettempdir(),
         env={**env, **NO_MENTIONS_ENV},
     )
+    with tracked(proc):          # a collector that is stopped takes this call down with it
+        try:
+            out, err = proc.communicate(neutralize_mentions(prompt), timeout=timeout)
+        except BaseException:
+            kill_and_wait(proc)
+            raise
+    cp = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
     raw = (cp.stdout or "").strip()
     if not raw:
         raise RuntimeError(
@@ -306,12 +313,11 @@ def deterministic(item: dict) -> dict:
 # ------------------------------------------------------------------ entry point
 
 
-def triage(items: list[dict], *, quiet: bool = False, force: bool = False) -> dict[str, dict]:
-    """Return {item_id: {verdict, reasoning, risk_raise}} for every item."""
-    if not items:
-        return {}
-
-    cache = load_cache()
+def cached(items: list[dict], *, force: bool = False,
+           cache: dict | None = None) -> tuple[dict[str, dict], list[dict]]:
+    """({item_id: verdict} for what an earlier run already asked, [items the model must see]).
+    Never calls the model: rivet-collect writes its first list from this."""
+    cache = load_cache() if cache is None else cache
     out: dict[str, dict] = {}
     todo: list[dict] = []
     for it in items:
@@ -324,6 +330,16 @@ def triage(items: list[dict], *, quiet: bool = False, force: bool = False) -> di
             }
         else:
             todo.append(it)
+    return out, todo
+
+
+def triage(items: list[dict], *, quiet: bool = False, force: bool = False) -> dict[str, dict]:
+    """Return {item_id: {verdict, reasoning, risk_raise}} for every item."""
+    if not items:
+        return {}
+
+    cache = load_cache()
+    out, todo = cached(items, force=force, cache=cache)
 
     if not todo:
         log(f"triage: {len(items)} items all cached", quiet=quiet)
@@ -349,8 +365,7 @@ def triage(items: list[dict], *, quiet: bool = False, force: bool = False) -> di
         for fut in as_completed(futs):
             try:
                 parsed.update(fut.result())
-            except (OSError, subprocess.SubprocessError, ValueError, KeyError,
-                    RuntimeError, json.JSONDecodeError) as exc:
+            except Exception as exc:  # noqa: BLE001 - whatever one chunk's answer looks like, keep the others
                 failed += 1
                 log(f"triage: claude-cli/sonnet chunk failed: {type(exc).__name__}: {str(exc)[:180]}", quiet=quiet)
     log(f"triage: claude-cli/sonnet answered {len(parsed)}/{len(payload)} clusters "

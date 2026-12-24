@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 328 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 335 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -100,6 +100,8 @@ idle CPU 0. The real collector is not in it (dnf5, flatpak, the network; 2.2 s t
   Every write is tmp + fsync + rename.
 - Risk colour is deterministic first (`backend/rules.py`); the model may raise a
   colour, never lower it.
+- The list never waits for the model: rivet-collect writes state.json, then asks, then
+  `update_state` patches the rows on disk (2026-12-24, `test_collect_triage`, e2e `triage-late`).
 - Kernel + akmod-nvidia: Rivet waits for the module build and verifies it before it
   offers a reboot (`kmod_verified`).
 - Other software rows are rebuilt from state.json on apply; the UI never sends a

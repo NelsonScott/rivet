@@ -1,5 +1,11 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-24: the list never waits for the model (no format change).** With `ai_triage` on,
+> `rivet-collect` writes state.json (`status: "ok"`) as soon as the sources answered; rows the model has
+> not rated yet carry the deterministic colour and line. When it answers, those rows' `verdict`,
+> `reasoning` and `risk` (raised, never lowered) are written again, `generated_at` moves, `checked_at`
+> does not. See "List first, model second" under Robustness.
+
 > **Changed 2026-11-10: Home Assistant core can be installed from Rivet, after its release notes are
 > investigated (all additive; `backend/ha_core.py`).** HA core rows were Open only because installing
 > restarts Home Assistant; the pieces for doing it with care exist (config check, restart-and-wait,
@@ -975,6 +981,16 @@ signal cannot replace a good result (the exit code is still 128+signal). The app
 `error == "interrupted"` as "the last check did not finish; check again", not as a broken
 system; the groups it carries are the previous run's.
 
+**List first, model second (2026-12-24).** Every write after the first one goes through
+`rivet_collect.update_state`: it reads state.json back, changes only its own part, and so keeps what
+the Steam re-check or an Other software run corrected meanwhile. It writes nothing when the file is
+no longer this run's (`status` not `ok`, or another `checked_at`: a newer check owns it). A model
+that fails, answers nonsense or times out (110 s a call) means no second write; SIGTERM while it
+thinks leaves the first list and takes the `claude` child down (exit 143). The notification still
+goes out last, with the model's colours. In the app, a `refresh` while the collector is in this
+second half stops it and starts a fresh check (after an Update now its list is out of date); while
+the first list is not out yet, `refresh` leaves it running, as before.
+
 **Logs rotate.** `logs/apply.log`, `logs/collect.log`, `logs/doctor.log` are renamed to
 `<name>.1` (one generation kept) when they exceed 2 MB, checked when a run opens the log, so a
 single run's events are never split across two files. `done.log_path` keeps naming the live file.
@@ -1014,8 +1030,8 @@ chain is 540 s and runs in parallel) + 15 s host facts + 220 s triage (two round
 `rivet-collect [--no-llm] [--quiet] [--no-elsewhere]`
 : Gathers dnf (`dnf5 check-upgrade`/`repoquery --upgrades` + `dnf5 updateinfo info`), Flatpak
 (`flatpak remote-ls --updates --columns=...` for user + system), fwupd (`fwupdmgr get-updates --json`).
-Writes state.json with `status: "checking"` first, then the full document. Runs triage
-unless `--no-llm`. Exit 0 even when nothing is pending (empty groups); 1 on a failure
+Writes state.json with `status: "checking"` first, then the full document. Then runs triage
+(settings `ai_triage`, not with `--no-llm`) for the rows not in its cache and writes the document again. Exit 0 even when nothing is pending (empty groups); 1 on a failure
 (`status: "error"`, `error: "<Type>: message"`); 128+signal when killed mid-check
 (`error: "interrupted"`, see "Robustness"). Never starts a dnf,
 Flatpak or fwupd transaction -- metadata reads only.

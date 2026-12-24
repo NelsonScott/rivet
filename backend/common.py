@@ -1,6 +1,7 @@
 """Shared helpers for the Rivet backend (stdlib only)."""
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import json
 import os
@@ -165,6 +166,18 @@ def _silence_stream(stream) -> None:
 # dnf5 behind; under systemd the cgroup kill does this anyway).
 _CHILDREN: set = set()
 _CHILDREN_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def tracked(proc: subprocess.Popen):
+    """kill_children() reaches `proc` inside this block (for a child not started through run())."""
+    with _CHILDREN_LOCK:
+        _CHILDREN.add(proc)
+    try:
+        yield proc
+    finally:
+        with _CHILDREN_LOCK:
+            _CHILDREN.discard(proc)
 
 
 def kill_children(grace: float = 2.0) -> None:

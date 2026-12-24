@@ -1,0 +1,55 @@
+{
+ "_comment": "qa-e2e.sh triage-late: rows for the real rivet-collect with a slow fake claude",
+ "dnf": [
+  {
+   "id": "dnf:curl",
+   "source": "dnf",
+   "name": "curl",
+   "display_name": "curl",
+   "from": "1.0-1.fc44",
+   "to": "1.1-1.fc44",
+   "size_bytes": 2400000,
+   "ref": "curl-1.1-1.fc44.x86_64",
+   "advisory": {
+    "id": "FEDORA-2026-qa01",
+    "type": "security",
+    "severity": "moderate"
+   },
+   "notes_excerpt": "Fixes a proxy password leak.",
+   "notes_url": null
+  },
+  {
+   "id": "dnf:tree",
+   "source": "dnf",
+   "name": "tree",
+   "display_name": "tree",
+   "from": "1.0-1.fc44",
+   "to": "1.1-1.fc44",
+   "size_bytes": 2400000,
+   "ref": "tree-1.1-1.fc44.x86_64",
+   "advisory": null,
+   "notes_excerpt": "",
+   "notes_url": null
+  },
+  {
+   "id": "dnf:nano",
+   "source": "dnf",
+   "name": "nano",
+   "display_name": "nano",
+   "from": "1.0-1.fc44",
+   "to": "1.1-1.fc44",
+   "size_bytes": 2400000,
+   "ref": "nano-1.1-1.fc44.x86_64",
+   "advisory": {
+    "id": "FEDORA-2026-qa02",
+    "type": "security",
+    "severity": "low"
+   },
+   "notes_excerpt": "Fixes a lock file race.",
+   "notes_url": null
+  }
+ ],
+ "flatpak": [],
+ "fwupd": [],
+ "steam_running": false
+}
