@@ -9,6 +9,9 @@ REAL backend/release.py + rules from a canned check (Fedora 45 out, one repo wit
 RIVET_FAKE_SCENARIO=machines (2026-12-27): the sample plus Other machines, read by the REAL
 backend/machines.py through backend/fixtures/fake_ssh.py (a Mac, a Pi that patches itself, a NAS
 that answered an hour ago and is off now, a box that refuses the key). No ssh, no network.
+RIVET_FAKE_SCENARIO=machines-apply (2026-12-27 b): the same machines with `"apply": true` on the Mac,
+the Pi and the NAS (which answers, and is `hold_when_unwell`). The config and the fake machines'
+state live in the scratch state dir, where qa/fake-apply.py finds them for the REAL rivet-apply.
 """
 import json, os, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -34,16 +37,21 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "release":
     doc["flags"]["reboot_required"] = True
     doc["host"]["os"] = "Fedora Linux 44 (Workstation Edition)"
 
-if os.environ.get("RIVET_FAKE_SCENARIO") == "machines":
+if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply"):
     import datetime, tempfile
+    applying = os.environ["RIVET_FAKE_SCENARIO"] == "machines-apply"
     backend = os.path.join(here, "..", "..", "backend")
     sys.path.insert(0, backend)
     import elsewhere, machines
-    cfg = os.path.join(tempfile.mkdtemp(prefix="rivet-qa-machines-"), "machines.json")
-    json.dump({"machines": [{"host": "laptop", "label": "MacBook", "kind": "mac"},
-                            {"host": "pi@raspberrypi.local", "label": "Pi", "kind": "debian", "id": "pi"},
-                            {"host": "nas", "label": "NAS", "kind": "debian"},
+    on = {"apply": True} if applying else {}
+    cfg = os.path.join(os.path.dirname(p), "qa-machines.json") if applying else \
+        os.path.join(tempfile.mkdtemp(prefix="rivet-qa-machines-"), "machines.json")
+    json.dump({"machines": [dict({"host": "laptop", "label": "MacBook", "kind": "mac"}, **on),
+                            dict({"host": "pi@raspberrypi.local", "label": "Pi", "kind": "debian", "id": "pi"}, **on),
+                            dict({"host": "nas", "label": "NAS", "kind": "debian"}, **on, **({"hold_when_unwell": True} if applying else {})),
                             {"host": "backup@vault", "label": "Backup box", "kind": "debian"}]}, open(cfg, "w"))
+    if applying:                                         # what rivet-apply "upgraded" shows in the next read
+        os.environ["FAKE_SSH_STATE"] = os.path.join(os.path.dirname(p), "fake-ssh-world.json")
 
     class Ctx(elsewhere.Ctx):
         def http_json(self, url, **kw):                 # Tailscale's release feed, canned
@@ -56,11 +64,11 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "machines":
 
     first = read(None, "nas")                            # an hour ago the NAS answered
     ago = (datetime.datetime.now().astimezone() - datetime.timedelta(hours=1)).replace(microsecond=0).isoformat()
-    for it in first["items"]:
+    for it in ([] if applying else first["items"]):
         it["checked_at"] = ago
-    for m in first["machines"]:
+    for m in ([] if applying else first["machines"]):
         m["reached_at"] = m["reached_at"] and ago
-    r = read({"machines": first["machines"], "items": first["items"]}, "")     # now it is off
+    r = first if applying else read({"machines": first["machines"], "items": first["items"]}, "")     # now it is off
     ew = doc["elsewhere"]
     ew["items"] = [i for i in ew["items"] if i.get("source") != "machine"] + [elsewhere.decide_action(i) for i in r["items"]]
     ew["machines"] = r["machines"]

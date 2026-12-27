@@ -38,7 +38,8 @@
 # bridge's start order is checked in its log); "other-hacore" / "other-hacore-none" (2026-11-10) show the
 # investigated Home Assistant core row (red: touches MQTT / amber: none touch), its confirmation, the
 # expected restart and the outcome (back on the new version / rolled back); "other-machines" (2026-12-27) shows
-# Other machines from the real machines.py through fixtures/fake_ssh.py (groups, status lines, colours, no Update); "other-real" looks at THIS box's state.json, presses
+# Other machines from the real machines.py through fixtures/fake_ssh.py (groups, status lines, colours, no Update); "other-machines-apply" (2026-12-27 b) switches "apply" on and runs the
+# real rivet-apply through fake_ssh.py (confirmation, a streamed run, amber / green / "Updated, but", the hold); "other-real" looks at THIS box's state.json, presses
 # nothing. other / other-row / other-bulk run with show_containers on in the scratch settings.json. "looks" picks every look x light/dark through Preferences > Look and scans the painted
 # text contrast (qa/driver-looks.js); "looks-real" shoots the looks on THIS box's state.json.
 # "steam" (2026-11-10) drives the Steam-only re-check (qa/driver-steam.js): focus and Quit Steam
@@ -55,10 +56,10 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill "$1" 2>/dev/null; }
 
@@ -316,6 +317,14 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
+  if [ "$SC" = other-machines-apply ]; then
+    # 2026-12-27 b: the same machines with "apply": true. Update runs the REAL rivet-apply
+    # (machines_apply.py) through fake-apply.py with fixtures/fake_ssh.py as ssh; the NAS is
+    # hold_when_unwell and fake-doctor's stale document portal makes this PC unwell until its fix.
+    DRIVER=$HERE/qa/driver-other.js; LIMIT=130; APPLY_SC=machines-apply; ENVX="RIVET_HEALTH_SCENARIO=portal-stale"
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-apply \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
+  fi
   if [ "$SC" = held ]; then
     DRIVER=$HERE/qa/driver-held.js; LIMIT=110
     # the trial reads state.json from disk, so the fake collector runs once before the app
@@ -393,6 +402,13 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     [ "$n" = 2 ] || EXTRA=bad
     if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(any(i['id']=='ha:update.matter_server_update' for i in d['elsewhere']['items']))" "$QAHOME/.local/state/rivet/state.json"; then
       echo "$SC: the row is gone from the scratch state.json"; else echo "$SC: the row is still in the scratch state.json"; EXTRA=bad; fi
+  fi
+  if [ "$SC" = other-machines-apply ]; then
+    # what the "machines" were actually sent: these four writes, in this order, nothing else
+    got=$(grep '^APPLY ' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
+    want='APPLY brew formula ffmpeg gh jq ripgrep aom x265 libpng openssl@3|APPLY brew cask maccy|APPLY tailscale|APPLY apt docker-ce syncthing|'
+    echo "$SC: writes the fake machines received: ${got:-none}"
+    [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
   fi
   if [ "$SC" = other-fix ]; then
     n=$(grep -c "other fix: .*--other-fix ha:update.alexa_media_player_update" "$LOG")
