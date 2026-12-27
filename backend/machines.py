@@ -294,24 +294,31 @@ def ssh_bin(ctx) -> str | None:
     return ctx.env.get("RIVET_SSH_BIN") or ctx.which("ssh")
 
 
+NO_LOGIN = "Cannot log in."             # the cure follows at once: the row shows one line, cut off at its end
+
+
 def ssh_argv(ssh: str, host: str, script: str) -> list[str]:
     return [ssh, *SSH_OPTS, "--", host, "sh -c " + shlex.quote(script)]
+
+
+def ssh_said(err: str) -> str:
+    """ssh's own last line, shown in the open row."""
+    last = next((line.strip() for line in reversed((err or "").splitlines()) if line.strip()), "")
+    return re.sub(r"^ssh: ", "", last)[:160]
 
 
 def classify(rc: int, err: str, sections: dict, host: str, deadline: float) -> tuple[str, str | None]:
     """-> (status, reason): ok | unreachable | failed."""
     if "os" in sections and sections["os"]:
         return "ok", None                   # it answered; a cut-off tail is handled per section
-    last = next((line.strip() for line in reversed((err or "").splitlines()) if line.strip()), "")
-    last = re.sub(r"^ssh: ", "", last)[:160]
+    last = ssh_said(err)
     if rc == 124:
         return "unreachable", f"no answer in {deadline:.0f} s"
     if re.search(r"host key verification failed|remote host identification has changed", err or "", re.I):
         return "failed", (f"ssh does not know (or no longer trusts) this machine's host key. "
                           f"Run `ssh {host}` once in a terminal and accept it.")
     if re.search(r"permission denied", err or "", re.I):
-        return "failed", (f"ssh login was refused ({last}). Rivet only uses key-based login: "
-                          f"`ssh-copy-id {host}` sets it up.")
+        return "failed", f"{NO_LOGIN} Run ssh-copy-id {host} once in a terminal on this PC."
     if UNREACHABLE_RE.search(err or ""):
         return "unreachable", last
     if rc == 127 and not err:
@@ -542,19 +549,15 @@ def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
     elif age is not None and age >= 2:
         why += f" Homebrew's list is from {days_ago(age)}."
     worst = min((p["severity"] for p in live if p["leaf"]), key=lambda s: rank[s], default="unknown")
-    summary = plural(n, "package") if n else ""
-    if live and here:
-        summary += f", {len(here)} of them {'needs' if len(here) == 1 else 'need'} you at {m['label']}"
-    if live and rest:
-        summary += f", {len(rest)} could not be updated"
-    summary = ", ".join(x for x in (summary, plural(len(gone), "leftover") if gone else "",
-                                    f"{len(dead)} no longer offered" if dead else "") if x)
+    # only a count: the reason says which of them are left over, stuck or no longer offered
+    summary = plural(n, "package") if n else f"{len(gone)} to clean up" if gone else f"{len(dead)} no longer offered"
     shown = {id(p): i for i, p in enumerate([p for p in members if not p.get("stuck")] + gone + held + dead)}
     everything = sorted(everything, key=lambda p: (shown.get(id(p), len(shown)), p["name"]))
     return [mrow(E, m, "brew", "Homebrew", None, None, risk=risk, reason=why, sev=worst, what=what,
                  summary=summary, count=n, members=everything[:MEMBERS_MAX], stuck_count=len(held),
                  manual=(f"Needs you at {m['label']}" if here else "Could not be updated")
-                 if held and not live and not (act and gone) else None,
+                 if held and not live and not (act and gone)
+                 and any(p["stuck"] != machines_left.DISABLED for p in held) else None,
                  badge=None if n else "cleanup" if gone else "retired",
                  command=f"ssh {m['host']} {brew['bin']} upgrade" if live else None,
                  list_refreshed=refreshed is not None,
@@ -870,7 +873,8 @@ def check_one(E, ctx, ssh: str, m: dict, prev: dict | None, now: float | None = 
                                      f"off the network.{last}"))
         else:
             rows = [mrow(E, m, "_host", m["label"], None, None, status="failed", risk="yellow", reason="",
-                         what=None, hint=f"{m['label']} could not be checked: {why}")]
+                         what=None, ssh_said=ssh_said(cp.stderr) or None,
+                         hint=why if why.startswith(NO_LOGIN) else f"{m['label']} could not be checked: {why}")]
             entry.update(status="failed", error=why, note="Could not be checked")
     except Exception as exc:  # noqa: BLE001 - one machine never takes the others down
         why = f"{type(exc).__name__}: {exc}"[:200]

@@ -31,6 +31,7 @@ KEEP_S = 30 * 86400
 # offers these again on a machine Rivet may update (`password: true` on the member, never `stuck`)
 PASSWORD, APT_PASSWORD = "its installer asks for the Mac's password", "installing it asks for the machine's password"
 PASSWORDS = (PASSWORD, APT_PASSWORD)
+DISABLED = "Homebrew no longer offers it"       # nobody can update it, there or here: no words where a button would be
 THINGS = ("brew", "apt", "brew-remove")         # brew-remove (g): leftovers Homebrew would not let go
 
 

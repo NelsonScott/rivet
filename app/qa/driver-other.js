@@ -85,6 +85,8 @@
     check(mach.filter(g => g !== 'm:').join(',') === ms.map(m => 'm:' + m.id).join(','), 'one group per machine, in the order of machines.json (' + mach + ')');
     check(qa('.ew-group:not(.machine) .ew-sub-t').filter(h => h.closest('.ew-group').dataset.group !== 'm:').every(h => /^(This PC|Home Assistant|Containers)\d+$/.test(txt('.ew-sub-t', h.parentNode))), 'each group has its sub-heading with a count');
     check(qa('.ew-group.machine').every(g => /\d+$/.test(txt('.ew-sub-t', g)) && !!g.querySelector('.ew-mnote')), 'each machine has its name, a count and a status line');
+    const lefts = [...new Set(qa('.ew-group.machine .ew-row .name').map(e => Math.round(e.getBoundingClientRect().left)))];
+    check(lefts.length <= 1, 'the names in every machine group share one left edge (' + lefts + ')');
     // read-only unless its machine has "apply": true (2026-12-27 b): then Update and a checkbox, never Install
     const applies = (r) => (ms.find(m => 'm:' + m.id === r.closest('.ew-group').dataset.group) || {}).apply === true;
     check(qa('.ew-group[data-group^="m:"] .ew-row').every(r => applies(r) ? r.dataset.act !== 'ha_install'
@@ -589,7 +591,7 @@
       log('confirm: ' + c.innerText.replace(/\n+/g, ' | '));
       check(/^Update Homebrew on MacBook\? 9 packages, over ssh\./.test(c.innerText), 'it says what, where and how many');
       check(/1 major jump among the ones you installed \(ffmpeg 7 → 9\)/.test(txt('.warn', c)), 'it gives the reason the row is yellow');
-      check(c.querySelector('.cmd').textContent === 'laptop $ brew upgrade -- ffmpeg gh jq ripgrep aom x265 libpng openssl@3\nlaptop $ brew upgrade --cask -- maccy', 'the exact remote commands, the packages by name');
+      check(c.querySelector('.cmd').textContent === 'MacBook $ brew upgrade -- ffmpeg gh jq ripgrep aom x265 libpng openssl@3\nMacBook $ brew upgrade --cask -- maccy' && /^laptop \$ brew upgrade -- ffmpeg/.test(c.querySelector('.cmd').title), 'the exact remote commands, the packages by name; the ssh alias is in the tooltip');
       check(/checks that the services Homebrew runs are still up/.test(c.innerText) && /repairs nothing/.test(c.innerText), 'it says what is checked afterwards');
       check([...c.querySelectorAll('.btns .btn')].map(b => b.textContent).join(',') === 'Cancel,Update', 'Cancel and Update');
       scrollTo(row(BREW), 70);
@@ -609,7 +611,7 @@
       check(/Checked: 2 services still running, nothing missing, no broken links/.test(txt('.st', r)), 'the outcome says what was checked afterwards');
       check(!r.querySelector('.ew-fix'), 'no Fix it on a machine row');
       // 2026-12-27 e: what could not go in is remembered; h: what only wants the password keeps its Update
-      check(txt('.ver', row(BREW)) === '2 packages, 1 could not be updated' && !!upd(BREW) && !!cb(BREW), 'the row is read again: 2 packages left, Update for the one that needs the password');
+      check(txt('.ver', row(BREW)) === '2 packages' && !!upd(BREW) && !!cb(BREW), 'the row is read again: 2 packages left, Update for the one that needs the password');
       scrollTo(row(BREW), 70);
     });
     both('machines-apply-partial');
@@ -647,7 +649,7 @@
       const it = st().doc.elsewhere.items.find(i => i.id === BREW);
       log('after the re-check: ' + JSON.stringify({ action: it.action, manual: it.manual, summary: it.summary, stuck_count: it.stuck_count, reason: it.reason }));
       check(!!upd(BREW) && !!cb(BREW) && /^Asks for the password of MacBook first\./.test(upd(BREW).title), 'after the re-check: still Update, and its title says it asks for the password');
-      check(txt('.ver', row(BREW)) === '2 packages, 1 could not be updated' && !!row(BREW).querySelector('.badge.patch'), '2 packages, green');
+      check(txt('.ver', row(BREW)) === '2 packages' && !!row(BREW).querySelector('.badge.patch'), '2 packages, green');
       check(/1 more could not be updated: openssl@3 \(Homebrew no longer offers it\)\. maccy needs the password of MacBook; Rivet asks for it\./.test(txt('.ew-hint', row(BREW))), 'the row says which and why');
       row(BREW).click();
     });
@@ -663,7 +665,7 @@
   }
 
   if (SC === 'other-machines-tailscale') {
-    const TS = 'machine:laptop:tailscale', grp = () => q('.ew-group[data-group="m:laptop"]');
+    const TS = 'machine:laptop:tailscale', BREW_ROW = 'machine:laptop:brew', grp = () => q('.ew-group[data-group="m:laptop"]');
     const count = () => txt('.ew-sub-t', grp());
     const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => { scrollTo(grp(), 70); shot(name + '-' + theme()); }, 8); toggleTheme(); };
     const recheck = (what, fn) => {
@@ -675,7 +677,8 @@
       dumpRows();
       shapeChecks(st().doc);
       const r = row(TS), b = r.querySelectorAll('.ew-btn .btn');
-      check(b.length === 1 && b[0].textContent === 'Turn on automatic updates', 'Tailscale has ONE button: Turn on automatic updates');
+      check(b.length === 1 && b[0].textContent === 'Turn on', 'Tailscale has ONE button: Turn on');
+      check(r.querySelector('.ew-btn').offsetWidth === row(BREW_ROW).querySelector('.ew-btn').offsetWidth, 'its button column is as wide as Homebrew\'s: the tags line up');
       check(!r.querySelector('.cb') && r.dataset.safe === '0' && !r.querySelector('.ew-copy') && !r.querySelector('.ew-manual'), 'no checkbox, not in the safe set, no Copy, no "Needs you"');
       check(txt('.ew-hint', r) === 'Tailscale on MacBook is not set to update itself. Turn that on once and Rivet leaves it alone.', 'the row says why');
       check(b[0].getBoundingClientRect().right <= r.getBoundingClientRect().right && b[0].scrollWidth <= b[0].clientWidth + 1, 'the button fits');
@@ -686,7 +689,7 @@
     then(() => row(TS).click(), 3);
     then(() => {
       const ex = q(`.ew-expand[data-id="${TS}"]`);
-      check(/changes this one setting on MacBook over ssh, then reads it back:/.test(ex.innerText) && /laptop \$ defaults write io\.tailscale\.ipn\.macsys SUAutomaticallyUpdate -bool true/.test(ex.innerText), 'the details show the one command');
+      check(/changes this one setting on MacBook over ssh, then reads it back:/.test(ex.innerText) && /MacBook \$ defaults write io\.tailscale\.ipn\.macsys SUAutomaticallyUpdate -bool true/.test(ex.innerText), 'the details show the one command');
       shot('tailscale-details-' + theme());
     }, 8);
     then(() => row(TS).click(), 3);
@@ -719,8 +722,9 @@
     then(() => {
       dumpRows();
       shapeChecks(st().doc);
-      check(txt('.ver', row(BREW)) === '2 leftovers, 1 no longer offered' && txt('.badge', row(BREW)) === 'CLEAN UP' && !!row(BREW).querySelector('.badge.patch'), 'the row: 2 leftovers, 1 no longer offered; CLEAN UP in green');
+      check(txt('.ver', row(BREW)) === '2 to clean up' && txt('.badge', row(BREW)) === 'CLEAN UP' && !!row(BREW).querySelector('.badge.patch'), 'the row: 2 to clean up; CLEAN UP in green');
       check(btnText(BREW) === 'Clean up' && txt('.ew-pkg-remove', row(BREW)) === 'Remove rar', 'its buttons: Clean up, and Remove rar');
+      check(getComputedStyle(pkgBtn(row(BREW))).borderTopColor !== 'rgba(0, 0, 0, 0)', 'Remove rar has a border, like a button');
       check(!/needs you/i.test(row(BREW).innerText), 'nothing says "needs you": going there would not help');
       check(row(BREW).dataset.safe === '0', 'not in the safe set');
       scrollTo(row(BREW), 70);
@@ -730,8 +734,8 @@
     then(() => {
       const ex = q(`.ew-expand[data-id="${BREW}"]`), mem = [...ex.querySelectorAll('.ew-mem')];
       check(mem.map(m => txt('.n', m) + ':' + txt('.t', m)).join('|') === 'icu4c@76:leftover, nothing uses it|icu4c@77:leftover, nothing uses it|rar:Homebrew no longer offers this', 'the details name each for what it is');
-      check(mem.filter(pkgBtn).length === 1 && !!pkgBtn(mem[2]), 'Remove only on the app Homebrew dropped');
-      check(/brew uninstall --formula -- icu4c@76\n.*brew uninstall --formula -- icu4c@77/.test(txt('.notes', ex).replace(/\s*laptop \$/g, '\nlaptop $')) || /icu4c@76[\s\S]*icu4c@77/.test(ex.querySelector('.notes').textContent), 'the exact commands are shown');
+      check(mem.filter(pkgBtn).length === 0 && txt('.ew-pkg-remove', row(BREW)) === 'Remove rar', 'one Remove for rar: in the row, not again in the list');
+      check(/brew uninstall --formula -- icu4c@76\n.*brew uninstall --formula -- icu4c@77/.test(txt('.notes', ex).replace(/\s*MacBook \$/g, '\nMacBook $')) || /icu4c@76[\s\S]*icu4c@77/.test(ex.querySelector('.notes').textContent), 'the exact commands are shown');
       scrollTo(row(BREW), 70);
     }, 3);
     both('machines-remove-details');
@@ -753,7 +757,7 @@
       check(!!m && !runOf(BREW), 'Remove asks first, nothing runs yet');
       log('confirm: ' + m.innerText.replace(/\n+/g, ' | '));
       check(/Remove rar from MacBook\?/.test(m.innerText) && /Homebrew no longer offers it: it does not pass the macOS Gatekeeper check/.test(m.innerText), 'what, where, and the reason Homebrew gives');
-      check(/It cannot be installed again from Homebrew\./.test(m.innerText) && txt('.cmd', m) === 'laptop $ brew uninstall --cask -- rar', 'it says it cannot come back, and the exact command');
+      check(/It cannot be installed again from Homebrew\./.test(m.innerText) && txt('.cmd', m) === 'MacBook $ brew uninstall --cask -- rar', 'it says it cannot come back, and the exact command');
     }, 3);
     both('machines-remove-confirm');
     then(() => q('.ew-remove-modal .confirm-actions [data-action="ew-remove-cancel"]').click(), 3);
@@ -821,7 +825,7 @@
       check(/^Debian 13 · Not reachable \(asleep or off the network\), last reached today/.test(txt('.ew-mnote', grp('nas'))), 'NAS status line says it is not reachable');
       // a refused key is a failure, with the fix
       const bk = grp('backup-vault').querySelector('.ew-row');
-      check(txt('.badge', bk) === 'CHECK FAILED' && /ssh-copy-id backup@vault/.test(txt('.ew-hint', bk)) && grp('backup-vault').querySelector('.ew-mnote.bad'), 'Backup box: CHECK FAILED with the command that fixes it');
+      check(txt('.badge', bk) === 'CHECK FAILED' && txt('.ew-hint', bk) === 'Cannot log in. Run ssh-copy-id backup@vault once in a terminal on this PC.' && bk.querySelector('.ew-hint').scrollWidth <= bk.querySelector('.ew-hint').clientWidth && grp('backup-vault').querySelector('.ew-mnote.bad'), 'Backup box: CHECK FAILED with the command that fixes it, not cut off');
       // the rest of Rivet does not count machines as system updates
       check(st().doc.summary.total === (st().doc.groups || []).filter(g => g.id !== 'held').reduce((n, g) => n + g.items.length, 0), 'summary.total is still dnf + Flatpak + firmware only');
       check(!/elsewhere|undefined|null|NaN/.test(grp('laptop').innerText + grp('pi').innerText + grp('nas').innerText), 'no stray undefined / null in the machine groups');
@@ -837,11 +841,21 @@
       check(mem.length === 9 && txt('.n', mem[0]) === 'ffmpeg' && mem[0].classList.contains('lead') && /you installed it/.test(txt('.t', mem[0])), 'its details list the 9 packages, the ones you installed first');
       check(/app/.test(mem.map(m => txt('.t', m)).join(' ')) && mem.filter(m => !m.classList.contains('lead')).length === 4, '4 dependencies are listed, quieter; the app is tagged');
       check(/Rivet only reads this machine: updating it from here is switched off/.test(ex.innerText) && /ssh laptop \/opt\/homebrew\/bin\/brew upgrade/.test(ex.innerText), 'WHAT TO DO: read-only for now, with the command to run yourself');
-      check(/Yellow/.test(txt('.ew-mach .lbl', ex)), 'the details name the colour and the reason');
+      check(txt('.ew-mach .lbl', ex) === 'Why', 'the details say why');
+      check(/^4 machines checked \d\d:\d\d$/.test(txt('.meta span', ex)), 'the footer: ' + txt('.meta span', ex));
       scrollTo(row(BREW), 70);
     }, 4);
     then(() => shot('machines-brew-' + theme()), 8);
     then(() => { row(BREW).click(); }, 3);
+    // the box that refuses the key: the row says the cure, the open row what ssh said
+    const HOSTB = 'machine:backup-vault:_host';
+    then(() => row(HOSTB).click(), 4);
+    then(() => {
+      check(/ssh said: .*Permission denied/.test(txt('.ew-ssh-said', q(`.ew-expand[data-id="${HOSTB}"]`))), 'open: ssh\'s own words');
+      scrollTo(grp('backup-vault'), 70);
+    }, 4);
+    then(() => shot('machines-login-' + theme()), 8);
+    then(() => row(HOSTB).click(), 3);
     // the filter finds a package inside the Homebrew row
     then(() => { const i = q('#search') || q('input[type="search"]') || q('.search input'); if (i) { i.value = 'ripgrep'; i.dispatchEvent(new Event('input', { bubbles: true })); } else log('no search box on this screen'); }, 4);
     then(() => { const i = q('#search') || q('input[type="search"]') || q('.search input'); if (i) { check(!!row(BREW) && !row(MACOS), 'filter "ripgrep": the Homebrew row stays, macOS goes'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); } }, 4);

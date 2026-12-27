@@ -160,7 +160,7 @@ class TurnItOn(Base):
     def test_one_button_one_command(self):
         t = self.rows()[TS]
         self.assertEqual((t["action"], t["button"], t["confirm"], t["manual"], t["command"]),
-                         ("turn_on", "Turn on automatic updates", False, None, None))
+                         ("turn_on", "Turn on", False, None, None))
         self.assertEqual(t["does"], ["defaults write io.tailscale.ipn.macsys SUAutomaticallyUpdate -bool true"])
         self.assertIn(t["does"][0] + " 2>&1", MT.AUTO_ON_SCRIPT)
         self.assertEqual(MT.AUTO_ON_SCRIPT.count("defaults write"), 1)

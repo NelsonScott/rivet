@@ -284,7 +284,7 @@ class CheckOnly(Base):
 
 
 class TurnOn(Base):
-    """Tailscale's "Turn on automatic updates" (machines_tailscale.py) never has to do with a password."""
+    """Tailscale's "Turn on" (machines_tailscale.py) never has to do with a password."""
     TS = T.TS
 
     def test_the_row_is_never_marked_and_the_run_never_gets_one(self):

@@ -30,7 +30,7 @@ from common import STATE_DIR, write_json_atomic
 
 PATH = STATE_DIR / "machines-tailscale.json"
 QUIET_DAYS = 14
-BUTTON = "Turn on automatic updates"
+BUTTON = "Turn on"
 WRITE = "defaults write io.tailscale.ipn.macsys SUAutomaticallyUpdate -bool true"
 TIMEOUT_S = 30
 _LOCK = threading.Lock()                # the collector reads its machines in parallel
@@ -131,7 +131,7 @@ def turn_on(em, it: dict, m: dict, ssh: str) -> int:
     import elsewhere_apply as EA
     import machines_apply as MA
     label = m["label"]
-    em.emit(MA.STEP, "start", 0, f"Turning on Tailscale's automatic updates on {label}…", f"{m['host']} $ {WRITE}")
+    em.emit(MA.STEP, "start", 0, f"Turning on Tailscale's automatic updates on {label}…", f"{label} $ {WRITE}")
     res = MA.remote(em, ssh, m["host"], AUTO_ON_SCRIPT, [], TIMEOUT_S, plain=True)   # never with a password
     if not res["began"]:
         return MA._fail(em, it, MA.not_sent(res, m, TIMEOUT_S))

@@ -1095,7 +1095,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   asleep, lid closed or off the network. Last reached …"), and the machine's rows from the last time
   it answered are kept with `as_of` (that time) for 7 days, so a closed lid does not empty its list.
   `Permission denied` or an unknown / changed host key = `failed` (CHECK FAILED) with the one command
-  that fixes it (`ssh-copy-id <host>`, or `ssh <host>` once). Rivet never answers a host-key or
+  that fixes it (`ssh-copy-id <host>`, or `ssh <host>` once), and `ssh_said`, ssh's last line. Rivet never answers a host-key or
   password question. One machine failing never affects another.
 - **state.json.** Rows are ordinary `elsewhere.items` rows with `source: "machine"`, `id`
   `machine:<machine id>:<thing>`, plus `machine`, `machine_label`, `host`, **`risk`** (`green |
@@ -1164,7 +1164,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     on: no setting, no bridge command, no environment variable. Off = everything above, unchanged.
   - **Which rows get `action: "update"`.** Only with apply on, on a row with `status: "ok"` and no
     `as_of` (the machine answered at THIS check), and only these two; each carries `does`, the exact
-    remote commands as a list of strings, and `confirm`:
+    remote commands as a list of strings (the page and the log show them after the machine's `label`,
+    the tooltips after its ssh `host`), and `confirm`:
     - `machine:<id>:brew`: `brew upgrade -- <formulae>` and `brew upgrade --cask -- <casks>` for
       exactly the row's `members`, by name. `confirm: true` when the row is yellow.
     - `machine:<id>:apt` when not `self_handled`: `sudo -n env DEBIAN_FRONTEND=noninteractive apt-get
@@ -1252,12 +1253,13 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       Dropped from the file on the way: an entry whose `latest` differs (a new version is a new
       chance), whose package is no longer behind, whose `at` is over 30 days old (tried again once
       a month) or unreadable.
-    - *The row.* Stuck members are listed last. `count` and `summary` stay honest: "12 packages, 3
-      of them need you at <label>"; `stuck_count` is how many. They never count towards `risk`
+    - *The row.* Stuck members are listed last. `count` and `summary` stay honest: "12
+      packages" (apt: "3 packages, 1 of them needs you at <label>"); `stuck_count` is how many are stuck. They never count towards `risk`
       (a major jump among them does not make the row yellow, nor `confirm`), are never in `does`,
       and are not attempted, so a later run is not `partial` because of them: it ends `updated`
       and the row stays `ok` with what is left. When every member is stuck: no `can_update` /
-      `does` / `command`, `action: null`, `manual: "Needs you at <label>"`, `risk: "green"` (unless
+      `does` / `command`, `action: null`, `manual: "Needs you at <label>"` ("Could not be updated" when being there would
+      not help, nothing when Homebrew dropped them all), `risk: "green"` (unless
       Homebrew's own list is two weeks old), and `reason` "3 packages Rivet could not update from
       here: rar, session-manager-plugin (its installer asks for the Mac's password), icu4c@77
       (Homebrew disabled it)." (no brackets when no reason was given). `rivet-apply` on such a row
@@ -1277,7 +1279,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       <label>"`, reason "<label> is set to update Tailscale by itself and has not for N days. Its menu
       there has the update."
     - *Does not update itself:* with apply off, the row of (c). With apply on: `action: "turn_on"`,
-      `button: "Turn on automatic updates"`, `does` the one command, no `manual`, no confirmation.
+      `button: "Turn on"`, `does` the one command, no `manual`, no confirmation.
       `rivet-apply --other-update machine:<id>:tailscale` runs `machines_tailscale.AUTO_ON_SCRIPT`:
       `defaults write io.tailscale.ipn.macsys SUAutomaticallyUpdate -bool true` as the user, then
       `defaults read` of the same key in the same session. Only a `1` read back is success: result
@@ -1332,7 +1334,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       starts, and ends with `{"type": "password", "ids"}`; then the run begins. **Skip** (or a
       password that was wrong twice) leaves out only the packages that need it; a row with nothing
       else ends `skipped` and stays ticked. Never part of "Update the safe ones".
-    - Tailscale's "Turn on automatic updates" (`turn_on`) never asks: it writes the user's own
+    - Tailscale's "Turn on" (`turn_on`) never asks: it writes the user's own
       setting. A password handed over with it is not used, and `--check-password` on that row is
       `failed`, exit 2, nothing sent.
     - macOS itself, a restart and everything else in "Never" stay refused, password or not.
@@ -1346,7 +1348,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       disabled one that is not behind is added to `members`, `latest` = `installed`). `leaf` is
       false for a formula nobody asked for.
     - *The row.* Neither kind counts in `count`, `stuck_count`, the colour or `confirm`. `summary`
-      "1 package, 2 leftovers, 1 no longer offered"; `reason` names them. Order: to update,
+      is a count: "1 package", with none "2 to clean up" (leftovers), else "1 no longer offered";
+      `reason` names them. Order: to update,
       leftovers, stuck, no longer offered. Only leftovers: `button: "Clean up"`, `badge: "cleanup"`,
       one click. Only dropped packages: `badge: "retired"`, `action: null`, the button is Remove.
       A row that would hold only things Rivet offers nothing for (apply off, or a disabled formula
