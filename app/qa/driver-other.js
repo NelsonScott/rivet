@@ -724,6 +724,7 @@
       shapeChecks(st().doc);
       check(txt('.ver', row(BREW)) === '2 leftovers, 1 no longer offered' && txt('.badge', row(BREW)) === 'CLEAN UP' && !!row(BREW).querySelector('.badge.patch'), 'the row: 2 leftovers, 1 no longer offered; CLEAN UP in green');
       check(btnText(BREW) === 'Clean up' && txt('.ew-pkg-remove', row(BREW)) === 'Remove rar', 'its buttons: Clean up, and Remove rar');
+      check(getComputedStyle(pkgBtn(row(BREW))).borderTopColor !== 'rgba(0, 0, 0, 0)', 'Remove rar has a border, like a button');
       check(!/needs you/i.test(row(BREW).innerText), 'nothing says "needs you": going there would not help');
       check(row(BREW).dataset.safe === '0', 'not in the safe set');
       scrollTo(row(BREW), 70);
@@ -733,7 +734,7 @@
     then(() => {
       const ex = q(`.ew-expand[data-id="${BREW}"]`), mem = [...ex.querySelectorAll('.ew-mem')];
       check(mem.map(m => txt('.n', m) + ':' + txt('.t', m)).join('|') === 'icu4c@76:leftover, nothing uses it|icu4c@77:leftover, nothing uses it|rar:Homebrew no longer offers this', 'the details name each for what it is');
-      check(mem.filter(pkgBtn).length === 1 && !!pkgBtn(mem[2]), 'Remove only on the app Homebrew dropped');
+      check(mem.filter(pkgBtn).length === 0 && txt('.ew-pkg-remove', row(BREW)) === 'Remove rar', 'one Remove for rar: in the row, not again in the list');
       check(/brew uninstall --formula -- icu4c@76\n.*brew uninstall --formula -- icu4c@77/.test(txt('.notes', ex).replace(/\s*laptop \$/g, '\nlaptop $')) || /icu4c@76[\s\S]*icu4c@77/.test(ex.querySelector('.notes').textContent), 'the exact commands are shown');
       scrollTo(row(BREW), 70);
     }, 3);

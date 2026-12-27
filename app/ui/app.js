@@ -1175,7 +1175,7 @@
     return `<button class="btn small ew-pkg-remove${cls || ''}" data-action="ew-remove" data-id="${esc(it.id)}" data-pkg="${esc(ewPkgKey(one))}"${ewBusy() ? ' disabled title="Another update is running"' : ` title="Remove ${esc(one.name)} from ${esc(it.machine_label || 'that machine')} (asks first)"`}>Remove${p ? '' : ' ' + esc(one.name)}</button>`;
   }
   function ewSecondaryRemove(it) {
-    if (ewMachine(it)) return (it.action || it.manual) && ewRemovables(it).length ? ewPkgRemoveButton(it, null, ' ghost') : '';
+    if (ewMachine(it)) return (it.action || it.manual) && ewRemovables(it).length ? ewPkgRemoveButton(it) : '';
     if (ewRemovable(it)) {
       const why = ewBusy() ? ' disabled title="Another update is running"' : ` title="Uninstall ${esc(it.name)} from Home Assistant (asks first)"`;
       return `<button class="btn small ghost ew-remove" data-action="ew-remove" data-id="${esc(it.id)}"${why}>Remove</button>`;
@@ -1337,12 +1337,13 @@
     let h = `<div class="ew-mach">${it.reason ? `<p class="${it.risk === 'red' ? 'bad' : ''}"><span class="lbl">${esc({ green: 'Green', yellow: 'Yellow', red: 'Red' }[it.risk] || 'Why')}</span>${esc(it.reason)}</p>` : ''}`;
     if (it.as_of) h += `<p class="small">${esc(it.machine_label || 'This machine')} did not answer at the last check. This is what it had at ${esc(ewWhen(it.as_of))}.</p>`;
     const ms = Array.isArray(it.members) ? it.members : [];
+    const rm = ewRemovables(it);      // one: the row itself has its Remove, so the list has no second one
     if (ms.length) {
       // 2026-12-27 e: a member Rivet could not update at this version says why, in place of its tags
       // g: "needs you" only where being there helps (a password, a macOS permission); a dropped package says so
       const tag = (p) => p.leftover ? 'leftover, ' + (p.stuck ? p.stuck : 'nothing uses it') : p.disabled ? 'Homebrew no longer offers this'
         : p.stuck ? (/password|not permitted/i.test(p.stuck) || /:apt$/.test(it.id) ? 'needs you: ' : 'not updated: ') + p.stuck : [p.password ? 'asks for the password' : '', p.security ? 'security' : '', p.core ? 'restart' : '', p.cask ? 'app' : '', p.leaf && !p.cask ? 'you installed it' : ''].filter(Boolean).join(' · ');
-      h += `<div class="ew-members" role="list">${ms.map(p => `<div class="ew-mem${p.leftover || p.disabled ? ' dead' : p.stuck ? ' stuck' : p.leaf || p.security ? ' lead' : ''}" role="listitem"${p.stuck || p.disabled ? ` title="${esc(p.stuck || p.disabled)}"` : ''}><span class="n">${esc(p.name)}</span><span class="v mono">${esc(p.installed || '?')}${p.latest === p.installed || p.leftover || p.disabled ? '' : ` → <span class="bump ${esc(p.severity || 'unknown')}">${esc(p.latest || '?')}</span>`}</span><span class="t">${esc(tag(p))}</span>${ewRemovables(it).includes(p) ? ewPkgRemoveButton(it, p, ' ghost') : ''}</div>`).join('')}</div>`;
+      h += `<div class="ew-members" role="list">${ms.map(p => `<div class="ew-mem${p.leftover || p.disabled ? ' dead' : p.stuck ? ' stuck' : p.leaf || p.security ? ' lead' : ''}" role="listitem"${p.stuck || p.disabled ? ` title="${esc(p.stuck || p.disabled)}"` : ''}><span class="n">${esc(p.name)}</span><span class="v mono">${esc(p.installed || '?')}${p.latest === p.installed || p.leftover || p.disabled ? '' : ` → <span class="bump ${esc(p.severity || 'unknown')}">${esc(p.latest || '?')}</span>`}</span><span class="t">${esc(tag(p))}</span>${rm.length > 1 && rm.includes(p) ? ewPkgRemoveButton(it, p, ' ghost') : ''}</div>`).join('')}</div>`;
       if (it.count > ms.length) h += `<p class="small">and ${it.count - ms.length} more.</p>`;
     }
     return h + '</div>';
