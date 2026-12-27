@@ -1,5 +1,11 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-27 (j): Rivet states its version, and offers to restart itself when newer code is
+> on disk (all additive; `backend/app_version.py`).** Why: on a git checkout new code arrives under an
+> open window, and nothing said which code that window runs. New: `--version` on `rivet-updater` and the
+> three CLIs (one line, `Rivet 0.2.0.73 (0c969e0)`), message `{"type":"version"}`, command `restartApp`,
+> and `build.json` in the RPM. See "Version and Restart Rivet" under App ↔ UI bridge.
+
 > **Changed 2026-12-27 (h): a step that needs another machine's password asks for it (all additive;
 > `backend/machines_password.py`).** A Homebrew app whose installer is a .pkg, and apt on a box
 > without passwordless sudo, could only be done at that machine. Now Update opens a password box in
@@ -1767,6 +1773,23 @@ changed) plus `{"type":"steam","event":{"reason":"quit"|"focus", "steam_running"
 "wrote", "skipped", "waited_ms", "ms"}}`. The page toasts only `reason: "quit"`: "Steam closed…"
 (`steam_running: false`), "Steam did not quit within N s…" (`true`), or "Could not tell whether
 Steam quit (…)" (`null`). Focus re-checks are silent.
+**Version and Restart Rivet** (2026-12-27 j). The version is `<metainfo version>.<commit count>
+(<short commit>)` on a git checkout; the RPM reads `<pkgdir>/build.json` `{version, release, build:
+"<count> <commit>" | ""}` (the same text, or `version-release` without a build number); a shallow clone
+or a missing git drops the count, anything unreadable gives the bare version or "unknown version". The
+app reads which commit it is once, while it loads, and counts from that commit, so an open window
+always names the code it runs. `{"type":"version","version":{"text", "started_at", "disk": null |
+{"text", "newer": true|false|null}}}` follows `state` after `ready`, and comes again only when `disk`
+changes: looked at when the window opens or gains focus and when state.json changes (file reads, no
+timer, no process while nothing moved). `disk` is set when the checkout is on another commit, or
+build.json differs; never when one side cannot be read. ANY other commit counts, whatever it touched:
+the page and the app's Python are both read once at start, the CLIs at every run, so a window left open
+runs old code against new CLIs. The page shows it in Preferences and the menu, and `disk` as one line
+above the list with Restart Rivet. `restartApp {}` closes the window the normal way and execs
+`app/rivet-updater` from disk in the same process (so the old window and its D-Bus name are gone before
+the new one starts). Refused while an update, a held trial, a fix or a check runs, or without a
+launcher: the `version` message comes back with `refused: "<why>"`, the page toasts it; the page disables
+the button and says why for what it can see itself. Not `restart`, which reboots the computer.
 The app never replaces a `done` event from rivet-apply. Only when the process ends WITHOUT one
 does it synthesize `{"step":"done","status":"fail","synthetic":true, cause, summary, log_path}`
 naming the exit code, the last step reached and its last message (amended 2026-09-21).
