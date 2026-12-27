@@ -106,6 +106,7 @@
       else if (msg.type === 'held') onHeld(msg.event);
       else if (msg.type === 'doctor') onDoctor(msg.mode, msg.event);
       else if (msg.type === 'other') onOther(msg.event);
+      else if (msg.type === 'password') onPasswordAsked();
       else if (msg.type === 'caps') { state.caps = Object.assign({}, state.caps, msg.caps || {}); render(); }
       else if (msg.type === 'health') onHealth(msg);
       else if (msg.type === 'steam') onSteam(msg.event);
@@ -916,6 +917,10 @@
   }
   // a machine row that asks before it runs (and, like HA core, before it is ticked)
   function ewMachineAsks(it) { return !!it && ewMachine(it) && it.action === 'update' && it.confirm === true; }
+  // 2026-12-27 h: some packages of this row go in only with that machine's password. The bridge asks for it
+  // in a native box; it never reaches this page.
+  function ewPassword(it) { return it && ewMachine(it) && it.action === 'update' && it.password && (it.password.names || []).length ? it.password : null; }
+  function ewPasswordTitle(it) { return ewPassword(it) ? `Asks for the password of ${it.machine_label || 'that machine'} first. ` : ''; }
   function ewAfterOff(it) { return !!it && ewMachine(it) && !!it.after_check && it.after_check.ok === false; }
   function ewGroups() {
     const ms = ewMachines();
@@ -1089,7 +1094,7 @@
     const why = ewBusy() ? ' disabled title="Another update is running"' : '';
     switch (it.action) {
       case 'update': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
-        return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>Update</button>`;
+        return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewPasswordTitle(it) + ewDoes(it))}"`}>Update</button>`;
       // 2026-12-27 f: a setting on another machine (a Mac's Tailscale updates itself): one click, no checkbox, never in a batch
       case 'turn_on': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
         return `<button class="btn small primary ew-do ew-turn-on" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>${esc(it.button || 'Turn on')}</button>`;
@@ -1159,8 +1164,10 @@
     const hacs = needs && r.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(r.link)}" title="${esc(r.link)}">Open HACS ↗</button>` : '';
     const fixable = !r.ok && !needs && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove' && !ewMachine(it);
     const fix = fixable && noClaude() ? noClaudeNote('small') : fixable ? `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ' title="Claude looks into it (state and logs), retries once, restarts Home Assistant only if a restart is pending"'}>${r.kind === 'fix' ? 'Try again' : 'Fix it'}</button>` : '';
+    // 2026-12-27 h: it stopped on that machine's password; when the row's own Update does not ask for it, this does
+    const pw = r.password && !ewPassword(it) ? `<button class="btn small primary ew-password" data-action="ew-password" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ''}>${r.kind === 'remove' ? 'Remove' : r.kind === 'fix' ? 'Fix it' : 'Update'} with the password of ${esc(it.machine_label || 'that machine')}</button>` : '';
     const skipped = r.result === 'skipped';       // nothing ran (HA went away mid-bulk): neutral, not red
-    return `<div class="ew-run ${skipped ? 'skipped' : needs ? 'needs' : r.ok ? 'ok' : 'fail'}${r.kind === 'fix' ? ' fix' : ''}" data-id="${esc(it.id)}"><div class="st">${skipped ? '–' : needs ? '⚠' : r.ok ? '✓' : '✕'} ${esc(r.summary || (r.ok ? 'Done.' : 'It did not work.'))}${restart}${fallback}${hacs}${fix}
+    return `<div class="ew-run ${skipped ? 'skipped' : needs ? 'needs' : r.ok ? 'ok' : 'fail'}${r.kind === 'fix' ? ' fix' : ''}" data-id="${esc(it.id)}"><div class="st">${skipped ? '–' : needs ? '⚠' : r.ok ? '✓' : '✕'} ${esc(r.summary || (r.ok ? 'Done.' : 'It did not work.'))}${restart}${fallback}${hacs}${pw}${fix}
         <button class="btn small ghost" data-action="ew-dismiss" data-id="${esc(it.id)}">Dismiss</button></div>
       ${!r.ok && !needs && lines.length ? `<pre class="ew-log mono">${lines.map(esc).join('\n')}</pre>` : ''}</div>`;
   }
@@ -1193,12 +1200,13 @@
   // Also the confirmation for ticking it for Update now, like HA core's.
   function renderEwMachineConfirm(it, tick) {
     const where = it.machine_label || it.host || 'the other machine', thing = (it.id || '').split(':')[2];
-    const extra = thing === 'apt' ? `Runs as root on ${where}, and only if it lets its user do that without a password. Rivet never restarts ${where}; afterwards it checks for half-installed packages and newly failed services.`
+    const extra = thing === 'apt' ? `Runs as root on ${where}${ewPassword(it) ? '' : ', and only if it lets its user do that without a password'}. Rivet never restarts ${where}; afterwards it checks for half-installed packages and newly failed services.`
       : `Exactly these ${it.count || (it.members || []).length} packages, nothing else. Afterwards Rivet checks that the services Homebrew runs are still up and that nothing has broken links; it says what it finds and repairs nothing.`;
     return `<div class="ew-confirm ew-machine-confirm" data-id="${esc(it.id)}">
       <p><b>Update ${esc(it.name)} on ${esc(where)}?</b> ${esc(it.summary || (it.installed && it.latest ? it.installed + ' → ' + it.latest : ''))}, over ssh.</p>
       ${it.reason ? `<p class="${it.risk === 'red' ? 'bad' : 'warn'}">${esc(it.reason)}</p>` : ''}
       <p>${esc(extra)}</p>
+      ${ewPassword(it) ? `<p>Rivet then asks for the password of ${esc(where)}.</p>` : ''}
       <div class="cmd mono">${esc(ewDoes(it))}</div>
       <div class="btns"><button class="btn small" data-action="ew-cancel">Cancel</button>${tick
         ? `<button class="btn small primary" data-action="ew-tick-go" data-id="${esc(it.id)}">Tick for Update now</button>`
@@ -1264,7 +1272,7 @@
     const ms = Array.isArray(it.members) ? it.members : [];
     if (ms.length) {
       // 2026-12-27 e: a member Rivet could not update at this version says why, in place of its tags
-      const tag = (p) => p.stuck ? 'needs you: ' + p.stuck : [p.security ? 'security' : '', p.core ? 'restart' : '', p.cask ? 'app' : '', p.leaf && !p.cask ? 'you installed it' : ''].filter(Boolean).join(' · ');
+      const tag = (p) => p.stuck ? 'needs you: ' + p.stuck : [p.password ? 'asks for the password' : '', p.security ? 'security' : '', p.core ? 'restart' : '', p.cask ? 'app' : '', p.leaf && !p.cask ? 'you installed it' : ''].filter(Boolean).join(' · ');
       h += `<div class="ew-members" role="list">${ms.map(p => `<div class="ew-mem${p.stuck ? ' stuck' : p.leaf || p.security ? ' lead' : ''}" role="listitem"${p.stuck ? ` title="${esc(p.stuck)}"` : ''}><span class="n">${esc(p.name)}</span><span class="v mono">${esc(p.installed || '?')} → <span class="bump ${esc(p.severity || 'unknown')}">${esc(p.latest || '?')}</span></span><span class="t">${esc(tag(p))}</span></div>`).join('')}</div>`;
       if (it.count > ms.length) h += `<p class="small">and ${it.count - ms.length} more.</p>`;
     }
@@ -1306,7 +1314,7 @@
       : ewMachine(it) && it.status === 'ok' ? (it.self_handled ? 'Nothing to do: this machine installs it by itself.' : it.manual ? it.manual + '. Rivet does not do this from here.'
         : ewHeld(it) ? ewHeld(it) + '.'
         : it.action === 'turn_on' ? `${it.button || 'The button'} changes this one setting on ${it.machine_label || 'that machine'} over ssh, then reads it back:`
-        : it.action === 'update' ? `Update runs this on ${it.machine_label || 'that machine'} over ssh, shows the output here, then reads the machine again and checks that things still work:`
+        : it.action === 'update' ? `Update ${ewPassword(it) ? `asks for the password of ${it.machine_label || 'that machine'}, then ` : ''}runs this on ${it.machine_label || 'that machine'} over ssh, shows the output here, then reads the machine again and checks that things still work:`
         : it.command ? 'Rivet only reads this machine: updating it from here is switched off ("apply": true in its machines.json entry turns it on). To do it yourself, run this in a terminal:' : 'Nothing Rivet can do from here.')
       : it.source === 'podman' && it.stateful ? (it.runbook ? `It holds data, so Rivet never updates it. Upgrade it by hand following the runbook (${it.runbook_title || 'see the link'}).` : 'It holds data, so Rivet never updates it. Upgrade it by hand (back up its data first).')
       : it.action === 'update' ? 'Update runs this as you (no root, no prompt) and shows the output here:'
@@ -1412,6 +1420,7 @@
     const r = state.ewRuns[id] || (state.ewRuns[id] = { id, phase: 'running', lines: [], msg: '', pct: null });
     if (ev.step === 'done') {
       const o = ev.other || {};
+      if (o.result === 'cancelled') { delete state.ewRuns[id]; render(); return; }     // the password box was closed: nothing ran
       if (/^(removed|turned_on)$/.test(o.result || '') && ev.status === 'ok') {   // Remove worked, or it updates itself from now on (2026-12-27 f): the row goes
         if (state.doc && state.doc.elsewhere && Array.isArray(state.doc.elsewhere.items)) {
           state.doc.elsewhere.items = state.doc.elsewhere.items.filter(i => i.id !== id);
@@ -1424,6 +1433,7 @@
       r.link = o.link || r.link || null;
       r.phase = 'done'; r.ok = ev.status === 'ok'; r.result = o.result || (r.ok ? 'updated' : 'failed');
       r.summary = ev.summary || ev.msg || ''; r.restart = o.restart || null;
+      r.password = [ev.needs_password, o.needs_password, ((o.item || {}).last_run || {}).needs_password].includes(true);    // 2026-12-27 h
       if (o.item && state.doc && state.doc.elsewhere && Array.isArray(state.doc.elsewhere.items)) {
         state.doc.elsewhere.items = state.doc.elsewhere.items.map(i => i.id === o.item.id ? o.item : i);
       }
@@ -1466,6 +1476,14 @@
     if (!items.length || !ok) toast(ev.summary || (ok ? 'Home Assistant restarted.' : 'Home Assistant was not restarted.'), false, 6000);
     render();
   }
+  // Update now with a ticked row that needs a machine's password (2026-12-27 h): the bridge asks up front,
+  // then the run starts. Skipping there leaves out only the packages that need it.
+  function ewAskFirst(ids, go) {
+    if (!ids.some(id => ewPassword(ewItemById(id)))) { go(); return; }
+    state.ewPwThen = go;
+    send({ cmd: 'machinePassword', ids });
+  }
+  function onPasswordAsked() { const go = state.ewPwThen; state.ewPwThen = null; if (go) { go(); render(); } }
   function ewStartFix(it) {
     state.ewRuns[it.id] = { id: it.id, kind: 'fix', phase: 'running', lines: [], msg: 'Claude is looking into it…', pct: null };
     send({ cmd: 'otherFix', id: it.id });
@@ -1476,7 +1494,7 @@
   }
   // `confirmed`: the in-row confirmation was answered (HA core installs only with it, 2026-11-10)
   function ewStart(it, confirmed) {
-    state.ewRuns[it.id] = { id: it.id, phase: 'running', lines: [], msg: it.action === 'ha_install' ? 'Asking Home Assistant…' : ewMachine(it) ? `Connecting to ${it.machine_label || 'the other machine'}…` : 'Starting…', pct: null };
+    state.ewRuns[it.id] = { id: it.id, phase: 'running', lines: [], msg: it.action === 'ha_install' ? 'Asking Home Assistant…' : ewPassword(it) ? `Waiting for the password of ${it.machine_label || 'the other machine'}…` : ewMachine(it) ? `Connecting to ${it.machine_label || 'the other machine'}…` : 'Starting…', pct: null };
     send(confirmed ? { cmd: 'otherUpdate', id: it.id, confirmed: true } : { cmd: 'otherUpdate', id: it.id });
   }
 
@@ -2286,18 +2304,20 @@
       if (!ids.length && !other.length) return;
       // One run at a time: a second click (double-click, or a click that lands before the
       // first progress event) is ignored until a terminal event arrives.
-      if (state.view === 'applying' || (state.apply && !state.apply.result)) return;
+      if (state.view === 'applying' || (state.apply && !state.apply.result) || state.ewPwThen) return;
       if (other.length && ewBusy()) { toast('Other software is still updating. Try again when it finishes.', false, 5000); return; }
       if (t && t.disabled !== undefined) t.disabled = true;
-      if (!ids.length) {                         // only Other rows: no system run, they stream in their rows
-        ewStartTicked(other);
-        actions['scroll-elsewhere']();
-        return;
-      }
-      state.apply = newApply(ids);
-      state.apply.then = other;
-      state.view = 'applying';
-      send({ cmd: 'apply', items: ids });
+      ewAskFirst(other, () => {
+        if (!ids.length) {                         // only Other rows: no system run, they stream in their rows
+          ewStartTicked(other);
+          actions['scroll-elsewhere']();
+          return;
+        }
+        state.apply = newApply(ids);
+        state.apply.then = other;
+        state.view = 'applying';
+        send({ cmd: 'apply', items: ids });
+      });
     },
     'ew-tick': (t) => {
       const it = ewItemById(t.dataset.id);
@@ -2407,6 +2427,12 @@
       const c = ((state.health || {}).checks || []).find(x => x.id === id);
       state.healthRun = { id, phase: 'running', msg: c ? c.fix_label + '…' : 'Working…' };
       send({ cmd: 'healthFix', id });
+    },
+    'ew-password': (t) => {
+      const it = ewItemById(t.dataset.id), r = it && state.ewRuns[it.id];
+      if (!r || ewBusy()) return;
+      state.ewRuns[it.id] = { id: it.id, kind: r.kind, phase: 'running', lines: [], msg: `Waiting for the password of ${it.machine_label || 'the other machine'}…`, pct: null };
+      send({ cmd: 'otherPassword', id: it.id });
     },
     'ew-fix': (t) => {
       const it = ewItems().find(i => i.id === t.dataset.id);

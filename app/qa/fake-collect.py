@@ -15,6 +15,8 @@ install its own updates (the read-only scenario's is not). The config and the fa
 state live in the scratch state dir, where qa/fake-apply.py finds them for the REAL rivet-apply.
 RIVET_FAKE_SCENARIO=machines-tailscale (2026-12-27 f): the same, but this Mac's Tailscale does not
 update itself yet. From the third check on it has been behind for 15 days (machines-tailscale.json aged).
+RIVET_FAKE_SCENARIO=machines-password (2026-12-27 h): the same, after a first run: on the Mac one app whose
+installer wants the password and one disabled formula are left, and the NAS wants a password for apt.
 """
 import json, os, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -40,8 +42,9 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "release":
     doc["flags"]["reboot_required"] = True
     doc["host"]["os"] = "Fedora Linux 44 (Workstation Edition)"
 
-if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale"):
+if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password"):
     import datetime, tempfile
+    password = os.environ["RIVET_FAKE_SCENARIO"] == "machines-password"
     applying = os.environ["RIVET_FAKE_SCENARIO"] != "machines"
     tailscale = os.environ["RIVET_FAKE_SCENARIO"] == "machines-tailscale"
     backend = os.path.join(here, "..", "..", "backend")
@@ -52,7 +55,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "mach
         os.path.join(tempfile.mkdtemp(prefix="rivet-qa-machines-"), "machines.json")
     json.dump({"machines": [dict({"host": "laptop", "label": "MacBook", "kind": "mac"}, **on),
                             dict({"host": "pi@raspberrypi.local", "label": "Pi", "kind": "debian", "id": "pi"}, **on),
-                            dict({"host": "nas", "label": "NAS", "kind": "debian"}, **on, **({"hold_when_unwell": True} if applying else {})),
+                            dict({"host": "nas", "label": "NAS", "kind": "debian"}, **on, **({"hold_when_unwell": True} if applying and not password else {})),
                             {"host": "backup@vault", "label": "Backup box", "kind": "debian"}]}, open(cfg, "w"))
     if applying:                                         # what rivet-apply "upgraded" shows in the next read
         os.environ["FAKE_SSH_TS_AUTO"] = "" if tailscale else "1"     # does this Mac's Tailscale install its own updates
@@ -62,6 +65,12 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "mach
             aged["laptop"]["since"] = (datetime.datetime.now().astimezone() - datetime.timedelta(days=15, hours=1)).isoformat()
             json.dump(aged, open(memory, "w"))
         os.environ["FAKE_SSH_STATE"] = os.path.join(os.path.dirname(p), "fake-ssh-world.json")
+    if password and not os.path.exists(os.environ["FAKE_SSH_STATE"]):    # what the first run left behind
+        import machines_left
+        json.dump({"brew_done": ["ffmpeg", "gh", "jq", "ripgrep", "aom", "libpng", "x265"]}, open(os.environ["FAKE_SSH_STATE"], "w"))
+        machines_left.record("laptop", "brew", {"maccy": ("2.8.0", machines_left.PASSWORD), "openssl@3": ("3.5.4", "Homebrew disabled it")}, [])
+        machines_left.record("nas", "apt", {"docker-ce": ("5:29.1.3-1~debian.13~trixie", machines_left.APT_PASSWORD),
+                                            "syncthing": ("2.0.12", machines_left.APT_PASSWORD)}, [])
 
     class Ctx(elsewhere.Ctx):
         def http_json(self, url, **kw):                 # Tailscale's release feed, canned

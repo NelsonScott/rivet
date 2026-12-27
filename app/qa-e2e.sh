@@ -56,10 +56,10 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale other-machines-password looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill "$1" 2>/dev/null; }
 
@@ -332,6 +332,13 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-tailscale \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
+  if [ "$SC" = other-machines-password ]; then
+    # 2026-12-27 h: a step that needs the other machine's password. The driver types into the native box
+    # (qaPassword); the REAL rivet-apply gets it on stdin and hands it to fixtures/fake_ssh.py.
+    DRIVER=$HERE/qa/driver-password.js; LIMIT=100; APPLY_SC=machines-password; ENVX="FAKE_SSH_PASSWORD=qa-c4nary-pw"
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-password \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
+  fi
   if [ "$SC" = held ]; then
     DRIVER=$HERE/qa/driver-held.js; LIMIT=110
     # the trial reads state.json from disk, so the fake collector runs once before the app
@@ -423,6 +430,15 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     got=$(grep '^APPLY ' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
     echo "$SC: writes the fake machines received: ${got:-none} (want one: APPLY tailscale-auto)"
     [ "$got" = 'APPLY tailscale-auto|' ] || EXTRA=bad
+  fi
+  if [ "$SC" = other-machines-password ]; then
+    # one attempt per answer in the box plus one per run, each write once, and the password nowhere on disk or in the log
+    got=$(grep -E '^(APPLY|PASSWORD) ' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
+    want='PASSWORD check wrong|PASSWORD check right|PASSWORD check right|APPLY brew cask maccy|PASSWORD check right|PASSWORD check right|APPLY apt docker-ce syncthing|'
+    echo "$SC: the fake machines saw: ${got:-nothing}"
+    [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
+    if grep -rlE 'c4nary-pw|not-the-one' "$QAHOME" "$LOG"; then echo "$SC: the password is in the files above"; EXTRA=bad
+    else echo "$SC: the password is in no file of the scratch HOME and not in the app's log"; fi
   fi
   if [ "$SC" = other-fix ]; then
     n=$(grep -c "other fix: .*--other-fix ha:update.alexa_media_player_update" "$LOG")
