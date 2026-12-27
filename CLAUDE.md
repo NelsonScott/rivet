@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 437 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 449 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -125,7 +125,7 @@ idle CPU 0. The real collector is not in it (dnf5, flatpak, the network; 2.2 s t
   `"apply": true` (a real bool) in the machine's machines.json entry gives its Homebrew
   and apt rows `action: "update"`. `rivet-apply --other-update machine:<id>:<thing>`
   rebuilds everything from state.json AND machines.json (host from the config, names through one
-  strict pattern, six constant scripts with the names as quoted arguments), streams the output, then
+  strict pattern, four constant scripts with the names as quoted arguments), streams the output, then
   reads the machine again with the collector's script and judges per package by that. macOS, a
   restart, a release upgrade, dpkg repair and anything that reboots are refused (exit 2, nothing
   sent); `test_machines_apply.WriteCommands` pins every write line. apt needs passwordless sudo on
@@ -139,6 +139,16 @@ idle CPU 0. The real collector is not in it (dnf5, flatpak, the network; 2.2 s t
   ..." in yellow and nothing is repaired or rolled back. `"hold_when_unwell": true` refuses while
   health.json lists a check or the last state.json is an error. Rows can be ticked for Update now
   (after the local rows, before HA core) and are never in the safe set; Fix it is not offered.
-  QA: `fake_ssh.py` stories (`FAKE_SSH_BREW` / `_TS` / `_APT` / `_AFTER`), selftest "other machines",
+  QA: `fake_ssh.py` stories (`FAKE_SSH_BREW` / `_APT` / `_AFTER`), selftest "other machines",
   e2e `other-machines-apply`.
+- What could not be updated on another machine (2026-12-27 e, `backend/machines_left.py`): after a
+  Homebrew / apt run rivet-apply writes `machines-left.json` (machine, thing, package: the version
+  tried, one plain reason, when) from what the second read says is still behind. The collector marks
+  those members `stuck` while the SAME version is on offer: not in Update, not in the colour or the
+  confirmation, listed last; all stuck = no Update, "Needs you at <label>". A newer version, the
+  package no longer behind, or 30 days drops an entry. The file is advice: broken or missing means
+  nothing is stuck, and it can only take packages out of a run. A run cut off or disconnected
+  records nothing; a run where nothing went in and the tool failed records only "Homebrew disabled
+  it" / "its installer asks for the Mac's password". By hand, run a test module only with scratch
+  `RIVET_STATE_DIR` AND `RIVET_CONFIG_DIR`: `test_abuse` otherwise opens the real machines.json.
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

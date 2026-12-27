@@ -162,6 +162,9 @@ Optional parts, shown only when present:
   repairs nothing. It never installs macOS itself, never restarts or shuts down
   another machine, and never puts these rows in "Update the safe ones".
   `"hold_when_unwell": true` leaves that machine alone while this PC reports a problem.
+  A package Rivet could not update (Homebrew disabled it, its installer asks for the
+  password) is remembered and not offered again until a newer version appears or a
+  month has passed; the row says which ones need you at the machine, and why.
 
   Tailscale on a Mac is only ever shown: the Mac app has no update command (it updates
   from its own menu), so the row says whether the app is set to install its own updates
