@@ -89,6 +89,11 @@ install -pm0755 app/rivet_app.py app/rivet-updater %{buildroot}%{pkgdir}/app/
 cp -pr app/ui %{buildroot}%{pkgdir}/app/
 rm -rf %{buildroot}%{pkgdir}/app/ui/qa
 
+# what `rivet-updater --version` and Preferences say (backend/app_version.py); packaging/BUILD
+# ("<commit count> <commit>") comes from make-srpm.sh, a plain source tarball has none
+printf '{"version": "%%s", "release": "%%s", "build": "%%s"}\n' '%{version}' '%{release}' \
+    "$(cat packaging/BUILD 2>/dev/null || :)" > %{buildroot}%{pkgdir}/build.json
+
 %py3_shebang_fix %{buildroot}%{pkgdir}/backend %{buildroot}%{pkgdir}/app/rivet_app.py
 %py_byte_compile %{python3} %{buildroot}%{pkgdir}
 

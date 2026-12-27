@@ -17,7 +17,11 @@ meta_version="$(sed -n 's/.*<release version="\([^"]*\)".*/\1/p' "${ROOT}/data/x
 
 rm -rf "${OUT}"
 mkdir -p "${OUT}"
-git -C "${ROOT}" archive --format=tar.gz --prefix="${NAME}-${VERSION}/" -o "${OUT}/${NAME}-${VERSION}.tar.gz" HEAD
+# the tarball has no git: hand the build number on, the spec bakes it in (backend/app_version.py)
+BUILD="$(git -C "${ROOT}" rev-list --count HEAD) $(git -C "${ROOT}" rev-parse --short=7 HEAD)"
+[[ "$(git -C "${ROOT}" rev-parse --is-shallow-repository)" == false ]] || { echo "shallow clone: no build number" >&2; exit 1; }
+git -C "${ROOT}" archive --format=tar.gz --prefix="${NAME}-${VERSION}/" \
+    --add-virtual-file="${NAME}-${VERSION}/packaging/BUILD:${BUILD}" -o "${OUT}/${NAME}-${VERSION}.tar.gz" HEAD
 
 rpmbuild -bs "${SPEC}" \
     --define "_sourcedir ${OUT}" --define "_srcrpmdir ${OUT}" \

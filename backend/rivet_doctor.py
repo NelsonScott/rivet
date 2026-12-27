@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import app_version  # noqa: E402
 from common import LOG_DIR, STATE_DIR, STATE_PATH, LineStream, emit_line, now_iso, open_log, root_prefix, root_refusal  # noqa: E402
 
 DOCTOR_DIR = STATE_DIR / "doctor"
@@ -893,6 +894,7 @@ def fake_run(em: Emitter, scenario: str, fix_path: Path) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="rivet-doctor")
+    app_version.add_argument(ap)
     sub = ap.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("diagnose")
     d.add_argument("--log", default=str(APPLY_LOG))

@@ -21,6 +21,9 @@
 # RIVET_TEST_GPU=1 scripts/perf.sh (scroll_fps, scroll_app_ticks). `ngl` is the name every GTK 4 knows.
 set -uo pipefail
 here="$(dirname "$(readlink -f "$0")")"
+for a in "$@"; do    # stdlib only: no window, no GTK, whichever python3 is first on PATH
+  [[ $a == --version ]] && exec python3 "$here/../backend/app_version.py"
+done
 tier=${RIVET_RENDER_TIER:-1}
 while :; do
   case $tier in
