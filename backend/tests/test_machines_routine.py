@@ -566,6 +566,12 @@ class TheRecord(Base):
                 runs.setdefault(c["at"], []).append(c["text"].split(" (")[0])
         self.assertEqual(list(runs.values()), [["restarted postgresql@17"], ["linked gh"]])
 
+    def test_an_apple_update_somebody_clicked(self):
+        it = {"id": "machine:laptop:su-clt", "name": "Command Line Tools for Xcode", "latest": "27.3", "machine": "laptop", "machine_label": "MacBook"}
+        self.assertEqual(R.lines_of(it, {"status": "ok", "other": {"result": "updated"}}), [("updated", "Command Line Tools for Xcode 27.3")])
+        self.assertEqual(R.lines_of(it, {"status": "fail", "summary": "it did not go in.", "other": {"result": "failed"}}), [("left", "it did not go in")])
+        self.assertEqual(R.lines_of(it, {"status": "ok", "other": {"result": "restarting"}}), [])
+
     def test_today_and_the_last_run(self):
         now = time.time()
         old = [{"at": iso(3 * 86400), "kind": "updated", "text": "a"}, {"at": iso(3 * 86400 + 60), "kind": "updated", "text": "b"}]
