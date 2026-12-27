@@ -2392,10 +2392,11 @@ class PasswordBox:
         for line in (text, "Type the password you log in to %s with. Rivet uses it for this one run and does not save it." % label):
             box.append(Gtk.Label(label=line, wrap=True, max_width_chars=44, justify=Gtk.Justification.CENTER))
         self.entry = Gtk.PasswordEntry(show_peek_icon=True, activates_default=False)
+        self.entry.update_property([Gtk.AccessibleProperty.LABEL], ["Password for %s" % label])   # for a screen reader
         self.entry.connect("activate", lambda _e: self.press("ok"))
         self.entry.connect("changed", lambda _e: self._sync())
         box.append(self.entry)
-        self.note = Gtk.Label(wrap=True, max_width_chars=44, visible=False, justify=Gtk.Justification.CENTER)
+        self.note = Gtk.Label(wrap=True, max_width_chars=60, visible=False, justify=Gtk.Justification.CENTER)
         self.spin = Gtk.Spinner(visible=False)
         row = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
         row.append(self.spin)
@@ -2413,7 +2414,7 @@ class PasswordBox:
         self.btns["ok"].add_css_class("suggested-action")
         box.append(btns)
         if HAVE_ADW and hasattr(Adw, "Dialog"):
-            self.dlg = Adw.Dialog(title="Password for %s" % label, content_width=420)
+            self.dlg = Adw.Dialog(title="Password for %s" % label, content_width=460)
             self.dlg.set_child(box)
             self.dlg.set_can_close(True)
             self.dlg.connect("closed", lambda _d: self._closed())
@@ -2715,7 +2716,8 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
                 return
             self.win.get_renderer().render_texture(node, None).save_to_png(path)
             box = getattr(self, "_pw_box", None)
-            log("qa window: %s (password box: %s)" % (path, "open, says: %s" % (box.note.get_label() or "nothing")
+            log("qa window: %s (password box: %s)" % (path, "open, labelled: %s, says: %s" % (
+                Gtk.test_accessible_has_property(box.entry, Gtk.AccessibleProperty.LABEL), box.note.get_label() or "nothing")
                                                       if box and box.open else "closed"))
         except Exception as exc:
             log("qa window failed: %r" % exc)
