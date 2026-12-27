@@ -18,6 +18,9 @@ update itself yet. From the third check on it has been behind for 15 days (machi
 RIVET_FAKE_SCENARIO=machines-apple (2026-12-27 k): the Mac with Apple's own updates waiting, "apply" on.
 RIVET_FAKE_SCENARIO=machines-password (2026-12-27 h): the same, after a first run: on the Mac one app whose
 installer wants the password and one disabled formula are left, and the NAS wants a password for apt.
+RIVET_FAKE_SCENARIO=machines-page (2026-12-27 r): machines-apply plus an app Homebrew no longer offers, and
+the data of the routine seam as fixture values (CONTRACT.md "The redesign of Other machines"): the Mac has not
+been asked yet (`routine: "ask"`), the NAS said yes and carries a record (`changed`). Only for the page.
 RIVET_FAKE_SCENARIO=machines-fix (2026-12-27 i): machines-apply, where the Mac still has what the update
 left off until Fix it puts it right (a check in between must keep showing it).
 RIVET_FAKE_SCENARIO=machines-routine (2026-12-27 s): a Mac with "apply": true and no answer about routine
@@ -48,8 +51,11 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "release":
     doc["flags"]["reboot_required"] = True
     doc["host"]["os"] = "Fedora Linux 44 (Workstation Edition)"
 
-if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password", "machines-remove", "machines-fix", "machines-apple", "machines-routine"):
+if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password", "machines-remove", "machines-fix", "machines-apple", "machines-routine", "machines-page"):
     import datetime, tempfile
+    page = os.environ["RIVET_FAKE_SCENARIO"] == "machines-page"
+    if page:                                             # 2026-12-27 r: one app that can only be removed
+        os.environ["FAKE_SSH_OLD"] = "rar"
     password = os.environ["RIVET_FAKE_SCENARIO"] == "machines-password"
     applying = os.environ["RIVET_FAKE_SCENARIO"] != "machines"
     tailscale = os.environ["RIVET_FAKE_SCENARIO"] == "machines-tailscale"
@@ -64,7 +70,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "mach
     if not (os.environ["RIVET_FAKE_SCENARIO"] == "machines-routine" and os.path.exists(cfg)):      # the answer is in it
         json.dump({"machines": [dict({"host": "laptop", "label": "MacBook", "kind": "mac"}, **on),
                                 dict({"host": "pi@raspberrypi.local", "label": "Pi", "kind": "debian", "id": "pi"}, **on),
-                                dict({"host": "nas", "label": "NAS", "kind": "debian"}, **on, **({"hold_when_unwell": True} if applying and not password else {})),
+                                dict({"host": "nas", "label": "NAS", "kind": "debian"}, **on, **({"hold_when_unwell": True} if applying and not password and not page else {})),
                                 {"host": "backup@vault", "label": "Backup box", "kind": "debian"}]}, open(cfg, "w"))
     routine = os.environ["RIVET_FAKE_SCENARIO"] == "machines-routine"
     if routine:
@@ -109,11 +115,22 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "mach
     ew = doc["elsewhere"]
     ew["items"] = [i for i in ew["items"] if i.get("source") != "machine"] + [elsewhere.decide_action(i) for i in r["items"]]
     ew["machines"] = r["machines"]
+    ew["checked_at"] = datetime.datetime.now().astimezone().isoformat()      # as the real collector: a new time per check (the page drops run results on it)
     ew["sources"].append({"id": "machine", "title": "Other machines", "status": r["status"], "checked": r["checked"],
                           "stale": sum(1 for i in r["items"] if i["status"] == "ok"), "error": None, "hint": None,
                           "checked_at": ew.get("checked_at"), "duration_ms": 0, "v": elsewhere.ROW_VERSION})
     ew["counts"] = {k: sum(1 for i in ew["items"] if i["status"] == v)
                     for k, v in (("stale", "ok"), ("failed", "failed"), ("cant_check", "cant_check"))}
+    if page:                                             # the routine seam, as the other side will send it
+        ran = (datetime.datetime.now().astimezone() - datetime.timedelta(hours=2)).replace(microsecond=0).isoformat()
+        for m in ew["machines"]:
+            if m["id"] == "laptop":
+                m.update(routine="ask", changed=[])
+            if m["id"] == "nas":
+                m.update(routine="on", changed=[
+                    {"at": ran, "kind": "updated", "text": "3 packages: curl, libssl3t64, openssh-server"},
+                    {"at": ran, "kind": "checked", "text": "the package database is consistent, no failed unit"},
+                    {"at": ran, "kind": "left", "text": "docker-ce and syncthing: the nightly run does not cover their source"}])
 
 if os.environ.get("RIVET_FAKE_SCENARIO") in ("hacore", "hacore-none"):
     # 2026-11-10: the Home Assistant core row investigated by the REAL backend/ha_core.py: canned

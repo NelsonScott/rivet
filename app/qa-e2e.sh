@@ -57,10 +57,10 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam newer held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real steam newer held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
   [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
@@ -359,11 +359,19 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-apple \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
+  if [ "$SC" = other-machines-page ]; then
+    # 2026-12-27 r: what only the redesigned page shows: the routine question, "What changed", Keep it and a
+    # machine Rivet is working on. The data is fixture values of the seam (fake-collect machines-page); the
+    # driver pushes the state the other side would answer with, and the log shows what the page sent.
+    DRIVER=$HERE/qa/driver-other.js; LIMIT=110; APPLY_SC=machines-apply; ENVX="FAKE_SSH_OLD=rar"
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-page \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
+  fi
   APPDIR=$HERE
   if [ "$SC" = newer ]; then
     # 2026-12-27 j: the app runs from a scratch checkout of this tree, so a commit can land under the open
     # window and Restart Rivet can really restart it (single instance on, as for a user)
-    DRIVER=$HERE/qa/driver-newer.js; LIMIT=80; ENVX="RIVET_QA_UNIQUE=1"
+    DRIVER=$HERE/qa/driver-newer.js; LIMIT=100; ENVX="RIVET_QA_UNIQUE=1 FAKE_APPLY_SLOW=8"
     mkdir -p "$QAHOME/.local/state/rivet" "$QAHOME/checkout"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json"
     cp -r "$HERE" "$HERE/../backend" "$HERE/../data" "$QAHOME/checkout/"
     APPDIR=$QAHOME/checkout/app; qa_commit "$QAHOME/checkout" one
@@ -471,6 +479,12 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     [ "$n" = 2 ] || EXTRA=bad
     if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(any(i['id']=='ha:update.matter_server_update' for i in d['elsewhere']['items']))" "$QAHOME/.local/state/rivet/state.json"; then
       echo "$SC: the row is gone from the scratch state.json"; else echo "$SC: the row is still in the scratch state.json"; EXTRA=bad; fi
+  fi
+  if [ "$SC" = other-machines-page ]; then
+    # the page sent the two commands of the seam, with the machine in them (this bridge only logs them)
+    r=$(grep -c "machineRoutine" "$LOG"); k=$(grep -c "machineKeep" "$LOG")
+    echo "$SC: the page sent machineRoutine $r time(s) (want 2) and machineKeep $k time(s) (want 1)"
+    [ "$r" = 2 ] && [ "$k" = 1 ] || EXTRA=bad
   fi
   if [ "$SC" = other-machines-apply ]; then
     # what the "machines" were actually sent: these three writes, in this order, nothing else
