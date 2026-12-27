@@ -160,8 +160,11 @@ Optional parts, shown only when present:
   Afterwards Rivet reads the machine
   again and checks that things still work (Homebrew's services still started, no
   broken links; no half-installed package or newly
-  failed service): if something is off the row says "Updated, but ..." and Rivet
-  repairs nothing. It never installs macOS itself, never restarts or shuts down
+  failed service): if something is off the row says "Updated, but ..." and changes
+  nothing more by itself. For Homebrew, **Fix it** puts it right in one click: it restarts a
+  service that ran before, links a package that is not linked, installs a missing
+  dependency, then checks again. A stray file in the way is moved to
+  `~/moved-by-rivet/` on that machine, never deleted. It never installs macOS itself, never restarts or shuts down
   another machine, and never puts these rows in "Update the safe ones".
   `"hold_when_unwell": true` leaves that machine alone while this PC reports a problem.
   A package Rivet could not update (it did not build, for example) is remembered and not offered
