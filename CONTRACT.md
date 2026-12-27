@@ -1,5 +1,17 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-27 (h): a step that needs another machine's password asks for it (all additive;
+> `backend/machines_password.py`).** A Homebrew app whose installer is a .pkg, and apt on a box
+> without passwordless sudo, could only be done at that machine. Now Update opens a password box in
+> Rivet's window, the password is tried once there, and the step runs with it. "No root on other
+> machines" becomes: root there only through that machine's own `sudo`, with a password the user
+> typed for that run (apt on a box with passwordless sudo as before). The password is never in a
+> file, an argument, an event, a log or the page. New: member field `password: true` (instead of
+> `stuck`), row field `password: {names, only}`, `needs_password: true` in a done event and in
+> `last_run`, `rivet-apply --password-stdin` and `--check-password ID`, bridge commands
+> `otherPassword` / `machinePassword`, message `{"type": "password"}`, result `cancelled`.
+> See "With that machine's password" under Other machines.
+
 > **Changed 2026-12-27 (f): a Mac's Tailscale is left alone while it updates itself, and one button
 > makes it do so (all additive; `backend/machines_tailscale.py`).** Why: Rivet cannot update the Mac
 > app, so its row was a "Needs you at <label>" nobody needed. With the app's own automatic updates on
@@ -1259,6 +1271,51 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     - *App Store build:* no row; the App Store updates it.
     - While the Mac does not answer, a kept row has no button; a kept row that says the app updates
       itself and carries no `behind_days` (written before this change) is dropped.
+  - **With that machine's password (2026-12-27 h, `machines_password.py`).** For a machine with
+    `"apply": true` only.
+    - *Which packages.* An entry of machines-left.json whose `why` is "its installer asks for the
+      Mac's password" or "installing it asks for the machine's password" (`machines_left.PASSWORDS`) tags its
+      member `password: true`, not `stuck`: it counts, it is in `does`, it is offered. The row gets
+      `password: {"names": [..], "only": bool}` (`only` = nothing else is left to run) and its
+      `reason` ends "<names> needs the password of <label>; Rivet asks for it." With apply off they
+      stay `stuck`. `rivet-apply --other-update` without a password leaves those packages out, and
+      is `refused` when they are all there is.
+    - *The box is GTK, not the page.* The page is a web view that shows text from package lists,
+      advisories and other machines, and all it sends is JSON messages. It only learns that a run is
+      waiting. The box says which machine and which packages; **Continue**, **Cancel**, and
+      **Update the rest** when the row has packages that do not need it.
+    - *The way of the password.* GTK entry, the app's memory, `rivet-apply --password-stdin` (one
+      line on stdin), ssh's stdin, a shell variable there that is never exported. For the step it is
+      handed to `sudo -A` through a FIFO (0600) in a 0700 `mktemp -d` folder, read by a two-line
+      `SUDO_ASKPASS` helper that does not contain it, so it is never on that disk either. A trap
+      removes the folder on every way out (a `kill -9` there would leave the empty FIFO and helper
+      behind). Homebrew needs the helper: it drops sudo's cached login before its first use, and
+      calls `sudo -A` when `SUDO_ASKPASS` is set. Output is scrubbed of the password before it is
+      shown or logged. It is forgotten when the run ends, or after about 30 s when no run follows.
+    - *Checked once, before anything runs.* `rivet-apply --check-password ID --password-stdin` makes
+      one attempt (`sudo -S -k -p "" true`) and prints one done event with `other.password`: `ok` |
+      `wrong` | `denied` (this user may not use sudo there) | `lost` | `failed`. The box is shown
+      again once after `wrong`; a second wrong one ends the row "Wrong password for <label>; nothing
+      was changed". rivet-apply checks once more itself before the step, so a run started any other
+      way cannot skip it. Nothing loops.
+    - *sudo is for that step only.* The scripts are those of "Applying" with `sudo -n` read as `sudo
+      -A`; formulae run without the password, and so do the reads before and after.
+    - *Link lost after the password was sent:* `failed`, "the connection to <label> was lost while
+      brew ran (it may still be running there)"; nothing is remembered from such a run.
+    - *The seam.* Any machine run whose done event has `needs_password: true` (at the top, in
+      `other`, or in `other.item.last_run`) gets the button "Update / Remove / Fix it with the
+      password of <label>" in its outcome, unless the row's own Update already asks. It sends
+      `otherPassword {id}`: the same rivet-apply command again, plus `--password-stdin`. A write
+      script that goes through `machines_apply.remote()` needs nothing else: `remote` checks the
+      password and wraps the script when one is held.
+    - *Ticked for Update now.* `machinePassword {ids}` asks first, once per machine, before anything
+      starts, and ends with `{"type": "password", "ids"}`; then the run begins. **Skip** (or a
+      password that was wrong twice) leaves out only the packages that need it; a row with nothing
+      else ends `skipped` and stays ticked. Never part of "Update the safe ones".
+    - Tailscale's "Turn on automatic updates" (`turn_on`) never asks: it writes the user's own
+      setting. A password handed over with it is not used, and `--check-password` on that row is
+      `failed`, exit 2, nothing sent.
+    - macOS itself, a restart and everything else in "Never" stay refused, password or not.
   - **Hold while this PC is unwell.** A machine entry may carry `"hold_when_unwell": true` (bool
     only; `elsewhere.machines[].hold_when_unwell`): for the box that watches this PC. Its Update is
     then refused, and the page shows no Update button or checkbox and this sentence as the row's
@@ -1276,7 +1333,9 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   - **Privilege.** Nothing escalates on this PC. The word `sudo` exists only inside `APT_SCRIPT`'s
     text (`test_abuse.Privilege`); `test_machines_apply.WriteCommands` pins the complete list of
     write commands the scripts may start and that the check scripts start
-    none, and `test_machines.ReadOnly` still covers the two read scripts.
+    none, and `test_machines.ReadOnly` still covers the two read scripts. 2026-12-27 h:
+    `machines_password.py` holds two more texts with that word (the check, the helper);
+    `test_machines_password.Pins` pins every line of both.
   - **UI.** **Update** on those rows (title = the commands). A row with `confirm` opens
     `.ew-confirm.ew-machine-confirm` first: what and where, the reason line, `.cmd` with the exact
     remote commands, **Cancel** / **Update** (sends `otherUpdate {id, confirmed: true}`). The run
@@ -1298,6 +1357,9 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   run that leaves a failed unit; no Tailscale row, it updates itself).
   `backend/tests/test_machines_tailscale.py` and e2e `other-machines-tailscale` (2026-12-27 f: the button, the
   row gone, still gone at the next check, back in yellow after 15 days).
+  `backend/tests/test_machines_password.py` (2026-12-27 h: right, wrong, not allowed, link lost, a tool
+  that echoes the password; a canary looked for in every file and all output; the real shell text
+  under sh, bash and dash with a fake sudo), selftest "machine password", e2e `other-machines-password`.
 
 **Shell extension.** Unchanged and must stay so: it reads `groups`/`summary`, and `elsewhere` is
 neither, so Other software can never inflate the top-bar badge. (There is no flag for counting it; one
@@ -1405,7 +1467,9 @@ only inside a Fix it session. See "Fix it on a failed row".
 HA core, which needs `--confirmed`; since 2026-12-27 b a `machine:` row of a machine with
 `"apply": true`, over ssh, see "Other machines", "Applying"). Events with `step: "other"`,
 `done.other = {id, result, item}`; exit 0 ok, 1 failed, 2 refused. See "Other software", "Update
-buttons", "Home Assistant core, investigated".
+buttons", "Home Assistant core, investigated". `--password-stdin` (2026-12-27 h, machine rows only): the
+first line of stdin is that machine's password. `rivet-apply --check-password <ID> --password-stdin`
+tries it once there and changes nothing. See "With that machine's password".
 
 `rivet-apply --plan <plan.json>`
 : plan.json = `{"items": ["dnf:kernel", "flatpak:org.freedesktop.Platform/x86_64/25.08", ...]}`.
@@ -1625,6 +1689,8 @@ rest of the queue; the row that is running finishes), `otherRemove {id}` (2026-1
 during a bulk run; `--demo` plays a canned removal; see Other software, "Remove an unused add-on"),
 `otherFix {id}` / `haRestart {}` (2026-11-01 c: see "Fix it on a failed row" and "HA core
 restart"; both through `otherUpdate`'s plumbing, refused during a bulk run),
+`otherPassword {id}` / `machinePassword {ids}` (2026-12-27 h: open the password box for a run that ended
+asking for it / before Update now; neither ever carries a password; see "With that machine's password"),
 the four held-back commands above, and `fixIt {log?}` / `runFix {fix: path}` (2026-09-22: one
 rivet-doctor process at a time, a second click is ignored; `runFix` accepts only a file inside
 `~/.local/state/rivet/doctor/`). Doctor output is pushed as
