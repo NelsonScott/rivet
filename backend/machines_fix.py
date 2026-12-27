@@ -439,9 +439,12 @@ def _sentence(xs: list[str], n: int = 2) -> str:
 
 
 def _with(row: dict, ac: dict, did: list[str]) -> dict:
+    earlier = _list(row.get("after_check") or {}, "earlier")
     row = dict(row, after_check=ac)
     if did:
         ac["did"] = did
+    if earlier:
+        ac["earlier"] = earlier
     return row
 
 
@@ -512,6 +515,10 @@ def run(em, it: dict, state: dict | None) -> tuple[int | None, dict]:
     m, ssh = _where(it, state)
     label = m["label"]
     fx = _fx(it)
+    past = it.get("after_check") or {}
+    if past.get("did"):                     # an earlier click: its work stays in the details (where a file went)
+        it = dict(it, after_check=dict({k: v for k, v in past.items() if k != "did"},
+                                       earlier=_list(past, "earlier") + _list(past, "did")))
     if not any(_list(fx, k) for k in KINDS) and not retriable(it):
         return conclude(em, dict(it)), it                  # only a password is missing: nothing is sent
     em.emit(STEP, "start", 0, f"Looking at {label}…", None)

@@ -154,6 +154,10 @@ class Steps(Base):
         self.assertRegex(em.final["summary"], r"^Not fixed: Homebrew now reports a missing dependency \(ffmpeg: x265\); installing "
                          r"it did not work \(x265: no bottle available!\).*Done: restarted postgresql@17\.$")
         self.assertEqual(self.row(BREW)["after_check"]["fix"].get("restart"), None)
+        rc, em = self.fix(FAKE_SSH_FIX="")                     # the next click: its own line, the details keep both
+        ac = self.row(BREW)["after_check"]
+        self.assertEqual((rc, em.final["summary"], ac["earlier"], ac["did"]),
+                         (0, "Fixed: installed x265.", ["restarted postgresql@17"], ["installed x265"]))
 
     def test_put_right_by_hand_in_the_meantime(self):
         self.broken("service")

@@ -399,8 +399,9 @@ def run(em, item_id: str, state: dict, *, dry: bool = False, ctx: E.Ctx | None =
     em.emit(STEP, "start", 0, f"Gathering what happened to {it['name']}…", None)
     ev = gather(it, ctx=ctx)
     payload = build_payload(it, ev)
-    em.emit(STEP, "progress", 15, f"Evidence: {len(ev['apply_log'])} apply.log lines, {len(ev['ha_log'])} "
-            f"Home Assistant log lines{' (canned)' if ev.get('canned') else ''}.",
+    em.emit(STEP, "progress", 15, f"Evidence: {len(ev['apply_log'])} apply.log lines"
+            + ("" if is_machine(it) else f", {len(ev['ha_log'])} Home Assistant log lines")
+            + f"{' (canned)' if ev.get('canned') else ''}.",
             "tools: " + " | ".join(payload["cmds"]))
     session = tempfile.mkdtemp(prefix="rivet-fix-")
     try:
