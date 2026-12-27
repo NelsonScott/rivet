@@ -219,7 +219,7 @@ class Safety(Base):
         self.apply(APT)
         self.assertNotIn("can_fix", self.row(APT))
         self.refused(APT, "needs root there, so it needs you at NAS")
-        self.refused(T.MACOS, "never installs macOS or restarts another machine; it needs you at MacBook")
+        self.refused(T.MACOS, "never installs macOS or restarts MacBook")
         self.refused(self.add_row("restart", last_run={"result": "failed"}), "needs you at MacBook")
         self.config(apply=False)
         self.refused(BREW, "switched off for MacBook")

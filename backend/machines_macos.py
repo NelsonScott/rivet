@@ -76,6 +76,17 @@ def shown(label: str) -> str:
     return f'softwareupdate --install "{label}" --restart --agree-to-license --user "$(id -un)" --stdinpass'
 
 
+def hands_off(it: dict | None) -> str | None:
+    """Why nothing else (Fix it, Claude) may touch this row, or None: its button restarts that Mac, or the
+    Mac is restarting for it. other_fix.refusal() asks before anything else about a machine row."""
+    it = it or {}
+    if it.get("restarting") is True or it.get("login") is True:
+        return f"{it.get('machine_label') or 'That machine'} is away for a macOS update. There is nothing to fix; the next check says how it went."
+    if it.get("action") == "restart_update":
+        return f"{it.get('name') or 'macOS'}: Fix it never installs macOS or restarts {it.get('machine_label') or 'another machine'}. Use {BUTTON}."
+    return None
+
+
 def plan(it: dict, *, password: bool = False) -> dict:
     """machines_apply.plan() for a row wants() says yes to: the same answer, or Refused."""
     name, label, a = it.get("name"), it.get("machine_label") or "that machine", it["apple"]

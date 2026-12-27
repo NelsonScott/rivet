@@ -929,7 +929,7 @@
   function ewRunFailed(it) { return EW_FAILED.includes((it.last_run || {}).result) && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running'); }
   // a row of another machine (2026-12-27 i): only when the backend says so (`can_fix`: "steps" = Rivet
   // does it itself, "claude" = only Claude can look into it); a clean row has no button
-  function ewFixable(it) { return it.source === 'machine' ? !!it.can_fix && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running') : ewRunFailed(it); }
+  function ewFixable(it) { return it.action === 'restart_update' || it.restarting || it.login ? false : it.source === 'machine' ? !!it.can_fix && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running') : ewRunFailed(it); }
   function ewFixNeedsClaude(it) { return noClaude() && it.can_fix !== 'steps'; }
   function ewFixTitle(it) {
     if (it.source !== 'machine') return 'Claude looks into it (Home Assistant state and logs), retries once, restarts Home Assistant only if a restart is pending';

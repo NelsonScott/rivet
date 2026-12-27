@@ -239,6 +239,33 @@ FAKES = {"pmset": 'printf "%s\\n" "Now drawing from \'$POWER Power\'" " -Interna
          "sysctl": 'echo "{ sec = 1766700000, usec = 1 } Sat Dec 26"', "caffeinate": 'echo "$*" > "$FAKE_DIR/caffeinate"', "uname": 'echo "$ARCH"'}
 
 
+class FixIt(Base):
+    def test_it_is_not_offered_on_one(self):
+        import machines_fix
+        row = {"id": T.BREW, "source": "machine", "status": "ok", "can_fix": "steps", "after_check": {"fix": {"restart": ["ollama"]}}}
+        self.assertEqual(machines_fix.mark(dict(row))["can_fix"], "steps")
+        for facts in ({"action": "restart_update"}, {"restarting": True}, {"login": True}):
+            self.assertNotIn("can_fix", machines_fix.mark(dict(row, **facts)), facts)
+
+    def test_it_never_touches_a_row_that_restarts_a_mac(self):
+        """Whatever else such a row says about itself, `--other-fix` ends refused and sends nothing."""
+        failed = {"last_run": {"at": EA.now_iso(), "result": "failed", "note": "x"}, "can_fix": "steps",
+                  "after_check": {"ok": False, "problems": ["x"], "fix": {"restart": ["ollama"], "ran": ["ollama"]}}}
+        for facts, words in (({}, "never installs macOS or restarts MacBook"), ({"restarting": True, "status": "cant_check", "action": None}, "is away for a macOS update"),
+                             ({"id": T.BREW, "restarting": True}, "is away for a macOS update"), ({"id": T.BREW, "action": "restart_update"}, "never installs macOS")):
+            self.collect()
+            doc = json.loads(T.EA.STATE_PATH.read_text())
+            items = [i for i in doc["elsewhere"]["items"] if i["id"] not in (MACOS, facts.get("id"))]
+            row = dict(next(i for i in doc["elsewhere"]["items"] if i["id"] == MACOS), **failed, **facts)
+            doc["elsewhere"]["items"] = items + [row]
+            T.EA.STATE_PATH.write_text(json.dumps(doc))
+            self.log.write_text("")
+            for password in (CANARY, None):
+                rc, evs, done = self.rivet_apply("--other-fix", row["id"], password=password)
+                self.assertEqual((rc, done["other"]["result"], self.traffic()), (2, "refused", []), done)
+                self.assertIn(words, done["summary"])
+
+
 class RealShell(A.RealShell):
     """The script itself in every /bin/sh, up to what softwareupdate is started with."""
 
@@ -282,8 +309,9 @@ class RealShell(A.RealShell):
 class Pins(unittest.TestCase):
     def test_the_one_restart(self):
         """Every way another machine could be restarted, over every script Rivet can send: one script, one flag."""
+        import machines_fix as MF
         import machines_remove as MR
-        every = {**M.SCRIPTS, **MA.SCRIPTS, **MR.SCRIPTS, **MAP.SCRIPTS, **MP.SCRIPTS}
+        every = {**M.SCRIPTS, **MA.SCRIPTS, **MR.SCRIPTS, **MAP.SCRIPTS, **MP.SCRIPTS, **MF.SCRIPTS}
         for key, script in every.items():
             script = script.replace("s reboot\n", "").replace("/var/run/reboot-required", "")     # reading that one is due
             self.assertNotRegex(script, r"--restart|\breboot\b|\bshutdown\b|\bhalt\b|authrestart|--stdinpass", key)

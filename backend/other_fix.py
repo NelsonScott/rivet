@@ -42,6 +42,7 @@ from pathlib import Path
 import elsewhere as E
 import elsewhere_apply as EA
 import machines_fix
+import machines_macos
 from common import LOG_DIR, STATE_PATH, now_iso
 
 STEP = "fix"
@@ -132,6 +133,8 @@ def refusal(it: dict | None, item_id: str) -> str | None:
         return f"refusing an odd row id: {item_id!r}"
     if not it:
         return f"{item_id} is not in the current list (check again first)."
+    if machines_macos.hands_off(it):                        # 2026-12-27 k
+        return machines_macos.hands_off(it)
     if is_machine(it):
         return machines_fix.refusal(it)
     if (it.get("last_run") or {}).get("result") not in FAILED:

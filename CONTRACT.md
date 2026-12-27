@@ -1361,6 +1361,9 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       login screen. Log in there once." On the new build: `updated`, said once, with `after_check` a problem when
       nobody is logged in there (`/dev/console` is root's). Restarted (`kern.boottime` moved) on the old
       version, or not restarted after 45 min: the row is back with its button and `last_run` says which.
+    - *Nothing else touches it.* `machines_macos.hands_off`: Fix it refuses a row with `action:
+      "restart_update"`, `restarting: true` or `login: true` before anything else is looked at (exit 2,
+      nothing sent), whatever `can_fix` or `last_run` on it says. Restart Rivet (j) is refused for the whole run.
     - *No "tonight".* Every way to install later either needs the password kept for hours (here or
       there) or is not supported by Apple for this, so there is none.
   - **With that machine's password (2026-12-27 h, `machines_password.py`).** For a machine with

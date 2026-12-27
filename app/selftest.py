@@ -89,6 +89,8 @@ def machine_password(rows, core, mapt):
                  "if a[0] in ('--other-remove', '--other-fix') and pw is None:\n"
                  "    ev(step='done', status='fail', summary='it wants the password', other={'id': a[1], 'result': 'needs_you', 'item': {'id': a[1], 'last_run': {'needs_password': True}}})\n"
                  "    sys.exit(1)\n"
+                 "if a[1].endswith(':su-macos'):\n"                   # a macOS install run (2026-12-27 k): it takes a while
+                 "    ev(step='other', status='progress', pct=20, msg='Downloading macOS 27.3.1: 20%%'); __import__('time').sleep(1.5)\n"
                  "ev(step='done', status='ok', summary='done', other={'id': a[1], 'result': 'updated', 'item': None})\n"
                  % (__import__("hashlib").sha256(canary.encode()).hexdigest(), calls_log))
     os.environ["RIVET_APPLY_CMD"] = "%s %s" % (sys.executable, fake)
@@ -148,6 +150,19 @@ def machine_password(rows, core, mapt):
     check(Box.made[0].spec["label"] == "MacBook" and Box.made[0].spec["names"] == ["maccy"] and Box.made[0].closed == 1 and not b._asking,
           "the box knew what it asks for and is closed")
     check(canary not in repr(vars(b)) and b._pw is None, "the bridge keeps nothing of it after the run")
+    everything += out
+
+    # 2026-12-27 k: a macOS install runs for half an hour or more; closing the app would cut it off
+    mos = dict(mpw, id="machine:laptop:su-macos", name="macOS", action="restart_update", confirm=True, password={"names": ["macOS 27.3.1"], "only": True})
+    b, out = fresh([RIGHT], [mos])
+    b.on_restart_app = lambda: restarts.append(1)
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": mos["id"], "confirmed": True}))
+    wait_for(lambda: any((m.get("event") or {}).get("pct") == 20 for m in out), 6000)
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    wait_for(lambda: restarts, 150)
+    check(dones(out) == [] and refused(out) == ["an update is running"] and restarts == [], "Restart Rivet is refused while macOS installs on another Mac (%s)" % refused(out))
+    ends(b, out)
+    check(calls()[-1:] == ["--other-update machine:laptop:su-macos --confirmed --password-stdin right"], "Install and restart: confirmed, the password on stdin (%s)" % calls())
     everything += out
 
     b, out = fresh([WRONG, RIGHT], [mpw])
