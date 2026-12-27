@@ -104,6 +104,26 @@ class TheRest(unittest.TestCase):
         self.assertEqual(row["reason"], "No restart.")
         self.assertEqual(row["detail"], "No restart. Rivet asks for the password of MacBook.")
 
+    def test_a_row_patched_after_a_run_is_said_short_too(self):
+        # whatever patches state.json goes through elsewhere_apply.patch_state: the same sentence as the collector's
+        import tempfile
+        import elsewhere_apply as EA
+        long = "No restart. Rivet asks for the password of MacBook."
+        row = {"source": "machine", "status": "ok", "id": "machine:laptop:su-command-line-tools-for-xcode",
+               "machine_label": "MacBook", "action": "update", "reason": long}
+        path = Path(tempfile.mkdtemp()) / "state.json"
+        path.write_text(json.dumps({"elsewhere": {"items": [dict(row, reason="old")], "sources": []}}))
+        EA.patch_state(row, path)
+        got = json.loads(path.read_text())["elsewhere"]["items"][0]
+        self.assertEqual((got["reason"], got["detail"]), ("No restart.", long))
+        EA.patch_state(got, path)                           # a second patch moves nothing
+        self.assertEqual(json.loads(path.read_text())["elsewhere"]["items"][0], got)
+
+    def test_whole_again_puts_the_long_text_back(self):
+        row = {"reason": "short.", "detail": "the long one."}
+        self.assertEqual(W.whole_again(row), {"reason": "the long one."})
+        self.assertEqual(W.whole_again({"reason": "only"}), {"reason": "only"})
+
     def test_macos_that_waits_for_you_is_not_self_handled(self):
         rows, _, _ = T.one(MAC, T.mac_out(auto="0"))
         self.assertNotIn("self_handled", rows["su-macos"])

@@ -674,6 +674,85 @@ class KeepIt(Base):
         self.assertEqual({p["name"] for p in self.row(BREW)["members"] if p.get("kept")}, {"rar", "icu4c@77"})
         self.assertFalse([c for c in self.entry()["changed"] if c["kind"] == "left" and "rar" in c["text"]])
 
+    def test_the_row_it_patches_says_it_short_again(self):
+        # 2026-12-27 r: Keep it rewrites the row outside the collector; reason stays one short sentence
+        os.environ["FAKE_SSH_OLD"] = "leftover,rar,only"
+        self.collect()
+        before = self.row(BREW)
+        self.assertEqual(before["reason"], "2 leftovers nothing uses.")
+        self.assertIn("Homebrew no longer offers rar", before["detail"])
+        self.keep_it()
+        row = self.row(BREW)
+        self.assertEqual((row["reason"], row["detail"]), ("2 leftovers nothing uses.", "2 leftovers, nothing uses them: icu4c@76, icu4c@77."))
+        self.collect()
+        self.assertEqual((self.row(BREW)["reason"], self.row(BREW)["detail"]), (row["reason"], row["detail"]))
+
+    def test_refused(self):
+        self.collect(apply=False)
+        before = self.cfg.read_text()
+        for argv in (["laptop", "--on"], ["nope", "--on"], ["laptop"], ["laptop", "--on", "--off"], ["", "--off"]):
+            rc, ev = self.cli("--machine-routine", *argv)
+            self.assertEqual((rc, ev["other"]["result"]), (2, "refused"), argv)
+        self.assertEqual(self.cfg.read_text(), before)
+        self.cfg.write_text("{ broken")
+        self.assertEqual(self.cli("--machine-routine", "laptop", "--on")[0], 2)
+        self.assertEqual(self.cfg.read_text(), "{ broken")
+
+
+class KeepIt(Base):
+    def keep_it(self, package="cask:rar", mid="laptop"):
+        return TheAnswer.cli(self, "--machine-keep", mid, "--package", package)
+
+    def test_kept_is_not_offered_not_counted_and_named(self):
+        os.environ["FAKE_SSH_OLD"] = "rar,only"
+        self.collect()
+        self.assertEqual(self.row(BREW)["badge"], "retired")
+        rc, ev = self.keep_it()
+        self.assertEqual((rc, ev["other"]["result"], ev["summary"]), (0, "kept", "Rivet leaves rar on MacBook alone from now on."))
+        self.assertEqual(list(json.loads(MK.PATH.read_text())["laptop"]), ["cask:rar"])
+        for again in (False, True):
+            if again:
+                self.collect()
+            row = self.row(BREW)
+            self.assertEqual((row["status"], row["count"], row["action"], [p["kept"] for p in row["members"]]), ("kept", 0, None, [True]))
+            self.assertNotIn("remove", row["members"][0])
+            self.assertEqual(self.state()["elsewhere"]["counts"]["stale"], sum(1 for i in self.state()["elsewhere"]["items"] if i["status"] == "ok"))
+        em = T.Em()
+        self.assertEqual(EA.run(em, BREW, self.state(), remove=True, package="cask:rar", confirmed=True), 2)
+        self.assertRegex(em.final["summary"], "alone|keep it|not")
+        self.assertEqual(self.writes(), [])
+        MK.PATH.unlink()                                    # the entry deleted: asked again
+        self.collect()
+        self.assertEqual(self.row(BREW)["badge"], "retired")
+
+    def test_beside_updates_and_leftovers(self):
+        os.environ["FAKE_SSH_OLD"] = "leftover,rar"
+        self.collect()
+        n = self.row(BREW)["count"]
+        self.keep_it(), self.keep_it("formula:icu4c@77")
+        row = self.row(BREW)
+        self.assertEqual((row["status"], row["count"], row["action"]), ("ok", n, "update"))
+        words = f"{row['reason']} {row.get('detail') or ''} {row.get('does') or ''}"
+        self.assertNotIn("rar", words)
+        self.assertNotIn("icu4c@77", words)
+        self.collect()
+        self.apply(BREW)
+        self.assertEqual([w for w in self.writes() if "uninstall" in w], ["APPLY uninstall formula icu4c@76"])
+        self.assertEqual({p["name"] for p in self.row(BREW)["members"] if p.get("kept")}, {"rar", "icu4c@77"})
+        self.assertFalse([c for c in self.entry()["changed"] if c["kind"] == "left" and "rar" in c["text"]])
+
+    def test_the_row_it_patches_says_it_short_again(self):
+        # 2026-12-27 r: Keep it rewrites the row outside the collector; reason stays one short sentence
+        os.environ["FAKE_SSH_OLD"] = "leftover,rar,only"
+        self.collect()
+        before = self.row(BREW)
+        print("BEFORE", before["reason"], "|", before.get("detail"))
+        self.keep_it()
+        row = self.row(BREW)
+        print("AFTER", row["reason"], "|", row.get("detail"))
+        again = (self.collect(), self.row(BREW))[1]
+        print("AGAIN", again["reason"], "|", again.get("detail"))
+
     def test_refused(self):
         self.collect()
         for package, mid in (("formula:jq", "laptop"), ("cask:rar", "laptop"), ("", "laptop"), ("cask:rar", "nope")):

@@ -125,6 +125,14 @@ def short(m: dict, row: dict) -> str | None:
     return None
 
 
+def whole_again(row: dict) -> dict:
+    """Before a row that was finished is reworded (Keep it): the long text back in `reason`, so the
+    rewording works on every word and finish() makes the short sentence anew."""
+    if isinstance(row, dict) and row.get("detail"):
+        row["reason"] = row.pop("detail")
+    return row
+
+
 def finish(m: dict, rows: list, entry: dict | None = None) -> None:
     """Shorten `reason` in place; the long text moves to `detail`. Never raises, never drops a word."""
     auto_os = bool(((entry or {}).get("self_updating") or {}).get("enabled")) and m.get("kind") == "mac"

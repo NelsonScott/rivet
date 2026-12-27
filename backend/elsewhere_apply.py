@@ -125,6 +125,9 @@ def patch_state(item: dict, path: Path | None = None, *, remove: bool = False) -
     """Swap the row into state.json's `elsewhere` (tmp + rename) and recount; `remove`
     drops it instead (an uninstalled add-on)."""
     path = path or STATE_PATH
+    if item.get("source") == "machine" and not remove:      # 2026-12-27 r: a row patched after a run says it as short as the collector
+        import machines_words
+        machines_words.finish({"label": item.get("machine_label")}, [item])
     with state_lock(path.parent):
         try:
             doc = json.loads(path.read_text())

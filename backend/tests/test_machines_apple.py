@@ -53,14 +53,14 @@ class TheRow(Base):
         self.assertEqual((row["action"], row["confirm"], row["manual"], row["command"], row["risk"]), ("update", False, None, None, "green"))
         self.assertEqual(row["password"], {"names": ["Command Line Tools for Xcode"], "only": True})
         self.assertEqual(row["does"], [f'softwareupdate --install "{LABEL}" --agree-to-license'])
-        self.assertEqual(row["reason"], "No restart. Rivet asks for the password of MacBook.")
+        self.assertEqual((row["reason"], row["detail"]), ("No restart.", "No restart. Rivet asks for the password of MacBook."))   # r: the key on the button says it
 
     def test_with_apply_off_nothing_changes(self):
         row = self.collect(apply=False)[CLT]
         self.assertEqual((row["action"], row["manual"]), (None, "Needs you at MacBook"))
         self.assertNotIn("password", row)
         self.assertNotIn("does", row)
-        self.assertIn("so it is done at the Mac", row["reason"])
+        self.assertIn("so it is done at the Mac", row.get("detail") or row["reason"])
 
     def test_kept_from_an_earlier_check_it_waits(self):
         self.collect()
