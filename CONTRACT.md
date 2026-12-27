@@ -1787,8 +1787,8 @@ the page and the app's Python are both read once at start, the CLIs at every run
 runs old code against new CLIs. The page shows it in Preferences and the menu, and `disk` as one line
 above the list with Restart Rivet. `restartApp {}` closes the window the normal way and execs
 `app/rivet-updater` from disk in the same process (so the old window and its D-Bus name are gone before
-the new one starts). Refused while an update, a held trial, a fix or a check runs, or without a
-launcher: the `version` message comes back with `refused: "<why>"`, the page toasts it; the page disables
+the new one starts). Refused while an update, a held trial, a fix or a check runs, while a
+password box is open or a typed password waits for its run (h), or without a launcher: the `version` message comes back with `refused: "<why>"`, the page toasts it; the page disables
 the button and says why for what it can see itself. Not `restart`, which reboots the computer.
 The app never replaces a `done` event from rivet-apply. Only when the process ends WITHOUT one
 does it synthesize `{"step":"done","status":"fail","synthetic":true, cause, summary, log_path}`

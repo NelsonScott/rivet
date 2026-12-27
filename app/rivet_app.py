@@ -531,6 +531,9 @@ class Bridge:
         """Why the app must not restart now, or None. A restart drops the pipes of everything it started."""
         if self.applying or self._held_watch is not None or self._batch is not None or self._other is not None:
             return "an update is running"
+        if self._asking or self._pw is not None:
+            # the box is open, or what was typed waits for its run (between the box and the first row)
+            return "a password was asked for and its update has not run yet"
         if self.doctor_running:
             return "a fix is running"
         if self._collect_proc is not None or self._health is not None:
@@ -546,7 +549,15 @@ class Bridge:
             log("restart Rivet: not now, %s" % why)
             self.push_version(refused=why)
         elif self.on_restart_app:
-            GLib.idle_add(lambda: (self.on_restart_app(), False)[1])     # not from inside WebKit's callback
+            GLib.idle_add(self._restart_app_now)       # not from inside WebKit's callback
+
+    def _restart_app_now(self):
+        why = self.restart_blocker()                   # a message handled in between may have started something
+        if why:
+            self.push_version(refused=why)
+        else:
+            self.on_restart_app()
+        return False
 
     def _refresh_if_pre_boot(self):
         """A state.json written before the current boot describes the previous

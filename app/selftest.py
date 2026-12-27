@@ -136,6 +136,12 @@ def machine_password(rows, core, mapt):
     b, out = fresh([RIGHT], [mpw])
     b.handle(json.dumps({"cmd": "otherUpdate", "id": mpw["id"]}))
     check(not b.applying and calls() == [], "Update opens the box first, nothing has started")
+    restarts = []
+    b.on_restart_app = lambda: restarts.append(1)
+    refused = lambda out: [m.get("refused") for m in out if m.get("type") == "version"][-1:]
+    HELD = ["a password was asked for and its update has not run yet"]
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    check(b._asking and refused(out) == HELD, "Restart Rivet is refused while the box is open (%s)" % refused(out))
     ends(b, out)
     check(calls() == ["--check-password machine:laptop:brew --password-stdin right", "--other-update machine:laptop:brew --password-stdin right"],
           "checked once, then the run gets it on stdin, never as an argument (%s)" % calls())
@@ -244,7 +250,15 @@ def machine_password(rows, core, mapt):
     b, out = fresh([RIGHT], [mpw])
     b.handle(json.dumps({"cmd": "machinePassword", "ids": [mpw["id"]]}))
     wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
+    b.on_restart_app = lambda: restarts.append(1)
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    wait_for(lambda: restarts, 150)
+    check(not b._asking and not b.busy and refused(out) == HELD and restarts == [],
+          "Restart Rivet is refused while a typed password waits for its run (%s)" % refused(out))
     check(b._pw == {"laptop": canary} and b._pw_tick() is False and b._pw is None, "typed, and then no run came: forgotten by the clock")
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    wait_for(lambda: restarts, 1000)
+    check(restarts == [1], "and then Rivet can restart")
 
     # the password is in nothing the bridge said or wrote
     found = [f for d, _s, fs in os.walk(TMP) for f in fs if canary in open(os.path.join(d, f), errors="replace").read()]

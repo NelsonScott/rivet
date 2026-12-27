@@ -695,6 +695,7 @@
   }
   // Why Restart Rivet has to wait, as far as the page knows (the bridge checks again)
   function restartWait() {
+    if (state.ewPwThen) return 'a password was asked for and its update has not run yet';
     if (checkBusy() || ewBusy()) return 'an update is running';
     if (state.healthRun && state.healthRun.phase === 'running') return 'a fix is running';
     if (state.checking) return 'a check is running';
