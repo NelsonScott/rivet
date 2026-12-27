@@ -20,6 +20,9 @@ RIVET_FAKE_SCENARIO=machines-password (2026-12-27 h): the same, after a first ru
 installer wants the password and one disabled formula are left, and the NAS wants a password for apt.
 RIVET_FAKE_SCENARIO=machines-fix (2026-12-27 i): machines-apply, where the Mac still has what the update
 left off until Fix it puts it right (a check in between must keep showing it).
+RIVET_FAKE_SCENARIO=machines-routine (2026-12-27 s): a Mac with "apply": true and no answer about routine
+work, all green, with an app Homebrew dropped. After every check the REAL `rivet-apply --routine` starts
+on its own (qa/fake-apply.py), as rivet-routine.service does; the answer stays in the scratch config.
 """
 import json, os, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -45,7 +48,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "release":
     doc["flags"]["reboot_required"] = True
     doc["host"]["os"] = "Fedora Linux 44 (Workstation Edition)"
 
-if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password", "machines-remove", "machines-fix", "machines-apple"):
+if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password", "machines-remove", "machines-fix", "machines-apple", "machines-routine"):
     import datetime, tempfile
     password = os.environ["RIVET_FAKE_SCENARIO"] == "machines-password"
     applying = os.environ["RIVET_FAKE_SCENARIO"] != "machines"
@@ -58,10 +61,14 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "mach
     on = {"apply": True} if applying else {}
     cfg = os.path.join(os.path.dirname(p), "qa-machines.json") if applying else \
         os.path.join(tempfile.mkdtemp(prefix="rivet-qa-machines-"), "machines.json")
-    json.dump({"machines": [dict({"host": "laptop", "label": "MacBook", "kind": "mac"}, **on),
-                            dict({"host": "pi@raspberrypi.local", "label": "Pi", "kind": "debian", "id": "pi"}, **on),
-                            dict({"host": "nas", "label": "NAS", "kind": "debian"}, **on, **({"hold_when_unwell": True} if applying and not password else {})),
-                            {"host": "backup@vault", "label": "Backup box", "kind": "debian"}]}, open(cfg, "w"))
+    if not (os.environ["RIVET_FAKE_SCENARIO"] == "machines-routine" and os.path.exists(cfg)):      # the answer is in it
+        json.dump({"machines": [dict({"host": "laptop", "label": "MacBook", "kind": "mac"}, **on),
+                                dict({"host": "pi@raspberrypi.local", "label": "Pi", "kind": "debian", "id": "pi"}, **on),
+                                dict({"host": "nas", "label": "NAS", "kind": "debian"}, **on, **({"hold_when_unwell": True} if applying and not password else {})),
+                                {"host": "backup@vault", "label": "Backup box", "kind": "debian"}]}, open(cfg, "w"))
+    routine = os.environ["RIVET_FAKE_SCENARIO"] == "machines-routine"
+    if routine:
+        os.environ.update(FAKE_SSH_LESS="ffmpeg", FAKE_SSH_OLD="rar")
     if applying:                                         # what rivet-apply "upgraded" shows in the next read
         os.environ["FAKE_SSH_TS_AUTO"] = "" if tailscale else "1"     # does this Mac's Tailscale install its own updates
         memory = os.path.join(os.path.dirname(p), "machines-tailscale.json")
@@ -162,3 +169,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "held":
 
 tmp = p + ".tmp"
 json.dump(doc, open(tmp, "w")); os.replace(tmp, p)
+
+if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-routine":      # systemd's OnSuccess=
+    subprocess.Popen([sys.executable, os.path.join(here, "fake-apply.py"), "--routine"], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

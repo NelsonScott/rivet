@@ -57,10 +57,10 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam newer held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real steam newer held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
   [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
@@ -368,6 +368,13 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     cp -r "$HERE" "$HERE/../backend" "$HERE/../data" "$QAHOME/checkout/"
     APPDIR=$QAHOME/checkout/app; qa_commit "$QAHOME/checkout" one
   fi
+  if [ "$SC" = other-machines-routine ]; then
+    # 2026-12-27 s: the answer (machineRoutine), then a check whose routine run (the REAL rivet-apply --routine
+    # through fake_ssh.py, started as systemd does) shows up in the page data, then machineKeep
+    DRIVER=$HERE/qa/driver-routine.js; LIMIT=90; APPLY_SC=machines-routine
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-routine \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
+  fi
   if [ "$SC" = other-machines-fix ]; then
     # 2026-12-27 i: Fix it on another machine's Homebrew row, the REAL machines_fix.py through
     # fake-apply.py and fixtures/fake_ssh.py, on a PC without Claude Code.
@@ -498,7 +505,8 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   fi
   if [ "$SC" = other-machines-fix ]; then
     got=$(grep '^APPLY fix' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
-    want='APPLY fix-install x265|APPLY fix-link gh|APPLY fix-restart postgresql@17|APPLY fix-restart postgresql@17|APPLY fix-install x265|'
+    # 2026-12-27 s: the first three are the update's own steps
+    want='APPLY fix-install x265|APPLY fix-link gh|APPLY fix-restart postgresql@17|APPLY fix-restart postgresql@17|APPLY fix-restart postgresql@17|APPLY fix-install x265|'
     if grep -rl 'c4nary-pw' "$QAHOME" "$LOG"; then echo "$SC: the password is in the files above"; EXTRA=bad; fi
     echo "$SC: repairs the fake Mac received: ${got:-none}"
     [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
@@ -510,6 +518,12 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
     if grep -rlE 'c4nary-pw' "$QAHOME" "$LOG"; then echo "$SC: the password is in the files above"; EXTRA=bad
     else echo "$SC: the password is in no file of the scratch HOME and not in the app's log"; fi
+  fi
+  if [ "$SC" = other-machines-routine ]; then
+    got=$(grep '^APPLY ' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
+    want='APPLY brew formula gh jq ripgrep aom x265 libpng openssl@3|APPLY brew cask maccy|APPLY fix-restart postgresql@17|'
+    echo "$SC: writes the fake Mac received: ${got:-none}"
+    [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
   fi
   if [ "$SC" = other-fix ]; then
     n=$(grep -c "other fix: .*--other-fix ha:update.alexa_media_player_update" "$LOG")

@@ -806,13 +806,13 @@
     until(ended, 'the update ends', () => {
       const r = runOf(BREW);
       log('update: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('needs') && /Updated 9 packages on MacBook, but/.test(txt('.st', r)), 'updated, but: amber');
+      check(r.classList.contains('needs') && /Updated 9 packages on MacBook, then linked gh .*, but/.test(txt('.st', r)), 'updated, then linked, but: amber (2026-12-27 s: the update tried once itself)');
       check(txt('[data-action="ew-fix"]', r) === 'Fix it' && !fixBtn(r).disabled, 'the outcome offers Fix it, without Claude Code');
       check(!/Install Claude Code/.test(row(BREW).innerText + r.innerText), 'and no note about Claude Code');
       r.querySelector('[data-action="ew-dismiss"]').click();
     });
     then(() => {
-      check(txt('.ew-fix', row(BREW)) === 'Fix it' && /^⚠Updated, but the Homebrew service postgresql@17/.test(txt('.ew-hint', row(BREW))), 'dismissed: the row says what is off and has Fix it');
+      check(txt('.ew-fix', row(BREW)) === 'Fix it' && /^⚠Updated, .*but the Homebrew service postgresql@17/.test(txt('.ew-hint', row(BREW))), 'dismissed: the row says what is off and has Fix it');
       scrollTo(row(BREW), 70);
     }, 3);
     both('machines-fix-before');
@@ -824,7 +824,7 @@
     until(ended, 'the first Fix it ends', () => {
       const r = runOf(BREW);
       log('fix 1: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('needs') && /^⚠ Not fixed: the Homebrew service postgresql@17 does not stay up after a restart \(it says error\); x265 on MacBook needs the password of MacBook.*Done: linked gh \(\/opt\/homebrew\/bin\/gh was in the way, now in ~\/moved-by-rivet\//.test(txt('.st', r)), 'what is still wrong, what was done, and where the file went');
+      check(r.classList.contains('needs') && /^⚠ Not fixed: the Homebrew service postgresql@17 does not stay up after a restart \(it says error\); x265 on MacBook needs the password of MacBook/.test(txt('.st', r)), 'what is still wrong');
       check(txt('[data-action="ew-password"]', r) === 'Fix it with the password of MacBook' && !fixBtn(r), 'one button: Fix it with the password');
       scrollTo(row(BREW), 70);
     });
