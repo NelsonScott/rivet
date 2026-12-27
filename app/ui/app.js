@@ -78,6 +78,8 @@
     listStale: false,           // the groups on screen predate an apply/trial: skeleton, not the list, while re-checking
     caps: { claude: null },     // 2026-11-01: {"type":"caps"}; claude false = no Claude Code CLI, Fix it is not offered
     health: null,               // 2026-11-01: health.json {checked_at, checks:[{id,title,detail,fix_label}]}
+    version: null,              // 2026-12-27 j: {text, started_at, disk: null | {text, newer}}, see renderNewer
+    restarting: false,          // Restart Rivet was clicked: this window is about to close
     healthRun: null,            // {id, phase: running|done, ok, summary}: a health fix in progress
   };
 
@@ -110,6 +112,7 @@
       else if (msg.type === 'password') onPasswordAsked();
       else if (msg.type === 'caps') { state.caps = Object.assign({}, state.caps, msg.caps || {}); render(); }
       else if (msg.type === 'health') onHealth(msg);
+      else if (msg.type === 'version') onVersion(msg);
       else if (msg.type === 'steam') onSteam(msg.event);
       else if (msg.type === 'error') onError(msg.msg || 'Unknown error');
     } catch (err) {
@@ -602,6 +605,7 @@
     actions: $('#header-actions'), menu: $('#menu'), overlay: $('#overlay'),
     search: $('#search'), searchWrap: $('#search-wrap'), themeBtn: $('#theme-btn'),
     steamItem: $('#steam-item'), menuCheck: $('#menu [data-action="check-now"]'),
+    menuVersion: $('#menu-version'),
     menuSecurity: $('#menu [data-action="select-security"]'), menuSafe: $('#menu [data-action="select-safe"]'),
   };
   const svgChev = '<svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
@@ -641,9 +645,10 @@
     // the selection shortcuts live in the menu too: the header buttons hide below 720 px
     if (el.menuSecurity) el.menuSecurity.disabled = state.view !== 'updates' || !securityCount();
     if (el.menuSafe) el.menuSafe.disabled = state.view !== 'updates';
+    if (el.menuVersion) { el.menuVersion.hidden = !state.version; el.menuVersion.textContent = versionNote(); }
     // The view HTML is built BEFORE anything on screen changes, so a renderer that
     // throws leaves the old screen (and header) intact instead of half-updated.
-    const html = (state.view === 'updates' || state.view === 'empty' ? renderHealth() : '') + (VIEWS[state.view] || VIEWS.boot)();
+    const html = (/^(updates|empty|error)$/.test(state.view) ? renderNewer() : '') + (state.view === 'updates' || state.view === 'empty' ? renderHealth() : '') + (VIEWS[state.view] || VIEWS.boot)();
     const overlay = (state.modal === 'settings' ? renderSettings() : state.modal === 'held-confirm' ? renderHeldConfirm()
       : state.modal === 'ew-bulk' ? renderEwBulkConfirm() : state.modal === 'ew-remove' ? renderEwRemoveConfirm() : '')
       + (state.toast ? renderToast() : '');
@@ -676,6 +681,33 @@
       const t = a.effect && a.effect.getTiming && a.effect.getTiming();
       if (t && t.iterations === Infinity && a.startTime !== 0) a.startTime = 0;
     }
+  }
+
+  /* ---- version, newer on disk (backend/app_version.py, 2026-12-27 j) ---- */
+  function onVersion(msg) {
+    state.version = msg.version || null;
+    if (msg.refused) { state.restarting = false; toast(`Rivet did not restart: ${msg.refused}.`, false, 5000); }
+    render();
+  }
+  function versionNote() {
+    const v = state.version;
+    return v ? `Rivet ${v.text} · opened ${ewWhen(v.started_at)}` : '';
+  }
+  // Why Restart Rivet has to wait, as far as the page knows (the bridge checks again)
+  function restartWait() {
+    if (checkBusy() || ewBusy()) return 'an update is running';
+    if (state.healthRun && state.healthRun.phase === 'running') return 'a fix is running';
+    if (state.checking) return 'a check is running';
+    return '';
+  }
+  function renderNewer() {
+    const v = state.version;
+    if (!v || !v.disk) return '';
+    const wait = restartWait();
+    const what = v.disk.newer === false ? 'A different Rivet is installed' : 'A newer Rivet is installed';
+    return `<div class="newer-line" role="status"><span class="nl-text"><b>${what}: ${esc(v.disk.text)}.</b> This window still runs ${esc(v.text)}.${
+      wait ? ` Restart waits: ${esc(wait)}.` : ''}</span>
+      <button class="btn small" data-action="restart-app"${wait || state.restarting ? ' disabled' : ''}>${state.restarting ? 'Restarting…' : 'Restart Rivet'}</button></div>`;
   }
 
   /* ---- health checks (backend/health.py, 2026-11-01) ---- */
@@ -2255,7 +2287,7 @@
     const dark = resolvedTheme() === 'dark';
     const size = s.type_size === 'comfortable' ? 'comfortable' : 'compact';
     return `<div class="backdrop" data-action="close-modal"><div class="modal" role="dialog" aria-label="Preferences" data-stop>
-      <div class="modal-h"><img class="app-icon sm" src="rivet-icon.png" alt="" aria-hidden="true"><span class="t">Preferences</span>
+      <div class="modal-h"><img class="app-icon sm" src="rivet-icon.png" alt="" aria-hidden="true"><div><div class="t">Preferences</div>${state.version ? `<div class="ver-note">${esc(versionNote())}</div>` : ''}</div>
         <button class="btn icon" data-action="close-modal" aria-label="Close">${svgX}</button></div>
       <div class="modal-b">
         <div class="set-h">APPEARANCE</div>
@@ -2314,6 +2346,7 @@
       if (checkBusy() && !force) return;             // never yank the floor from under an update or a fix
       requestCheck(state.view === 'updates' || state.view === 'empty');
     },
+    'restart-app': () => { if (restartWait() || state.restarting) return; state.restarting = true; send({ cmd: 'restartApp' }); },
     'quit-steam': () => { toast('Asking Steam to quit…', true, 4000); send({ cmd: 'quitSteam' }); },
     'select-safe': () => { state.menuOpen = false; if (state.view === 'updates') selectSafe(); },
     'select-security': () => { state.menuOpen = false; if (state.view === 'updates' && securityCount()) selectSecurity(); },
@@ -2845,6 +2878,7 @@
     switch (msg.cmd) {
       case 'ready':
         receive({ type: 'settings', settings: mockSettings });
+        receive({ type: 'version', version: { text: '0.2.0.73 (mock)', started_at: new Date().toISOString(), disk: null } });
         loadSample().then(d => {
           mockDoc = d;
           receive({ type: 'state', state: clone(d) });

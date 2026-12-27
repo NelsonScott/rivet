@@ -39,7 +39,8 @@
 # investigated Home Assistant core row (red: touches MQTT / amber: none touch), its confirmation, the
 # expected restart and the outcome (back on the new version / rolled back); "other-machines" (2026-12-27) shows
 # Other machines from the real machines.py through fixtures/fake_ssh.py (groups, status lines, colours, no Update); "other-machines-apply" (2026-12-27 b) switches "apply" on and runs the
-# real rivet-apply through fake_ssh.py (confirmation, a streamed run, amber / green / "Updated, but", the hold); "other-real" looks at THIS box's state.json, presses
+# real rivet-apply through fake_ssh.py (confirmation, a streamed run, amber / green / "Updated, but", the hold); "newer" (2026-12-27 j) runs the app from a scratch git
+# checkout, commits there under the open window and restarts it for real (qa/driver-newer.js); "other-real" looks at THIS box's state.json, presses
 # nothing. other / other-row / other-bulk run with show_containers on in the scratch settings.json. "looks" picks every look x light/dark through Preferences > Look and scans the painted
 # text contrast (qa/driver-looks.js); "looks-real" shoots the looks on THIS box's state.json.
 # "steam" (2026-11-10) drives the Steam-only re-check (qa/driver-steam.js): focus and Quit Steam
@@ -59,7 +60,12 @@ set -u
 DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real steam newer held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+
+qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
+  [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
+  git -C "$1" add -A && git -C "$1" -c user.name=qa -c user.email=qa@example.com -c commit.gpgsign=false commit -q -m "$2"
+}
 
 kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill "$1" 2>/dev/null; }
 
@@ -347,6 +353,15 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-remove \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
+  APPDIR=$HERE
+  if [ "$SC" = newer ]; then
+    # 2026-12-27 j: the app runs from a scratch checkout of this tree, so a commit can land under the open
+    # window and Restart Rivet can really restart it (single instance on, as for a user)
+    DRIVER=$HERE/qa/driver-newer.js; LIMIT=80; ENVX="RIVET_QA_UNIQUE=1"
+    mkdir -p "$QAHOME/.local/state/rivet" "$QAHOME/checkout"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json"
+    cp -r "$HERE" "$HERE/../backend" "$HERE/../data" "$QAHOME/checkout/"
+    APPDIR=$QAHOME/checkout/app; qa_commit "$QAHOME/checkout" one
+  fi
   if [ "$SC" = held ]; then
     DRIVER=$HERE/qa/driver-held.js; LIMIT=110
     # the trial reads state.json from disk, so the fake collector runs once before the app
@@ -375,9 +390,19 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     RIVET_DOCTOR_CMD="python3 $HERE/qa/fake-doctor.py" RIVET_DOCTOR_SCENARIO="$DOCTOR_SC" \
     RIVET_COLLECT_CMD="python3 $COLLECT" \
     RIVET_QA_JS="$OUT/driver-$SC.js" RIVET_QA_SHOTS="$SHOTS" RIVET_NO_NOTIFY=1 \
-    "$HERE/rivet-updater" --demo > "$LOG" 2>&1 &
+    "$APPDIR/rivet-updater" --demo > "$LOG" 2>&1 &
   APP=$!
   [ -n "${QA_WORKER:-}" ] && launch_done
+  if [ "$SC" = newer ]; then
+    ( while kill -0 $APP 2>/dev/null; do
+        if grep -q '\[QA\] newer: want commit' "$LOG"; then
+          echo 'window.__newer = true;' >> "$APPDIR/ui/app.js"
+          sed -i 's/^def main(argv=None):$/&\n    log("qa: new python code, pid %d" % os.getpid())/' "$APPDIR/rivet_app.py"
+          qa_commit "$QAHOME/checkout" two; break
+        fi
+        sleep 0.2
+      done ) &
+  fi
   if [ "$SC" = steam ]; then
     # the driver asks for Steam to "start" (or to refuse to quit) with "[QA] steam: want <marker>"
     ( seen=0
@@ -403,6 +428,8 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   # DRIVER DONE (ok, doctor, release; the page has no animation then). A spinning main loop never stops.
   sleep 6
   PY=$(pgrep -P $APP -f rivet_app.py || echo $APP)
+  # after Restart Rivet the launcher's child is the new launcher, and the app is that one's child
+  [ "$SC" = newer ] && PY=$(pgrep -P "$(pgrep -P $APP | head -1)" -f rivet_app.py || echo $APP)
   t1=$(awk '{print $14+$15}' /proc/$PY/stat 2>/dev/null); sleep 3; t2=$(awk '{print $14+$15}' /proc/$PY/stat 2>/dev/null)
   ticks=$(( ${t2:-0} - ${t1:-0} ))
   # a worker stops its app and takes the instance back while no other app starts (its WebKit would get it)
@@ -513,6 +540,13 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     echo "$SC: bridge ran the core install with --confirmed $n time(s) (want 1)"; [ "$n" = 1 ] || EXTRA=bad
     if python3 -c "import json,sys; r=[p for m,p in json.load(open(sys.argv[1])) if m=='POST']; print('$SC: fake HA got POSTs:', r); sys.exit(r != ['/api/config/core/check_config','/api/services/update/install'])" "$QAHOME/.local/state/rivet/fake-ha-requests.json"; then :; else EXTRA=bad; fi ;;
   esac
+  if [ "$SC" = newer ]; then
+    n=$(grep -c 'qa: new python code' "$LOG"); m=$(grep -c "new python code, pid $PY\$" "$LOG")
+    echo "$SC: the new Python code started $n time(s) (want 1), and it is the process that is running: $m (want 1)"
+    { [ "$n" = 1 ] && [ "$m" = 1 ]; } || EXTRA=bad
+    grep -q '\[QA\] newer: FAIL' "$LOG" && EXTRA=bad
+    if kill -0 "$PY" 2>/dev/null; then echo "$SC: the app outlived the stop"; EXTRA=bad; fi
+  fi
   if [ "$SC" = triage-late ]; then grep -q '\[QA\] triage-late: FAIL' "$LOG" && EXTRA=bad; fi
   if [ "$SC" = flatpak-groups ]; then grep -q '\[QA\] flatpak-groups: FAIL' "$LOG" && EXTRA=bad; fi
   if [ "$SC" = other-bulk ]; then
