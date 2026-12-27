@@ -1,0 +1,17 @@
+[Unit]
+Description=Rivet: the routine updates on other machines that said yes
+Documentation=https://github.com/NelsonScott/rivet
+# Started by rivet-collect.service (OnSuccess=) after an hourly check, 2026-12-27. It does nothing
+# unless a machine's entry in ~/.config/rivet/machines.json has both "apply": true and "routine": true.
+# A unit of its own, so the next hourly check never waits for it and its time limit is not the check's.
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/rivet-apply --routine
+Nice=10
+IOSchedulingClass=idle
+# the event stream is for the app; what was done is in apply.log and in the "changed" list
+StandardOutput=null
+# a big Homebrew upgrade takes its time; rivet-apply has its own limit per step
+TimeoutStartSec=infinity

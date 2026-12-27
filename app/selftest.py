@@ -282,6 +282,71 @@ def machine_password(rows, core, mapt):
     os.environ["RIVET_APPLY_CMD"] = keep
 
 
+def machine_answers():
+    """machineRoutine / machineKeep (2026-12-27 s): the answers go to rivet-apply, and the page gets the state after."""
+    print("\nother machines: may Rivet do the routine things by itself, and Keep it:")
+    keep, calls_log, fake = os.environ.get("RIVET_APPLY_CMD"), os.path.join(TMP, "answers.log"), os.path.join(TMP, "fake-answer.py")
+    with open(fake, "w") as fh:
+        fh.write("import json, os, sys\nopen(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                 "how = os.environ.get('FAKE_ANSWER', 'ok')\n"
+                 "how == 'silent' and sys.exit(1)\n"
+                 "print(json.dumps({'step': 'done', 'status': how, 'summary': 'said ' + how}))\n" % calls_log)
+    os.environ["RIVET_APPLY_CMD"] = "%s %s" % (sys.executable, fake)
+    calls = lambda: open(calls_log).read().split("\n")[:-1] if os.path.exists(calls_log) else []
+    U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0},
+                                       "elsewhere": {"items": [], "machines": [{"id": "laptop", "routine": "ask"}]}})
+    out = []
+    b = U.Bridge(out.append)
+    b.handle(json.dumps({"cmd": "machineRoutine", "id": "laptop", "on": True}))
+    check(b.restart_blocker() == "an answer is being saved", "Restart Rivet waits for it")
+    wait_for(lambda: "state" in types(out), 4000)
+    check(calls() == ["--machine-routine laptop --on"] and types(out) == ["state"], "on: rivet-apply writes it, then the page gets the state (%s)" % calls())
+    check(b.restart_blocker() is None, "and nothing is open any more")
+    for m in ({"cmd": "machineRoutine", "id": "laptop", "on": False}, {"cmd": "machineKeep", "id": "laptop", "package": "cask:rar"}):
+        out.clear()
+        b.handle(json.dumps(m))
+        wait_for(lambda: "state" in types(out), 4000)
+    check(calls()[1:] == ["--machine-routine laptop --off", "--machine-keep laptop --package cask:rar"], "off, and Keep it (%s)" % calls()[1:])
+    for bad in ({"id": "laptop"}, {"id": "laptop", "on": "true"}, {"id": "laptop", "on": 1}, {"id": "", "on": True}, {"id": "--on", "on": True},
+                {"id": "a b", "on": True}, {"id": ["x"], "on": True}):
+        b.handle(json.dumps(dict(bad, cmd="machineRoutine")))
+    for bad in (None, "rar", "cask:--force", "cask:a b", "cask:rar\n"):
+        b.handle(json.dumps({"cmd": "machineKeep", "id": "laptop", "package": bad}))
+    b.handle(json.dumps({"cmd": "machineKeep", "id": "x; y", "package": "cask:rar"}))
+    check(len(calls()) == 3 and b._answers == 0, "only true or false, a plain machine id and a well-formed package are passed on (%s)" % calls()[3:])
+    for how, want in (("fail", "said fail"), ("silent", "could not save")):
+        out.clear()
+        os.environ["FAKE_ANSWER"] = how
+        b.handle(json.dumps({"cmd": "machineRoutine", "id": "laptop", "on": True}))
+        wait_for(lambda: "state" in types(out), 4000)
+        check(types(out) == ["error", "state"] and want in json.dumps(out[0]), "%s: said, and the page shows what is on disk" % how)
+    os.environ.pop("FAKE_ANSWER")
+    out.clear()
+    b.applying = True
+    b.handle(json.dumps({"cmd": "machineRoutine", "id": "laptop", "on": True}))
+    wait_for(lambda: b._answers == 0, 4000)
+    check(types(out) == [] and b._state_pending, "during an update the state waits for its end")
+    n, out2 = len(calls()), []
+    os.environ.pop("RIVET_APPLY_CMD")
+    U.Bridge(out2.append, demo=True).handle(json.dumps({"cmd": "machineRoutine", "id": "laptop", "on": True}))
+    check(types(out2) == ["error"] and len(calls()) == n, "demo: nothing is saved, and it says so")
+    # the real rivet-apply, on a scratch machines.json
+    cfg = os.path.join(TMP, "answers-machines.json")
+    with open(cfg, "w") as fh:
+        json.dump({"machines": [{"host": "laptop", "kind": "mac", "apply": True, "mine": 1}]}, fh)
+    os.environ.update(RIVET_MACHINES_FILE=cfg, RIVET_STATE_DIR=U.STATE_DIR,
+                      RIVET_APPLY_CMD="%s %s" % (sys.executable, os.path.join(HERE, "..", "backend", "rivet_apply.py")))
+    out = []
+    U.Bridge(out.append).handle(json.dumps({"cmd": "machineRoutine", "id": "laptop", "on": True}))
+    wait_for(lambda: "state" in types(out), 8000)
+    check(json.load(open(cfg)) == {"machines": [{"host": "laptop", "kind": "mac", "apply": True, "mine": 1, "routine": True}]}
+          and types(out) == ["state"] and out[0]["state"]["elsewhere"]["machines"][0]["routine"] == "on",
+          "the real one: the answer is in machines.json, the rest of the file is as it was, the page reads \"on\" (%s)" % types(out))
+    for k in ("RIVET_MACHINES_FILE", "RIVET_STATE_DIR"):
+        os.environ.pop(k)
+    os.environ["RIVET_APPLY_CMD"] = keep
+
+
 def check(ok, what):
     print(("  ok   " if ok else "  FAIL ") + what)
     if not ok:
@@ -1246,6 +1311,7 @@ def run():
     check(calls == ["--other-remove machine:laptop:brew --package cask:rar --confirmed"],
           "Remove on another machine: one named package, and only a well-formed name is passed on (%s)" % calls)
     machine_password(rows, core, mapt)
+    machine_answers()
     del os.environ["RIVET_COLLECT_CMD"]
     print("\nother software: a single integration install is followed by one HA restart; otherFix:")
     fake_claude = os.path.join(TMP, "claude")            # Fix it needs a claude to exist (never run here)

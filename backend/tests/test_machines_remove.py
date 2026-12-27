@@ -236,16 +236,16 @@ class CleanUp(Base):
         self.assertEqual((rc, self.writes()), (1, []))
         self.assertIn("could not tell whether it runs as a service", em.final["summary"])
 
-    def test_a_problem_afterwards_is_said_and_nothing_is_put_back(self):
+    def test_a_problem_afterwards_is_put_right_and_no_package_comes_back(self):
         self.old("leftover", "only")
         os.environ["FAKE_SSH_AFTER"] = "service,missing"
         self.collect()
         rc, em = self.apply(BREW)
         ac = self.row(BREW)["after_check"]
-        self.assertEqual((rc, ac["ok"], len(ac["problems"])), (0, False, 2))
-        self.assertIn("missing dependency (ffmpeg: x265)", ac["problems"][1])
-        self.assertIn(", but the Homebrew service postgresql@17 is not running any more", em.final["summary"])
-        self.assertEqual(len(self.writes()), 2)
+        # 2026-12-27 s: a Clean up is an Update, so its own steps run here too; no package comes back
+        self.assertEqual((rc, ac["ok"], em.final["other"]["fixed"]), (0, True, ["installed x265", "restarted postgresql@17"]))
+        self.assertIn(", then installed x265 and restarted postgresql@17.", em.final["summary"])
+        self.assertEqual(self.writes()[2:], ["APPLY fix-install x265", "APPLY fix-restart postgresql@17"])
 
     def test_odd_names_never_reach_a_command_line(self):
         self.old("leftover", "only")

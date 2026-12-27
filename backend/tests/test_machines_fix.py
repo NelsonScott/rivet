@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_machines_apply as T  # noqa: E402  (sets the scratch state and config dirs)
@@ -52,10 +53,12 @@ class Base(T.Base):
         self.D.shutil = type("S", (), {"which": staticmethod(lambda n: None if n == "claude" else self.which(n))})
 
     def broken(self, after, brew="ok", **laptop):
-        """A real (fake) update that ends with something off."""
+        """A real (fake) update that ends with something off. Since 2026-12-27 s an update runs Rivet's
+        own steps itself (class InTheUpdate); here they are left out, as when they could not be sent."""
         os.environ.update(FAKE_SSH_AFTER=after, FAKE_SSH_BREW=brew)
         self.collect(**laptop)
-        _rc, em = self.apply(BREW)
+        with mock.patch.object(MF, "after_update", lambda _em, _ssh, _m, ac: (ac, [])):
+            _rc, em = self.apply(BREW)
         MF.EA.STATE_PATH.parent.joinpath("logs").mkdir(exist_ok=True)
         with open(OF.LOG_DIR / "apply.log", "w") as fh:         # what rivet-apply's own Emitter writes
             for ev in em.events + [{"step": "done", "other": {"id": BREW}}]:
@@ -204,6 +207,77 @@ class Steps(Base):
         self.broken("service")
         rc, em = self.fix(FAKE_SSH_FIX="drop")
         self.assertEqual((rc, *self.done(em)), (1, "not_fixed", "Not fixed: the connection to MacBook was lost."))
+
+
+class InTheUpdate(Base):
+    """2026-12-27 s: Rivet's own steps are part of the update that made them necessary."""
+
+    def update(self, after, brew="ok", pw=None, **env):
+        os.environ.update(env, FAKE_SSH_AFTER=after, FAKE_SSH_BREW=brew)
+        self.collect()
+        if pw:
+            MP.hold(pw)
+        rc, em = self.apply(BREW)
+        return rc, em, self.row(BREW), [w for w in self.writes() if w.startswith("APPLY fix")]
+
+    def test_everything_rivet_can_do_in_the_order_that_helps(self):
+        rc, em, row, sent = self.update("service,unlinked,missing,oldservice")
+        self.assertEqual(sent, ["APPLY fix-install x265", "APPLY fix-link gh", "APPLY fix-restart jq postgresql@17"])
+        o = em.final["other"]
+        self.assertEqual((rc, o["result"], len(o["fixed"]), o["not_fixed"], row["after_check"]["ok"]), (0, "updated", 3, [], True))
+        self.assertNotIn("can_fix", row)
+        self.assertEqual(row["after_check"]["did"], o["fixed"])
+        self.assertRegex(row["last_run"]["note"], r"^Updated 9 packages on MacBook, then installed x265, linked gh .* and restarted jq, postgresql@17\.$")
+        self.assertTrue(all(e["step"] == MA.STEP for e in em.events))       # one run to whoever reads the stream
+        self.assertIsNone(self.check())                        # and the next check has nothing to say
+
+    def test_what_did_not_help_stays_with_its_button(self):
+        for story, after, button in (("stubborn", "service", "steps"), ("nolink", "unlinked", "steps"), ("keg", "unlinked", None),
+                                     ("noinstall", "missing", "steps"), ("password", "missing", "steps"), ("root", "service,rootservice", None)):
+            with self.subTest(story):
+                self.tearDown(), self.setUp()
+                rc, em, row, sent = self.update(after, FAKE_SSH_FIX=story)
+                o = em.final["other"]
+                self.assertEqual((rc, o["result"], o["fixed"], row["after_check"]["ok"]), (0, "updated", [], False), em.final)
+                self.assertEqual((o["not_fixed"], row.get("can_fix")), (row["after_check"]["problems"], button))
+                self.assertLessEqual(len(sent), 1)
+                self.assertNotIn(", then", em.final["summary"])
+                again = self.check()["after_check"]["problems"]     # the look's own words; what was tried is this run's story
+                self.assertEqual([x[:20] for x in again], [x[:20] for x in o["not_fixed"]])
+
+    def test_a_root_service_is_not_even_tried(self):
+        *_x, sent = self.update("service,rootservice", FAKE_SSH_FIX="root")
+        self.assertEqual(sent, [])
+
+    def test_a_typed_password_is_not_used_for_a_step_nobody_asked_about(self):
+        rc, em, row, sent = self.update("missing", pw=PW, FAKE_SSH_FIX="password", FAKE_SSH_PASSWORD=PW)
+        self.assertEqual((rc, row["can_fix"], len(row["after_check"]["problems"])), (0, "steps", 1), em.final)
+        i = self.log.read_text().index("fix-install")
+        self.assertNotIn("PASSWORD", self.log.read_text()[i:])
+        self.assertNotIn(PW, json.dumps([em.events, em.final, self.state()]))
+
+    def test_lost_on_the_way_claims_nothing(self):
+        for story in ("drop", "gone"):
+            with self.subTest(story):
+                self.tearDown(), self.setUp()
+                rc, em, row, sent = self.update("service,missing", FAKE_SSH_FIX=story)
+                self.assertEqual((rc, em.final["other"]["fixed"], row["after_check"]["ok"]), (0, [], False), em.final)
+                self.assertEqual(len(row["after_check"]["problems"]), 2)
+                self.assertIn("what Rivet tried to put right", " ".join(row["after_check"]["not_checked"]))
+
+    def test_a_partial_update_puts_right_too(self):
+        rc, em, row, sent = self.update("service", brew="partial")
+        o = em.final["other"]
+        self.assertEqual((o["fixed"], o["not_fixed"], sent), (["restarted postgresql@17"], [], ["APPLY fix-restart postgresql@17"]))
+        self.assertIn("then restarted postgresql@17", row["last_run"]["note"])
+        self.assertEqual([p["name"] for p in row["members"]], ["ffmpeg"])
+
+    def test_nothing_off_sends_nothing_and_claude_is_never_asked(self):
+        with mock.patch.object(MF, "claude", side_effect=AssertionError("Claude in an update"), create=True), \
+                mock.patch.object(OF, "run", side_effect=AssertionError("Fix it in an update")):
+            rc, em, row, sent = self.update("link")
+            self.assertEqual((rc, sent, row["after_check"]["problems"]), (0, [], ["ffmpeg has broken library links"]))
+            self.assertEqual(row["last_run"]["note"], "Updated 9 packages on MacBook, but ffmpeg has broken library links.")
 
 
 class Safety(Base):

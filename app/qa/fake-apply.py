@@ -109,17 +109,28 @@ if "--other-remove" in sys.argv and not any(a.startswith("machine:") for a in sy
 
 if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-fix" and ("--other-fix" in sys.argv or "--other-update" in sys.argv):
     # Fix it on another machine (2026-12-27 i): the REAL rivet-apply with fake_ssh.py as ssh. The
-    # update leaves a stopped service, an unlinked formula and a missing dependency. The first Fix it
-    # meets a service that does not stay up, the second one does not, and the dependency goes in only
+    # update leaves a stopped service, an unlinked formula and a missing dependency. The update's own steps and the first Fix it
+    # meet a service that does not stay up, the second one does not, and the dependency goes in only
     # with that machine's password (FAKE_SSH_PASSWORD). No Claude Code on this PC.
     backend = os.path.join(HERE, "..", "..", "backend")
     sd = os.environ.get("RIVET_STATE_DIR") or os.path.expanduser("~/.local/state/rivet")
     log = os.path.join(sd, "fake-ssh.log")
-    again = os.path.exists(log) and "APPLY fix-restart" in open(log).read()
+    again = os.path.exists(log) and open(log).read().count("APPLY fix-restart") > 1      # 2026-12-27 s: the update tried once
     env = dict(os.environ, RIVET_SSH_BIN=os.path.join(backend, "fixtures", "fake_ssh.py"),
                RIVET_MACHINES_FILE=os.path.join(sd, "qa-machines.json"), FAKE_SSH_STATE=os.path.join(sd, "fake-ssh-world.json"),
-               FAKE_SSH_LOG=log, FAKE_SSH_UP="nas", FAKE_SSH_SLOW="0.5", FAKE_SSH_AFTER="service,unlinked,missing",
+               FAKE_SSH_LOG=log, FAKE_SSH_UP="nas", FAKE_SSH_SLOW="0.5" if "--other-fix" in sys.argv else "0.1", FAKE_SSH_AFTER="service,unlinked,missing",
                FAKE_SSH_FIX="password" if again else "stubborn,password")
+    os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
+
+if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-routine" and any(a in sys.argv for a in ("--routine", "--machine-routine", "--machine-keep")):
+    # Routine work on another machine (2026-12-27 s): the REAL rivet-apply with fake_ssh.py as ssh. The
+    # update stops a service, which Rivet starts again in the same run.
+    backend = os.path.join(HERE, "..", "..", "backend")
+    sd = os.environ.get("RIVET_STATE_DIR") or os.path.expanduser("~/.local/state/rivet")
+    env = dict(os.environ, RIVET_SSH_BIN=os.path.join(backend, "fixtures", "fake_ssh.py"),
+               RIVET_MACHINES_FILE=os.path.join(sd, "qa-machines.json"), FAKE_SSH_STATE=os.path.join(sd, "fake-ssh-world.json"),
+               FAKE_SSH_LOG=os.path.join(sd, "fake-ssh.log"), FAKE_SSH_SLOW="0.3", FAKE_SSH_AFTER="service",
+               FAKE_SSH_OLD="rar", FAKE_SSH_DEPENDENTS="1")
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
 
 if "--other-fix" in sys.argv:

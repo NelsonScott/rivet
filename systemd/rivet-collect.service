@@ -4,6 +4,8 @@ Documentation=https://github.com/NelsonScott/rivet
 # Pure metadata check -- it never starts a dnf/Flatpak/fwupd transaction.
 After=network-online.target
 Wants=network-online.target
+# 2026-12-27: afterwards, on its own, the routine updates on other machines that said yes
+OnSuccess=rivet-routine.service
 
 [Service]
 Type=oneshot

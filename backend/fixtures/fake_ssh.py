@@ -51,6 +51,13 @@ next read shows what a real machine would. The story per tool:
                     is lost during the restart) | gone (nothing answers after the first step) | nolook (the
                     look is cut off) | removed (postgresql@17 was uninstalled there) | byhand (jq's
                     service was restarted there by hand)
+    FAKE_SSH_LESS   packages that are not behind after all, comma separated (without ffmpeg the row is green)
+    FAKE_SSH_POWER  battery | ups | none (no readable answer) | cut (the look is cut off); mains without it
+    FAKE_SSH_ATWORK what `ps` shows of an install or a restart going on there (2026-12-27 s)
+    FAKE_SSH_WHO    who sits at the Mac: a name, root (its login screen), none (no answer); "me" without it
+    FAKE_SSH_DEPENDENTS 1: as the real one, `brew upgrade x265` takes every outdated package along that uses x265
+    FAKE_SSH_NOUSES 1: brew info does not say what a package runs on
+    FAKE_SSH_BUSY   a path that exists on every machine (machines.json "busy_file", 2026-12-27 s)
     FAKE_SSH_DOWN   hosts that do not answer right now, comma separated (connect timed out)
     FAKE_SSH_SLOW   seconds to sleep per output line (app QA: the run is visible)
 
@@ -167,6 +174,8 @@ BREW = {"formulae": [
     {"name": "openssl@3", "installed_versions": ["3.5.0"], "current_version": "3.5.4", "pinned": False},
     {"name": "x265", "installed_versions": ["4.1"], "current_version": "4.2", "pinned": False}],
     "casks": [{"name": "maccy", "installed_versions": ["2.1.0"], "current_version": "2.8.0", "pinned": False}]}
+# what runs on what
+USES = {"ffmpeg": ("x265", "aom", "ca-certificates"), "jq": ("oniguruma",)}
 OLD = [x for x in os.environ.get("FAKE_SSH_OLD", "").split(",") if x]
 REMOVE = os.environ.get("FAKE_SSH_REMOVE", "ok")
 # name: (cask, installed, offered, Homebrew's reason code, on request, listed by `brew leaves`)
@@ -179,6 +188,7 @@ DEAD = {n: v for story, d in {
     if story in OLD for n, v in d.items()}
 if "only" in OLD:
     BREW = {"formulae": [], "casks": []}
+BREW = {k: [p for p in v if p["name"] not in os.environ.get("FAKE_SSH_LESS", "").split(",")] for k, v in BREW.items()}
 
 
 def gone(name: str) -> bool:
@@ -206,7 +216,9 @@ def brew_info(cask: bool, names: list, asked: bool = False) -> str:
         if cask:
             e.update(token=n, installed=inst)
         else:
-            e.update(name=n, installed=[{"version": inst, "installed_on_request": bool(asked or not d or d[4])}] if inst else [])
+            e.update(name=n, installed=[{"version": inst, "installed_on_request": bool(asked or not d or d[4]),
+                                                **({} if os.environ.get("FAKE_SSH_NOUSES") else {"runtime_dependencies": [
+                                                    {"full_name": x, "version": "1", "declared_directly": True} for x in USES.get(n, ())]})}] if inst else [])
         out.append(e)
     return json.dumps({"formulae": [] if cask else out, "casks": out if cask else []}, indent=2)
 
@@ -225,6 +237,28 @@ def debian(*, apt="Listing...", model="", reboot_cfg="", lists_h=9, run_h=6, ker
           "uu-log": f"{stamp(run)} INFO Starting unattended upgrades script\n"
                     f"{stamp(run)} INFO No packages found that can be upgraded unattended and no pending auto-removals",
           "dpkg": dpkg})
+
+
+def routine_look() -> None:
+    """machines_routine.LOOK_SCRIPT: is somebody busy there, and is it on mains power. Read-only."""
+    power = os.environ.get("FAKE_SSH_POWER", "")
+    print("@@RIVET begin")
+    if ARGS[0] and ARGS[0] == os.environ.get("FAKE_SSH_BUSY"):
+        print("@@RIVET busy")
+    if power == "cut":
+        sys.exit(255)
+    print("@@RIVET at-work\n" + os.environ.get("FAKE_SSH_ATWORK", "") + "\n@@RIVET who")
+    if host == "laptop" and os.environ.get("FAKE_SSH_WHO") != "none":
+        print(os.environ.get("FAKE_SSH_WHO") or "me")
+    print("@@RIVET power")
+    if host == "laptop" and power != "none":
+        print(f"Now drawing from '{ {'battery': 'Battery Power', 'ups': 'UPS Power'}.get(power, 'AC Power') }'\n"
+              " -InternalBattery-0 (id=4653155)\t83%; discharging; 4:01 remaining present: true")
+    elif power != "none":
+        if power == "battery":
+            print("supply|Mains|0||\nsupply|Battery||Discharging|System")
+        print("supplies-read")
+    print("@@RIVET end")
 
 
 AFTER = [x for x in os.environ.get("FAKE_SSH_AFTER", "").split(",") if x]
@@ -441,6 +475,10 @@ def brew_apply() -> None:
                 say(ln)
             rc = 1
         done.add(n)
+    for n in sorted(known - done - set(names)) if kind == "formula" and os.environ.get("FAKE_SSH_DEPENDENTS") else ():
+        if any(x in names and x in done for x in USES.get(n, ())):
+            say(f"==> Upgrading 1 dependent of upgraded formulae:\n{n}")
+            done.add(n)
     st["brew_done"] = sorted(done)
     save(st)
     sys.exit(rc)
@@ -676,6 +714,8 @@ if host == "laptop" and st.get("mac_away"):
 if "update --yes" in script or "Tailscale update" in script:
     sys.stderr.write("fake ssh: nothing may try to update Tailscale (the Mac app has no update command)\n")
     sys.exit(64)
+elif "@@RIVET power" in script and (host == "laptop" or host in os.environ.get("FAKE_SSH_UP", "").split(",")):
+    routine_look()
 elif host == "laptop" and "defaults write" in script:
     tailscale_auto_on()
 elif host == "laptop" and "softwareupdate --history" in script:

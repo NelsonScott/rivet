@@ -47,6 +47,7 @@ CONFIG_PATH = CONFIG_DIR / "machines.json"
 KINDS = ("mac", "debian")
 MAX_MACHINES = 12
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9][A-Za-z0-9._-]*)?$")
+BUSY_RE = re.compile(r"^(~/|/)[^\x00-\x1f\x7f]{1,300}\Z")          # an absolute path, or one in the home folder
 CONNECT_S = 5                       # ssh ConnectTimeout
 DEADLINE_S = {"mac": 40.0, "debian": 20.0}       # softwareupdate asks Apple: slow some days
 TIMEOUT_S = max(DEADLINE_S.values()) + 5         # the source's deadline in elsewhere.REGISTRY
@@ -184,7 +185,12 @@ def load_config(path: Path) -> tuple[list[dict], str | None]:
                     "label": str(e.get("label") or host).strip()[:40] or host,
                     # the switches are the JSON boolean true and nothing else ("yes", 1 = off)
                     "apply": e.get("apply") is True,
-                    "hold_when_unwell": e.get("hold_when_unwell") is True})
+                    "hold_when_unwell": e.get("hold_when_unwell") is True,
+                    # 2026-12-27 s: the stored yes; None = never answered (only the JSON booleans are an answer)
+                    "routine": e["routine"] if isinstance(e.get("routine"), bool) else None,
+                    # a file that says "not now" on that machine; False = named in a way Rivet cannot check
+                    "busy_file": None if e.get("busy_file") is None else
+                    e["busy_file"] if isinstance(e["busy_file"], str) and BUSY_RE.match(e["busy_file"]) else False})
     return out, ("; ".join(bad)[:300] if bad else None)
 
 
@@ -508,13 +514,18 @@ def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
     import machines_left
     import machines_remove as MR
     MR.mark(E, members, sec)
-    dead = [p for p in members if p.get("disabled") and not p.get("leftover")]
-    gone, _kept = mark_stuck(m, MR.LEFT, [p for p in members if p.get("leftover")], now)
+    import machines_keep
+    machines_keep.mark(m["id"], members)    # 2026-12-27 s: "Keep it": never asked about again, not counted
+    dead = [p for p in members if p.get("disabled") and not p.get("leftover") and not p.get("kept")]
+    gone, _kept = mark_stuck(m, MR.LEFT, [p for p in members if p.get("leftover") and not p.get("kept")], now)
     gone.sort(key=lambda p: p["name"])
     act = m.get("apply") is True
     offers = act and (gone or any(MR.removable(p) for p in dead))
     everything, members = members, [p for p in members if not p.get("disabled") and not p.get("leftover")]
     if not members and not offers:
+        if act and any(p.get("kept") for p in everything):      # only to be named as left alone
+            return [machines_keep.close(mrow(E, m, "brew", "Homebrew", None, None, risk="green", reason="", what=what,
+                                             members=[p for p in everything if p.get("kept")]))]
         return []                           # nothing here anybody could do something about
     rank = {"major": 0, "minor": 1, "patch": 2, "unknown": 3}
     # 2026-12-27 e: what Rivet could not update at this version is listed last, never offered and
@@ -825,7 +836,7 @@ def carried(prev_rows: list, m: dict, now: float) -> list:
     out = []
     for it in prev_rows:
         if it.get("machine") != m["id"] or str(it.get("id", "")).endswith(":_host") \
-                or it.get("status") not in ("ok", "updated"):
+                or it.get("status") not in ("ok", "updated", "kept"):
             continue
         as_of = it.get("as_of") or it.get("checked_at")
         try:
@@ -857,6 +868,8 @@ def check_one(E, ctx, ssh: str, m: dict, prev: dict | None, now: float | None = 
              "error": None, "checked_at": now_iso(), "reached_at": before.get("reached_at"),
              "self_updating": before.get("self_updating"),
              "apply": m.get("apply") is True, "hold_when_unwell": m.get("hold_when_unwell") is True}
+    import machines_routine                 # 2026-12-27 s: the stored yes, and what Rivet did there
+    entry.update(machines_routine.facts(m, now))
     try:
         cp = ctx.run(ssh_argv(ssh, m["host"], script_for(m["kind"], ctx.env)), timeout=deadline)
         sec = split_sections(cp.stdout or "")

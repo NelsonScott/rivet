@@ -13,6 +13,10 @@
                                           # Homebrew no longer offers on another machine)
     rivet-apply --ha-restart              # restart HA core, only when an integration waits for it
     rivet-apply --other-fix ID [--dry-run]  # Fix it on a failed row (claude -p, bounded tools)
+    rivet-apply --routine [MACHINE]       # the routine work on other machines that said yes (2026-12-27 s,
+                                          # machines_routine.py; started after the hourly check)
+    rivet-apply --machine-routine MACHINE --on | --off   # store that answer in machines.json
+    rivet-apply --machine-keep MACHINE --package cask:NAME   # "Keep it": never ask to remove it again
     rivet-apply --release-reboot VERSION   # restart into the downloaded release upgrade (see below)
 
 plan.json: {"items": ["dnf:kernel", "flatpak:runtime/org.gnome.Platform/x86_64/50", ...]}
@@ -1638,12 +1642,69 @@ def main(argv=None) -> int:
                          "(2026-12-27 h, machines_password.py); used for this run, never stored")
     ap.add_argument("--check-password", metavar="ID",
                     help="with --password-stdin: is it the password of that row's machine? One attempt, nothing runs")
+    ap.add_argument("--routine", nargs="?", const="", metavar="MACHINE",
+                    help="do the routine updates on the other machines whose entry says so, without asking (2026-12-27 s)")
+    ap.add_argument("--machine-routine", metavar="MACHINE", help="with --on or --off: may Rivet do the routine things there by itself")
+    ap.add_argument("--on", action="store_true", help="with --machine-routine")
+    ap.add_argument("--off", action="store_true", help="with --machine-routine")
+    ap.add_argument("--machine-keep", metavar="MACHINE", help="with --package: keep a package Homebrew no longer offers there")
     args = ap.parse_args(argv)
 
-    if args.fix_tool:
+    if args.fix_tool:                        # inside a Fix it run, which holds the lock
         import other_fix
         return other_fix.tool_main(args.fix_tool[0], args.fix_tool[1])
+    if args.routine is not None:
+        import machines_routine
+        return machines_routine.run(quiet_emitter, args.routine)
+    if args.machine_routine is not None or args.machine_keep is not None:
+        return run_machine_answer(args)
+    if args.dry_run:
+        return dispatch(args)
+    # 2026-12-27 s: the routine run never starts while this one lives; when it is at work already, only
+    # a run on another machine has to wait
+    import run_lock
+    with run_lock.app_run() as busy:
+        rid = args.other_update or args.other_remove or args.other_fix or args.check_password or ""
+        if busy and rid.startswith("machine:"):
+            msg = f"Not now: Rivet is doing the routine things on {busy} by itself. Try again in a few minutes."
+            Emitter().done("fail", reboot_required=False, kmod_verified=None, summary=msg, cause=msg,
+                           other={"id": rid, "result": "refused", "item": None, **({"password": "failed"} if args.check_password else {})})
+            return 2
+        return dispatch(args)
 
+
+def quiet_emitter(log: bool = True) -> Emitter:
+    em = Emitter()
+    if not log and em.logfh:
+        em.logfh.close()
+        em.logfh = None
+    return em
+
+
+def run_machine_answer(args) -> int:
+    """--machine-routine / --machine-keep: an answer about another machine, written down. Nothing is sent anywhere."""
+    import elsewhere_apply
+    import machines_keep
+    import machines_routine
+    mid, row, em = args.machine_routine or args.machine_keep or "", None, quiet_emitter(log=False)
+    try:
+        if args.machine_routine is not None:
+            if args.on == args.off:
+                raise elsewhere_apply.Refused("--machine-routine needs --on or --off.")
+            msg, what = machines_routine.set_answer(mid, args.on), "routine"
+        else:
+            row, msg = machines_keep.keep(mid, args.package or "")
+            what = "kept"
+    except elsewhere_apply.Refused as exc:
+        em.done("fail", reboot_required=False, kmod_verified=None, summary=str(exc), cause=str(exc),
+                other={"id": mid, "result": "refused", "item": None})
+        return 2
+    em.done("ok", reboot_required=False, kmod_verified=None, summary=msg,
+            other={"id": row["id"] if row else mid, "result": what, "item": row})
+    return 0
+
+
+def dispatch(args) -> int:
     em = Emitter()
     if args.password_stdin or args.check_password:
         import machines_apply

@@ -38,7 +38,7 @@ import urllib.error
 from pathlib import Path
 
 import elsewhere as E
-from common import STATE_PATH, now_iso, write_json_atomic
+from common import STATE_PATH, now_iso, state_lock, write_json_atomic
 
 SAFE_NAME = re.compile(r"^[@A-Za-z0-9][@A-Za-z0-9._/:+-]*$")
 RUN_TIMEOUT_S = 1200                 # cargo install compiles; npm/pipx take seconds
@@ -125,26 +125,27 @@ def patch_state(item: dict, path: Path | None = None, *, remove: bool = False) -
     """Swap the row into state.json's `elsewhere` (tmp + rename) and recount; `remove`
     drops it instead (an uninstalled add-on)."""
     path = path or STATE_PATH
-    try:
-        doc = json.loads(path.read_text())
-    except Exception:  # noqa: BLE001 - no state, nothing to patch
-        return
-    ew = doc.get("elsewhere")
-    if not isinstance(ew, dict):
-        return
-    items = [item if i.get("id") == item["id"] else i for i in ew.get("items") or []
-             if not (remove and i.get("id") == item["id"])]
-    ew["items"] = items
-    ew["counts"] = {
-        "stale": sum(1 for i in items if i.get("status") == "ok"),
-        "failed": sum(1 for i in items if i.get("status") == "failed"),
-        "cant_check": sum(1 for i in items if i.get("status") == "cant_check"),
-    }
-    for s in ew.get("sources") or []:
-        if s.get("id") == item["source"]:
-            s["stale"] = sum(1 for i in items if i.get("source") == s["id"] and i.get("status") == "ok")
-    doc["generated_at"] = now_iso()
-    write_json_atomic(path, doc)
+    with state_lock(path.parent):
+        try:
+            doc = json.loads(path.read_text())
+        except Exception:  # noqa: BLE001 - no state, nothing to patch
+            return
+        ew = doc.get("elsewhere")
+        if not isinstance(ew, dict):
+            return
+        items = [item if i.get("id") == item["id"] else i for i in ew.get("items") or []
+                 if not (remove and i.get("id") == item["id"])]
+        ew["items"] = items
+        ew["counts"] = {
+            "stale": sum(1 for i in items if i.get("status") == "ok"),
+            "failed": sum(1 for i in items if i.get("status") == "failed"),
+            "cant_check": sum(1 for i in items if i.get("status") == "cant_check"),
+        }
+        for s in ew.get("sources") or []:
+            if s.get("id") == item["source"]:
+                s["stale"] = sum(1 for i in items if i.get("source") == s["id"] and i.get("status") == "ok")
+        doc["generated_at"] = now_iso()
+        write_json_atomic(path, doc)
 
 
 def updated_row(it: dict, now: str | None, *, result: str, note: str | None) -> dict:
@@ -908,6 +909,9 @@ def run(em, item_id: str, state: dict, *, remove: bool = False, confirmed: bool 
         it = find_item(state, item_id)
         if it.get("source") == "ha" and core_running():
             raise Refused(f"{it.get('name')}: {CORE_BUSY}.")
+        if it.get("source") == "machine":
+            import machines_routine          # 2026-12-27 s: what was done there goes into its "What changed"
+            em = machines_routine.Recorder(em, it)
         if remove and it.get("source") == "machine":
             import machines_remove           # 2026-12-27 g: a package Homebrew dropped, over ssh
             return machines_remove.run(em, it, state, package, confirmed=confirmed)
