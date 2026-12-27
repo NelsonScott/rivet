@@ -10,7 +10,8 @@ RIVET_FAKE_SCENARIO=machines (2026-12-27): the sample plus Other machines, read 
 backend/machines.py through backend/fixtures/fake_ssh.py (a Mac, a Pi that patches itself, a NAS
 that answered an hour ago and is off now, a box that refuses the key). No ssh, no network.
 RIVET_FAKE_SCENARIO=machines-apply (2026-12-27 b): the same machines with `"apply": true` on the Mac,
-the Pi and the NAS (which answers, and is `hold_when_unwell`). The config and the fake machines'
+the Pi and the NAS (which answers, and is `hold_when_unwell`); this Mac's Tailscale is set to
+install its own updates (the read-only scenario's is not). The config and the fake machines'
 state live in the scratch state dir, where qa/fake-apply.py finds them for the REAL rivet-apply.
 """
 import json, os, subprocess, sys, time
@@ -51,6 +52,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply"):
                             dict({"host": "nas", "label": "NAS", "kind": "debian"}, **on, **({"hold_when_unwell": True} if applying else {})),
                             {"host": "backup@vault", "label": "Backup box", "kind": "debian"}]}, open(cfg, "w"))
     if applying:                                         # what rivet-apply "upgraded" shows in the next read
+        os.environ["FAKE_SSH_TS_AUTO"] = "1"             # this Mac's Tailscale installs its own updates
         os.environ["FAKE_SSH_STATE"] = os.path.join(os.path.dirname(p), "fake-ssh-world.json")
 
     class Ctx(elsewhere.Ctx):

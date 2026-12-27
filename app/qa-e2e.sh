@@ -404,9 +404,9 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
       echo "$SC: the row is gone from the scratch state.json"; else echo "$SC: the row is still in the scratch state.json"; EXTRA=bad; fi
   fi
   if [ "$SC" = other-machines-apply ]; then
-    # what the "machines" were actually sent: these four writes, in this order, nothing else
+    # what the "machines" were actually sent: these three writes, in this order, nothing else
     got=$(grep '^APPLY ' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
-    want='APPLY brew formula ffmpeg gh jq ripgrep aom x265 libpng openssl@3|APPLY brew cask maccy|APPLY tailscale|APPLY apt docker-ce syncthing|'
+    want='APPLY brew formula ffmpeg gh jq ripgrep aom x265 libpng openssl@3|APPLY brew cask maccy|APPLY apt docker-ce syncthing|'
     echo "$SC: writes the fake machines received: ${got:-none}"
     [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
   fi

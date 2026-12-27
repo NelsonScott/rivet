@@ -1190,8 +1190,7 @@
   // Also the confirmation for ticking it for Update now, like HA core's.
   function renderEwMachineConfirm(it, tick) {
     const where = it.machine_label || it.host || 'the other machine', thing = (it.id || '').split(':')[2];
-    const extra = thing === 'tailscale' ? `The connection to ${where} may drop while Tailscale restarts. Rivet waits up to 5 minutes for it to answer again on ${it.latest || 'the new version'} and say it is running; if it does not, it needs you at the Mac.`
-      : thing === 'apt' ? `Runs as root on ${where}, and only if it lets its user do that without a password. Rivet never restarts ${where}; afterwards it checks for half-installed packages and newly failed services.`
+    const extra = thing === 'apt' ? `Runs as root on ${where}, and only if it lets its user do that without a password. Rivet never restarts ${where}; afterwards it checks for half-installed packages and newly failed services.`
       : `Exactly these ${it.count || (it.members || []).length} packages, nothing else. Afterwards Rivet checks that the services Homebrew runs are still up and that nothing has broken links; it says what it finds and repairs nothing.`;
     return `<div class="ew-confirm ew-machine-confirm" data-id="${esc(it.id)}">
       <p><b>Update ${esc(it.name)} on ${esc(where)}?</b> ${esc(it.summary || (it.installed && it.latest ? it.installed + ' → ' + it.latest : ''))}, over ssh.</p>

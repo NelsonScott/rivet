@@ -16,9 +16,9 @@
  *               and an Open in Home Assistant fallback, the second removes it and the row goes,
  *               also after the state.json push. qa-e2e.sh checks the bridge ran --other-remove.
  *   other-machines-apply (2026-12-27 b) the same machines with "apply": true, the REAL rivet-apply through
- *                   fixtures/fake_ssh.py: Update and a checkbox on the Mac's Homebrew and Tailscale rows, the
+ *                   fixtures/fake_ssh.py: Update and a checkbox on the Mac's Homebrew row (Tailscale never: its Mac app has no update command), the
  *                   confirmation with the exact remote commands, a Homebrew run macOS half refuses (amber,
- *                   "needs you at MacBook"), Tailscale dropping the link and coming back, the NAS on hold while
+ *                   "needs you at MacBook"), the NAS on hold while
  *                   this PC is unwell and, once that is fixed, an apt run that leaves a failed unit
  *                   ("Updated, but ...", yellow, nothing repaired).
  *   other-machines (2026-12-27) Other machines, read-only: one group per machine after the built-in
@@ -550,8 +550,13 @@
       dumpRows();
       shapeChecks(st().doc);
       // the switch is on for the Mac: Update and a checkbox on what Rivet may run, nothing else
-      check(btnText(BREW) === 'Update' && btnText(TS) === 'Update', 'MacBook has "apply": Homebrew and Tailscale say Update');
-      check(!!cb(BREW) && !!cb(TS) && !cb(BREW).classList.contains('on') && !cb(TS).classList.contains('on'), 'both can be ticked for Update now, neither starts ticked');
+      check(btnText(BREW) === 'Update', 'MacBook has "apply": Homebrew says Update');
+      check(!!cb(BREW) && !cb(BREW).classList.contains('on'), 'it can be ticked for Update now and does not start ticked');
+      // Tailscale (2026-12-27 c): the Mac app has no update command, so "apply" gives it nothing
+      check(!row(TS).querySelector('.ew-btn .btn') && !cb(TS) && !row(TS).querySelector('.ew-copy') && txt('.ew-manual', row(TS)) === 'Needs you at MacBook', 'Tailscale: no Update, no Copy, no checkbox: "Needs you at MacBook"');
+      check(txt('.ver', row(TS)) === '1.90.2 → 1.90.8' && !!row(TS).querySelector('.badge.patch'), 'Tailscale: a patch, green');
+      check(/Tailscale is set to install its own updates on MacBook and has not yet; opening its menu there starts it\./.test(txt('.ew-hint', row(TS))), 'this Mac installs Tailscale updates itself: the row says so');
+      check(!/update --yes/.test(document.body.innerHTML), 'the command that does not exist on macOS is nowhere on the page');
       check(!row(MACOS).querySelector('.ew-btn .btn') && !cb(MACOS) && txt('.ew-manual', row(MACOS)) === 'Needs you at MacBook', 'macOS itself stays "Needs you at MacBook": no button, no checkbox');
       check(qa('.ew-group[data-group^="m:"] .ew-bulk').length === 0, 'no "Update the safe ones" on a machine');
       check(!grp('pi').querySelector('.ew-row'), 'the Pi patches itself: "apply" gives it nothing to run');
@@ -562,6 +567,15 @@
       scrollTo(grp('laptop'), 70);
     }, 4);
     both('machines-apply');
+    // ticking a row that asks opens the same question as HA core's; confirmed it is ticked, then unticked again
+    then(() => cb(BREW).click(), 3);
+    then(() => {
+      const c = conf(BREW);
+      check(!!c && [...c.querySelectorAll('.btns .btn')].map(b => b.textContent).join(',') === 'Cancel,Tick for Update now', 'ticking Homebrew asks first: Cancel / Tick for Update now');
+      c.querySelector('[data-action="ew-tick-go"]').click();
+    }, 3);
+    then(() => { check(cb(BREW).classList.contains('on') && st().ewTicked.has(BREW), 'confirmed: Homebrew is ticked for Update now'); cb(BREW).click(); }, 3);
+    then(() => check(!cb(BREW).classList.contains('on') && !st().ewTicked.size, 'unticked again'), 2);
     // Homebrew is yellow (a major jump): Update asks first, with the exact remote commands
     then(() => upd(BREW).click(), 3);
     then(() => {
@@ -594,36 +608,6 @@
     both('machines-apply-partial');
     then(() => runOf(BREW).querySelector('[data-action="ew-dismiss"]').click(), 3);
     then(() => check(!runOf(BREW) && /needs you at MacBook: maccy/.test(txt('.ew-hint', row(BREW))), 'dismissed: the row keeps saying what needs you'), 2);
-    // Tailscale: ticking asks like HA core does; Cancel leaves it unticked
-    then(() => cb(TS).click(), 3);
-    then(() => {
-      const c = conf(TS);
-      check(!!c && [...c.querySelectorAll('.btns .btn')].map(b => b.textContent).join(',') === 'Cancel,Tick for Update now', 'ticking Tailscale asks first: Cancel / Tick for Update now');
-      c.querySelector('[data-action="ew-tick-go"]').click();
-    }, 3);
-    then(() => { check(cb(TS).classList.contains('on') && st().ewTicked.has(TS), 'confirmed: Tailscale is ticked for Update now'); cb(TS).click(); }, 3);
-    then(() => check(!cb(TS).classList.contains('on') && !st().ewTicked.size, 'unticked again'), 2);
-    then(() => upd(TS).click(), 3);
-    then(() => {
-      const c = conf(TS);
-      check(!!c && /The connection to MacBook may drop while Tailscale restarts/.test(c.innerText) && /needs you at the Mac/.test(c.innerText), 'the Tailscale confirmation warns that the link may drop');
-      check(/reaches MacBook through Tailscale/.test(txt('.warn', c)), 'and why: ssh rides on it');
-      check(c.querySelector('.cmd').textContent === 'laptop $ /Applications/Tailscale.app/Contents/MacOS/Tailscale update --yes', 'the exact remote command');
-      scrollTo(row(TS), 70);
-      shot('machines-apply-tailscale-confirm-' + theme());
-    }, 6);
-    then(() => conf(TS).querySelector('[data-action="ew-go"]').click(), 1);
-    until(() => runOf(TS) && /unreachable while Tailscale restarts\. This is expected/.test(txt('.st', runOf(TS))), 'the link drops and the row says that is expected', () => {
-      check(runOf(TS).classList.contains('running'), 'still running while the Mac is out of reach');
-      shot('machines-apply-tailscale-down-' + theme());
-    });
-    until(() => runOf(TS) && !runOf(TS).classList.contains('running'), 'the Tailscale run ends', () => {
-      const r = runOf(TS);
-      log('tailscale run: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('ok') && /Tailscale on MacBook is now 1\.90\.8\. Checked: version 1\.90\.8, Tailscale says Running, MacBook answers on laptop again/.test(txt('.st', r)), 'back on 1.90.8, running, answering: green');
-      check(txt('.badge', row(TS)) === 'UPDATED' && !upd(TS) && !cb(TS), 'the row says UPDATED, no button, no checkbox');
-    });
-    then(() => shot('machines-apply-tailscale-done-' + theme()), 8);
     // this PC gets well again: the hold lifts
     then(() => { lister().scrollTop = 0; q('.health-banner [data-action="health-fix"]').click(); }, 1);
     until(() => !q('.health-banner') && row(APT) && upd(APT), 'the problem is fixed and the NAS row offers Update', () => {
@@ -662,16 +646,18 @@
       // the Mac
       check(/^MacBook4$/.test(txt('.ew-sub-t', grp('laptop'))), 'MacBook: 4 things waiting');
       check(/^macOS 27\.2\.1 · macOS installs its own updates overnight$/.test(txt('.ew-mnote', grp('laptop'))), 'MacBook status line: its system and who updates it');
-      check(txt('.ver', row(TS)) === '1.90.2 → 1.90.8' && txt('.badge', row(TS)) === 'PATCH' && row(TS).querySelector('.badge.minor'), 'Tailscale: a patch, but yellow');
-      check(/reaches MacBook through Tailscale/.test(txt('.ew-hint', row(TS))), 'Tailscale says why it is yellow (ssh rides on it)');
-      check(btnText(TS) === 'Copy' && row(TS).querySelector('.ew-copy').dataset.text === 'ssh laptop /Applications/Tailscale.app/Contents/MacOS/Tailscale update --yes', 'Tailscale: Copy the command, nothing runs');
+      // Tailscale (2026-12-27 c): nothing to run or copy; the Mac app updates from its own menu
+      check(txt('.ver', row(TS)) === '1.90.2 → 1.90.8' && txt('.badge', row(TS)) === 'PATCH' && !!row(TS).querySelector('.badge.patch'), 'Tailscale: a patch, green');
+      check(/The Mac app has no update command\. At MacBook: the Tailscale icon in the menu bar, Settings, turn on Automatically install updates/.test(txt('.ew-hint', row(TS))), 'Tailscale says where to click at the Mac');
+      check(!row(TS).querySelector('.ew-btn .btn') && !row(TS).querySelector('.ew-copy') && txt('.ew-manual', row(TS)) === 'Needs you at MacBook', 'Tailscale has no button: "Needs you at MacBook"');
+      check(!/update --yes/.test(document.body.innerHTML), 'the command that does not exist on macOS is nowhere on the page');
       check(txt('.ver', row(MACOS)) === '27.2.1 → 27.3.1' && txt('.badge', row(MACOS)) === 'RESTART' && row(MACOS).querySelector('.badge.minor'), 'macOS: RESTART, yellow');
       check(txt('.ew-manual', row(MACOS)) === 'Needs you at MacBook' && !row(MACOS).querySelector('.ew-btn .btn'), 'macOS has no button: "Needs you at MacBook"');
       check(txt('.ver', row(CLT)) === '27.3' && row(CLT).querySelector('.badge.patch') && /No restart/.test(txt('.ew-hint', row(CLT))), 'Command Line Tools: green, no restart');
       check(txt('.name', row(BREW)) === 'Homebrew' && txt('.ver', row(BREW)) === '9 packages' && txt('.badge', row(BREW)) === 'UPDATES', 'Homebrew is ONE row: "9 packages"');
       check(/1 major jump among the ones you installed \(ffmpeg 7 → 9\)\. 9 behind: 4 you installed, 4 dependencies, 1 app\./.test(txt('.ew-hint', row(BREW))), 'Homebrew reason: the major jump, then the split');
       const order = [...grp('laptop').querySelectorAll('.ew-row')].map(r => (r.querySelector('.badge') || {}).dataset.risk);
-      check(order.join(',') === 'yellow,yellow,yellow,green', 'MacBook rows in risk order (' + order + ')');
+      check(order.join(',') === 'yellow,yellow,green,green', 'MacBook rows in risk order (' + order + ')');
       // the Pi looks after itself
       check(/^Pi0$/.test(txt('.ew-sub-t', grp('pi'))) && txt('.ew-mempty', grp('pi')) === 'Nothing waiting.' && !grp('pi').querySelector('.ew-row'), 'Pi: no rows, "Nothing waiting."');
       check(/^Debian 13 · Patches itself nightly \(Debian, Debian security, Raspberry Pi\), last run today \d\d:\d\d; restarts itself at 04:30 when an update asks$/.test(txt('.ew-mnote', grp('pi'))), 'Pi status line: patches itself, last run, restart rule');

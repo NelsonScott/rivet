@@ -171,15 +171,13 @@ if "--other-update" in sys.argv and sys.argv[sys.argv.index("--other-update") + 
     # Another machine (2026-12-27 b): the REAL rivet-apply (machines_apply.py) with
     # backend/fixtures/fake_ssh.py as ssh; the config and the fake machines' state are the ones
     # qa/fake-collect.py (machines-apply) left in the scratch state dir. Stories: macOS refuses to
-    # let ssh replace the app (Homebrew ends partial), the link drops for 4 s while Tailscale
-    # restarts, and a unit fails after apt on the NAS. Nothing leaves this process tree.
+    # let ssh replace the app (Homebrew ends partial) and a unit fails after apt on the NAS. Nothing leaves this process tree.
     backend = os.path.join(HERE, "..", "..", "backend")
     sd = os.environ.get("RIVET_STATE_DIR") or os.path.expanduser("~/.local/state/rivet")
     env = dict(os.environ, RIVET_SSH_BIN=os.path.join(backend, "fixtures", "fake_ssh.py"),
                RIVET_MACHINES_FILE=os.path.join(sd, "qa-machines.json"),
                FAKE_SSH_STATE=os.path.join(sd, "fake-ssh-world.json"), FAKE_SSH_LOG=os.path.join(sd, "fake-ssh.log"),
-               FAKE_SSH_UP="nas", FAKE_SSH_SLOW="0.3", FAKE_SSH_BREW="cask", FAKE_SSH_TS_DOWN_S="4",
-               FAKE_SSH_AFTER="unit", RIVET_MACHINE_POLL_S="1")
+               FAKE_SSH_UP="nas", FAKE_SSH_SLOW="0.3", FAKE_SSH_BREW="cask", FAKE_SSH_AFTER="unit")
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
 
 if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "other-hacs" \
