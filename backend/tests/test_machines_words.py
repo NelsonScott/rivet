@@ -95,6 +95,15 @@ class TheRest(unittest.TestCase):
         self.assertIn("password", c["detail"])
         self.assertNotIn("self_handled", c)
 
+    def test_an_apple_row_rivet_may_install_does_not_talk_about_the_password(self):
+        # the wording of the rows once Rivet installs them (the key on the button says it asks)
+        row = {"source": "machine", "status": "ok", "id": "machine:laptop:su-command-line-tools-for-xcode", "action": "update",
+               "password": {"names": ["Command Line Tools for Xcode"], "only": True},
+               "reason": "No restart. Rivet asks for the password of MacBook."}
+        W.finish(MAC, [row])
+        self.assertEqual(row["reason"], "No restart.")
+        self.assertEqual(row["detail"], "No restart. Rivet asks for the password of MacBook.")
+
     def test_macos_that_waits_for_you_is_not_self_handled(self):
         rows, _, _ = T.one(MAC, T.mac_out(auto="0"))
         self.assertNotIn("self_handled", rows["su-macos"])
