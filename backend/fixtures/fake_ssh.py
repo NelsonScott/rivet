@@ -24,8 +24,10 @@ next read shows what a real machine would. The story per tool:
     FAKE_SSH_AFTER  what is off AFTER an upgrade, comma separated: service (a Homebrew service that
                     ran before now says error) | link (ffmpeg has broken links) | missing (a
                     dependency went missing) | slow (the link test never finishes) | noservices
-                    (brew services gives no list) | unit (a unit fails after apt) | reboot (apt
-                    leaves a restart waiting)
+                    (brew services gives no list) | unlinked (gh installs but a file that is not
+                    Homebrew's sits in bin/, so it is not linked) | oldservice (a service of jq,
+                    which is being upgraded, runs before and after) | unit (a unit fails after
+                    apt) | reboot (apt leaves a restart waiting)
     FAKE_SSH_DOWN   hosts that do not answer right now, comma separated (connect timed out)
     FAKE_SSH_SLOW   seconds to sleep per output line (app QA: the run is visible)
 
@@ -139,7 +141,10 @@ def brew_check() -> None:
         print(json.dumps([{"name": "dnsmasq", "status": "none", "user": None},
                           {"name": "postgresql@17", "status": "error" if off("service") else "started", "user": "me",
                            "exit_code": 1 if off("service") else 0},
-                          {"name": "syncthing", "status": "started", "user": "me", "exit_code": 0}]))
+                          {"name": "syncthing", "status": "started", "user": "me", "exit_code": 0}]
+                         # oldservice: a service of a formula that is being upgraded (it keeps running)
+                         + ([{"name": "jq", "status": "started", "user": "me", "exit_code": 0}]
+                            if "oldservice" in AFTER else [])))
     print("@@RIVET missing")
     if off("missing"):
         print("ffmpeg: x265")
@@ -188,7 +193,15 @@ def brew_apply() -> None:
             rc = 1
             continue
         say(f"==> Upgrading {n}")
-        say(f"==> Pouring {n}.arm64_sequoia.bottle.tar.gz" if kind == "formula" else f"==> Moving App to /Applications/{n}.app")
+        say(f"==> Pouring {n}--9.9.arm64_sequoia.bottle.tar.gz" if kind == "formula" else f"==> Moving App to /Applications/{n}.app")
+        if "unlinked" in AFTER and n == "gh":
+            # as a real brew says it when a file that is not its own sits in bin/ (exit 1, the keg is installed)
+            for ln in ("Error: The `brew link` step did not complete successfully",
+                       "The formula built, but is not symlinked into /opt/homebrew",
+                       "Could not symlink bin/gh", "Target /opt/homebrew/bin/gh",
+                       "already exists. You may want to remove it:", "  rm \"/opt/homebrew/bin/gh\""):
+                say(ln)
+            rc = 1
         done.add(n)
     st["brew_done"] = sorted(done)
     save(st)

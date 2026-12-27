@@ -1164,6 +1164,14 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       before; `brew linkage --test` of each formula that upgraded exits 0. The whole after-look is
       capped at 2 min (`RIVET_MACHINE_CHECK_S`): what it did not get to is `not_checked` ("broken
       links (took too long)").
+      Two more, from the first run against a real Mac (2026-12-27 d: 174 packages, 171 went in, in
+      8 minutes): a formula brew installed but could not link, because a file that is not Homebrew's
+      sits where its command goes ("The `brew link` step did not complete successfully"), is a
+      problem: "gh was installed but is not in use: /opt/homebrew/bin/gh is in the way and is not
+      Homebrew's (brew link --overwrite gh)". It leaves the outdated list, so only brew's own words
+      during the upgrade say it. And a service whose formula was upgraded keeps running the old
+      version (brew does not restart it): a `notes` entry, "jq still runs the version from before
+      the upgrade until it is restarted (brew services restart jq)".
     - apt. Before: `systemctl --failed --no-legend --plain`. After: `dpkg --audit` (from the
       re-read) is empty and no unit is failed that was not failing before. A waiting restart is a
       `notes` entry ("A restart is waiting on NAS; Rivet does not restart another machine").

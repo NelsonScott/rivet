@@ -480,6 +480,44 @@ class Homebrew(Base):
         self.assertEqual(self.row(BREW)["status"], "updated")
         self.assertEqual(len(self.writes()), 2)             # the two upgrades, and nothing after them
 
+    def test_installed_but_not_linked_is_a_problem_and_names_the_file_in_the_way(self):
+        # the first real run (2026-12-27): two packages were poured and left unlinked because files
+        # that were not Homebrew's sat in bin/. They leave the outdated list, so only brew's words say it.
+        os.environ["FAKE_SSH_AFTER"] = "unlinked"
+        self.collect()
+        rc, em = self.apply(BREW)
+        ac = self.row(BREW)["after_check"]
+        self.assertEqual((rc, em.final["other"]["result"], ac["ok"]), (0, "updated", False))
+        self.assertEqual(ac["problems"], ["gh was installed but is not in use: /opt/homebrew/bin/gh is in the way "
+                                          "and is not Homebrew's (brew link --overwrite gh)"])
+        self.assertTrue(em.final["summary"].startswith("Updated 9 packages on MacBook, but gh was installed but is not in use"))
+        self.assertEqual(len(self.writes()), 2)             # said, not repaired
+
+    def test_which_package_a_line_is_about_is_the_whole_name(self):
+        names = ["node", "node_exporter", "python@3.14", "numpy"]
+        said = ["==> Upgrading node_exporter", "1.11.1 -> 1.13.1", "==> Pouring node_exporter--1.13.1.arm64_x.bottle.tar.gz",
+                "==> Upgrading numpy", "==> Pouring numpy--2.5.5.arm64_x.bottle.tar.gz",
+                "Error: The `brew link` step did not complete successfully", "Could not symlink bin/f2py",
+                "Target /opt/homebrew/bin/f2py", "already exists. You may want to remove it:",
+                "==> Upgrading node", "==> Pouring node--26.15.1.arm64_x.bottle.tar.gz"]
+        self.assertEqual(MA.unlinked(said, names), {"numpy": "/opt/homebrew/bin/f2py"})
+        self.assertEqual(MA._named("node_exporter--1.13.1.arm64_x.bottle.tar.gz", names), "node_exporter")
+        self.assertEqual(MA._named("node", names), "node")
+        self.assertIsNone(MA._named("downloads", names))
+        self.assertEqual(MA.reasons(["==> Upgrading node_exporter", "Error: no bottle"], names), {"node_exporter": "no bottle"})
+
+    def test_an_upgraded_service_still_on_the_old_version_is_noted(self):
+        os.environ["FAKE_SSH_AFTER"] = "oldservice"
+        self.collect()
+        rc, em = self.apply(BREW)
+        ac = self.row(BREW)["after_check"]
+        self.assertEqual((rc, ac["ok"], ac["problems"]), (0, True, []))
+        self.assertEqual(ac["notes"], ["jq still runs the version from before the upgrade until it is restarted "
+                                       "(brew services restart jq)"])
+        self.assertIn("3 services still running", em.final["summary"])
+        self.assertTrue(em.final["summary"].endswith("(brew services restart jq)."))
+        self.assertEqual(len(self.writes()), 2)             # Rivet restarts nothing
+
     def test_a_check_that_takes_too_long_is_not_a_pass(self):
         os.environ["FAKE_SSH_AFTER"] = "slow"
         MA.CHECK_TIMEOUT_S = 2

@@ -337,9 +337,10 @@ def brew_before(ssh: str, m: dict) -> dict:
     return {"services": _services(sec), "missing": _missing(sec)}
 
 
-def brew_after(ssh: str, m: dict, before: dict, formulae: list[str]) -> dict:
+def brew_after(ssh: str, m: dict, before: dict, formulae: list[str], said: list | None = None) -> dict:
+    """`said`: what brew printed during the upgrade (for the packages it installed but could not link)."""
     sec = ask(ssh, m, BREW_CHECK_SCRIPT, ["after", *formulae], CHECK_TIMEOUT_S)
-    checked, problems, skipped = [], [], []
+    checked, problems, skipped, notes = [], [], [], []
     late = "took too long" if sec is not None else f"{m['label']} did not answer"
     was, now = before.get("services"), _services(sec)
     if was is None:
@@ -354,6 +355,10 @@ def brew_after(ssh: str, m: dict, before: dict, formulae: list[str]) -> dict:
             checked.append(f"{M.plural(len(ran), 'service')} still running")
         elif not ran:
             checked.append("no Homebrew service was running before")
+        # seen on the first real run (2026-12-27): brew does not restart a service it upgrades, so
+        # it goes on running the old version (from a folder brew has since removed). Said, not done.
+        notes.extend(f"{n} still runs the version from before the upgrade until it is restarted "
+                     f"(brew services restart {n})" for n in ran if n in formulae and n not in down)
     gone_before, gone = before.get("missing"), _missing(sec)
     if gone is None:
         skipped.append(f"missing dependencies ({late})")
@@ -371,7 +376,12 @@ def brew_after(ssh: str, m: dict, before: dict, formulae: list[str]) -> dict:
             skipped.append(f"broken links of {M.names(todo)} ({late})" if got else f"broken links ({late})")
         elif not broken:
             checked.append("no broken links")
-    return verdict(checked, problems, skipped)
+    # also from the first real run: a file that is not Homebrew's sits where the new version's
+    # command should go, so brew installs it and leaves it unlinked: the old command keeps running
+    for f, target in unlinked(said or [], formulae).items():
+        problems.append(f"{f} was installed but is not in use: " + (f"{target} is in the way and is not Homebrew's"
+                        if target else "Homebrew could not link it") + f" (brew link --overwrite {f})")
+    return verdict(checked, problems, skipped, notes)
 
 
 def _failed_units(sec: dict | None) -> set | None:
@@ -458,6 +468,31 @@ UPGRADING = re.compile(r"^==> (?:Upgrading|Fetching|Installing|Pouring|Downloadi
 TROUBLE = re.compile(r"^(?:Error|E|dpkg|fatal): |Operation not permitted|a password is required", re.I)
 
 
+NOT_LINKED = "The `brew link` step did not complete successfully"
+
+
+def _named(token: str, names: list[str]) -> str | None:
+    """The package a "==> Upgrading jq" / "==> Pouring jq--1.8.2.arm64_x.bottle.tar.gz" line is about.
+    The whole name, never a prefix: `node` is not `node_exporter`."""
+    base = token.split("/")[-1].split("--")[0]
+    return next((n for n in names if n.split("/")[-1] == base), None)
+
+
+def unlinked(lines: list, names: list[str]) -> dict:
+    """{formula: the file in the way, or ""}: brew installed the new version and could not link it."""
+    out, cur, want = {}, None, None
+    for ln in lines:
+        m = UPGRADING.match(ln)
+        if m:
+            cur, want = _named(m.group(1), names) or (None if ln.startswith("==> Upgrading") else cur), None
+        elif NOT_LINKED in ln and cur:
+            out.setdefault(cur, "")
+            want = cur
+        elif want and ln.startswith("Target "):
+            out[want], want = ln[len("Target "):].strip()[:120], None
+    return out
+
+
 def reasons(lines: list, names: list[str]) -> dict:
     """{package: what the tool said about it}: the first line of trouble after its "==> Upgrading
     <name>", or one that names it. Only for the sentence; the re-read decides what failed."""
@@ -465,7 +500,7 @@ def reasons(lines: list, names: list[str]) -> dict:
     for ln in lines:
         m = UPGRADING.match(ln)
         if m:
-            cur = next((n for n in names if m.group(1).split("/")[-1].startswith(n.split("/")[-1])), None)
+            cur = _named(m.group(1), names) or (None if ln.startswith("==> Upgrading") else cur)
             continue
         if not TROUBLE.search(ln):
             continue
@@ -525,7 +560,7 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
     em.emit(STEP, "progress", 95, f"Checking that things still work on {label}…", None)
     if brew:
         casks = set(p["runs"][1][1])
-        ac = brew_after(ssh, m, before, [x for x in done if x not in casks])
+        ac = brew_after(ssh, m, before, [x for x in done if x not in casks], said)
     else:
         ac = apt_after(ssh, m, before, sec, rows)
     if not left:
