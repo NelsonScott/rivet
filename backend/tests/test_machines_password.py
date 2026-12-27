@@ -30,6 +30,7 @@ import test_machines_apply as T  # noqa: E402 - its Base: config, collect, rows,
 import machines_apply as MA  # noqa: E402
 import machines_left as ML  # noqa: E402
 import machines_password as MP  # noqa: E402
+import machines_remove as MR  # noqa: E402
 from common import LOG_DIR, STATE_DIR  # noqa: E402
 
 # awkward on purpose: spaces, both quotes, a dollar, a backslash, a percent, a letter outside ASCII
@@ -193,7 +194,7 @@ class Runs(Base):
         rc, evs, done = self.rivet_apply("--other-update", BREW, "--confirmed")
         self.assertEqual((rc, done["other"]["result"], done["other"]["left"]), (1, "partial", ["maccy"]))
         self.assertNotIn("needs_password", done["other"])
-        self.assertIn("needs you at MacBook: maccy (maccy: Failure while executing", done["summary"])
+        self.assertIn("Not updated: maccy (maccy: Failure while executing", done["summary"])
         self.assertNotIn("password", self.row(BREW))
         self.assert_no_trace()
 
@@ -324,6 +325,98 @@ class OtherSteps(Base):
         self.assertFalse(MP.checked("laptop"))
 
 
+class Removing(Base):
+    """A Remove or a Clean up that stops on the machine's password, and the same run again with it (2026-12-27 g + h)."""
+    REMOVE = ("--other-remove", BREW, "--package", "cask:rar", "--confirmed")
+    KEYS = (*Base.KEYS, "FAKE_SSH_OLD", "FAKE_SSH_REMOVE")
+
+    def old(self, *stories):
+        os.environ.update(FAKE_SSH_OLD=",".join(stories), FAKE_SSH_REMOVE="password")
+        self.collect()
+
+    def test_remove_with_the_right_password(self):
+        self.old("rar", "only")
+        rc, evs, done = self.rivet_apply(*self.REMOVE, password=None)
+        o = done["other"]
+        self.assertEqual((rc, o["result"], o["needs_password"], o["package"]), (1, "needs_you", True, "cask:rar"), done)
+        self.assertEqual(self.attempts(), [])
+        self.log.write_text("")
+        rc, evs, done = self.rivet_apply(*self.REMOVE)                      # what the bridge starts after the box
+        self.assertEqual((rc, done["other"]["result"], done["other"]["removed"]), (0, "removed", ["rar"]), done)
+        self.assertRegex(done["summary"], r"^Removed rar from MacBook\. Checked: ")
+        self.assertEqual((self.attempts(), self.writes()), (["right"], ["APPLY uninstall cask rar"]))
+        self.assertNotIn("needs_password", self.row(BREW)["last_run"])
+        self.assert_no_trace()
+
+    def test_remove_with_a_wrong_password(self):
+        self.old("rar", "only")
+        rc, evs, done = self.rivet_apply(*self.REMOVE, password="n0t-the-one")
+        o = done["other"]
+        self.assertEqual((rc, o["result"], o["password"], o["needs_password"], o["package"]),
+                         (1, "needs_you", "wrong", True, "cask:rar"), done)
+        self.assertRegex(done["summary"], r"Wrong password for MacBook; nothing was changed\.$")
+        self.assertEqual((self.attempts(), self.writes()), (["wrong"], []))
+        row = self.row(BREW)
+        self.assertEqual((row["last_run"]["needs_password"], row["last_run"]["package"]), (True, "cask:rar"))
+        self.assertEqual([p["name"] for p in row["members"] if p.get("remove")], ["rar"])      # still offered
+        self.assert_no_trace("n0t-the-one")
+
+    def test_clean_up_with_the_right_and_the_wrong_password(self):
+        self.old("leftover", "only")
+        rc, evs, done = self.rivet_apply("--other-update", BREW, password=None)
+        self.assertEqual((rc, done["other"]["result"], done["other"]["needs_password"]), (1, "needs_you", True))
+        self.log.write_text("")
+        rc, evs, done = self.rivet_apply("--other-update", BREW, password="n0t-the-one")
+        self.assertEqual((rc, done["summary"], self.writes()), (1, "Homebrew on MacBook: Wrong password for MacBook; nothing was changed.", []))
+        self.assertEqual(self.row(BREW)["button"], "Clean up")
+        self.log.write_text("")
+        rc, evs, done = self.rivet_apply("--other-update", BREW)
+        self.assertEqual((rc, done["other"]["result"], done["other"]["removed"]), (0, "updated", ["icu4c@76", "icu4c@77"]), done)
+        self.assertEqual((self.attempts(), len(self.writes())), (["right"], 2))         # checked once for both
+        self.assert_no_trace("n0t-the-one")
+
+    def test_an_app_that_asks_beside_leftovers(self):
+        """One password for both; without it the leftovers still go and the app is left out."""
+        os.environ["FAKE_SSH_BREW"] = "sudo"
+        ML.record("laptop", "brew", {"maccy": ("2.8.0", ML.PASSWORD)}, [])
+        self.old("leftover")
+        row = self.row(BREW)
+        self.assertEqual(row["password"], {"names": ["maccy"], "only": False})
+        self.assertNotIn("button", row)
+        rc, evs, done = self.rivet_apply("--other-update", BREW, "--confirmed")
+        self.assertEqual((rc, done["other"]["result"], self.attempts()), (0, "updated", ["right"]), done)
+        self.assertEqual([w.split()[1:4] for w in self.writes()],
+                         [["brew", "formula", "ffmpeg"], ["brew", "cask", "maccy"], ["uninstall", "formula", "icu4c@76"], ["uninstall", "formula", "icu4c@77"]])
+        self.assert_no_trace()
+
+    def test_only_an_app_that_asks_and_leftovers(self):
+        os.environ["FAKE_SSH_BREW"] = "sudo"
+        self.old("leftover")
+        os.environ["FAKE_SSH_REMOVE"] = "used"                  # icu4c@77 stays, maccy asks
+        self.apply(BREW)
+        os.environ["FAKE_SSH_REMOVE"] = "ok"
+        ML.PATH.write_text(json.dumps({"laptop": {"brew": ML.load()["laptop"]["brew"]}}))
+        row = self.collect()[BREW]
+        self.assertEqual((row["password"], row.get("button")), ({"names": ["maccy"], "only": False}, None))
+        self.log.write_text("")
+        rc, evs, done = self.rivet_apply("--other-update", BREW, password=None)         # "Update the rest"
+        self.assertEqual((rc, self.writes()), (0, ["APPLY uninstall formula icu4c@77"]), done)
+        self.assertEqual(self.row(BREW)["password"], {"names": ["maccy"], "only": True})
+
+    def test_other_endings_with_the_password(self):
+        for story, rc_want, words in (("lost", 1, "was lost while brew ran"), ("installer", 1, "Failure while executing"),
+                                      ("echo", 0, "Removed rar"), ("denied", 1, "nothing was changed")):
+            with self.subTest(story=story):
+                self.world.unlink(missing_ok=True)
+                self.old("rar", "only")
+                os.environ["FAKE_SSH_SUDO"] = story
+                rc, evs, done = self.rivet_apply(*self.REMOVE)
+                self.assertEqual(rc, rc_want, done)
+                self.assertIn(words, done["summary"])
+                self.assertNotIn("needs_password", done["other"])            # it was right: asking again would not help
+                self.assert_no_trace()
+
+
 FAKE_SUDO = """#!{py}
 import os, subprocess, sys
 a, d = sys.argv[1:], os.environ["FAKE_DIR"]
@@ -401,6 +494,17 @@ class RealShell(unittest.TestCase):
                 self.assertRegex(out, r"(?m)^0?022$")                                  # brew's umask is its own
                 self.assertEqual(list((self.d / "tmp").iterdir()), [])                 # the folder is gone
 
+    def test_a_removal_with_the_password(self):
+        for shell in self.SHELLS:
+            with self.subTest(shell=shell):
+                cp = self.sh(shell, MP.wrap(MR.REMOVE_SCRIPT), "cask", "rar")
+                out = cp.stdout.decode()
+                self.assertEqual((cp.returncode, self.calls()), (3, ["askpass right", "askpass right"]), out + cp.stderr.decode())
+                self.assertIn("==> brew uninstall --cask -- rar", out)
+                self.assertIn("HOMEBREW_NO_AUTOREMOVE=1", out)
+                self.assertNotIn("c4nary", out)
+                self.assertEqual(list((self.d / "tmp").iterdir()), [])
+
     def test_apt_with_the_password(self):
         apt = self.d / "bin" / "apt-get"
         apt.write_text("#!/bin/sh\n")
@@ -467,6 +571,7 @@ class Pins(unittest.TestCase):
             s = MA.SCRIPTS[key]
             self.assertEqual(MP.wrap(s), MP.PREPARE + s.replace("sudo -n ", "sudo -A "), key)
         self.assertEqual(MP.wrap(MA.BREW_SCRIPT), MP.PREPARE + MA.BREW_SCRIPT)      # brew calls it itself
+        self.assertEqual(MP.wrap(MR.REMOVE_SCRIPT), MP.PREPARE + MR.REMOVE_SCRIPT)
         self.assertEqual(re.findall(r"sudo -\w \S+", MP.wrap(MA.APT_SCRIPT)), ["sudo -A true", "sudo -A env"])
 
     def test_no_single_quotes_and_the_password_is_never_exported(self):

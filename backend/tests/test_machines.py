@@ -213,6 +213,7 @@ class ReadOnly(unittest.TestCase):
                # `update` refreshes Homebrew's own package list (a cache): the one thing a read may
                # refresh on another machine, at most once a day (the owner's call, 2026-12-27)
                '"$B"': ("leaves", "outdated", "--cache", "--repository", "update"),
+               'xargs': ('"$B"',),           # only `brew info` (2026-12-27 g), pinned below
                '"$T/MacOS/Tailscale"': ("version",)}
     SHELL_WORDS = {"for", "do", "done", "if", "then", "else", "fi", "{", "}"}
 
@@ -286,6 +287,8 @@ class ReadOnly(unittest.TestCase):
                 self.assertIn(prog, self.ALLOWED, f"{kind}: {prog} {arg}")
                 if self.ALLOWED[prog]:
                     self.assertIn(arg, self.ALLOWED[prog], f"{kind}: {prog} {arg}")
+        self.assertEqual(re.findall(r"xargs .*", "".join(M.SCRIPTS.values())),
+                         ['xargs "$B" info --json=v2 --formula -- 2>/dev/null', 'xargs "$B" info --json=v2 --cask -- 2>/dev/null'])
         self.assertIn("HOMEBREW_NO_AUTO_UPDATE=1", M.MAC_SCRIPT)       # brew never refreshes on its own schedule
         # the refresh is guarded by the list's age, and nothing but the age decides it
         self.assertRegex(M.MAC_SCRIPT, r'-gt @BREW_REFRESH_S@ \]; then\n\s+"\$B" update >/dev/null 2>&1\n')

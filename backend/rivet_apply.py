@@ -9,6 +9,8 @@
     rivet-apply --other-update ID [--confirmed]  # one "Other software" row (npm/pipx/uv/cargo/
                                            # podman pull/HA add-on), see elsewhere_apply.py
     rivet-apply --other-remove ID         # uninstall one UNUSED Home Assistant add-on row
+                                          # (machine:ID:brew --package cask:NAME --confirmed: a package
+                                          # Homebrew no longer offers on another machine)
     rivet-apply --ha-restart              # restart HA core, only when an integration waits for it
     rivet-apply --other-fix ID [--dry-run]  # Fix it on a failed row (claude -p, bounded tools)
     rivet-apply --release-reboot VERSION   # restart into the downloaded release upgrade (see below)
@@ -1614,7 +1616,10 @@ def main(argv=None) -> int:
                     help="with --other-update of Home Assistant core: the user confirmed it in its row (or "
                          "ticked it for Update now); without it core is refused (2026-11-10)")
     ap.add_argument("--other-remove", metavar="ID",
-                    help="uninstall one UNUSED Home Assistant add-on row of state.json")
+                    help="uninstall one UNUSED Home Assistant add-on row of state.json, or (with --package "
+                         "and --confirmed) one package Homebrew no longer offers on another machine")
+    ap.add_argument("--package", metavar="KIND:NAME",
+                    help="with --other-remove machine:ID:brew: cask:NAME or formula:NAME (2026-12-27 g)")
     ap.add_argument("--ha-restart", nargs="?", const=RESTART_TAG, metavar="TAG",
                     help="restart Home Assistant core, only when an installed integration waits for "
                          "it (HACS restart_required); TAG is the bridge's row tag and is ignored")
@@ -1653,7 +1658,8 @@ def main(argv=None) -> int:
         return elsewhere_apply.run(em, args.other_update, load_state(), confirmed=args.confirmed)
     if args.other_remove:
         import elsewhere_apply
-        return elsewhere_apply.run(em, args.other_remove, load_state(), remove=True)
+        return elsewhere_apply.run(em, args.other_remove, load_state(), remove=True,
+                                   package=args.package, confirmed=args.confirmed)
     if args.ha_restart:
         import elsewhere_apply
         return elsewhere_apply.run_ha_restart(em, load_state())

@@ -28,6 +28,7 @@ import elsewhere_apply as EA  # noqa: E402
 import machines as M  # noqa: E402
 import machines_apply as MA  # noqa: E402
 import machines_left as ML  # noqa: E402
+import machines_remove as MR  # noqa: E402
 import other_fix  # noqa: E402
 from common import STATE_DIR, STATE_PATH  # noqa: E402
 
@@ -208,10 +209,13 @@ class WhichRows(unittest.TestCase):
         self.assertEqual(p["does"], ["brew upgrade --cask -- maccy"])
 
     def test_stuck_members_are_never_named(self):
-        ms = self.members("jq", "gh") + [dict(self.members("icu4c@77")[0], stuck="Homebrew disabled it")] \
+        ms = self.members("jq", "gh") + [dict(self.members("icu4c@77")[0], stuck="Homebrew no longer offers it")] \
             + [dict(self.members("rar", cask=True)[0], stuck="Homebrew did not upgrade it and gave no reason")]
         p = MA.plan(self.row(members=ms, count=4))
         self.assertEqual((p["names"], p["does"]), (["jq", "gh"], ["brew upgrade -- jq gh"]))
+        with self.assertRaisesRegex(EA.Refused, r"what is left could not be updated from here\.$"):
+            MA.plan(self.row(members=ms[2:], count=2))
+        ms[3]["stuck"] = "its installer asks for the Mac's password"      # 2026-12-27 g: only this is worth going there
         with self.assertRaisesRegex(EA.Refused, r"what is left could not be updated from here; it needs you at Box"):
             MA.plan(self.row(members=ms[2:], count=2))
         core = [dict(self.members("libc6", core=True)[0], stuck="x")] + self.members("curl")
@@ -226,7 +230,7 @@ class WhichRows(unittest.TestCase):
                 "Warning: Reverting upgrade for Cask session-manager-plugin",
                 "Error: session-manager-plugin: Failure while executing; `/usr/bin/sudo -u root -E -- /usr/sbin/installer -pkg x.pkg` exited with 1.",
                 "==> Upgrading node", "Error: node 25 did not build"]
-        self.assertEqual(MA.why_left(real, "icu4c@77", "brew"), "Homebrew disabled it")
+        self.assertEqual(MA.why_left(real, "icu4c@77", "brew"), "Homebrew no longer offers it")
         self.assertEqual(MA.why_left(real, "session-manager-plugin", "brew"), "its installer asks for the Mac's password")
         self.assertEqual(MA.why_left(real, "rar", "brew"), "Homebrew did not upgrade it and gave no reason")
         self.assertEqual(MA.why_left(real, "node", "brew"), "node 25 did not build")
@@ -442,14 +446,14 @@ class Homebrew(Base):
         o = em.final["other"]
         self.assertEqual((rc, o["result"], o["left"]), (1, "partial", ["ffmpeg"]))
         self.assertEqual(len(o["updated"]), 8)
-        self.assertRegex(em.final["summary"], r"Updated 8 of 9 packages on MacBook\. Not updated, needs you at MacBook: "
+        self.assertRegex(em.final["summary"], r"Updated 8 of 9 packages on MacBook\. Not updated: "
                                               r"ffmpeg \(ffmpeg 9\.1_1 did not build\)\. Checked: 2 services still running")
         self.assertEqual(len(self.writes()), 2)                          # the app was still tried after the failure
         row = self.row(BREW)                                              # the row is what the Mac says now
         self.assertEqual((row["status"], row["count"], [p["name"] for p in row["members"]]), ("ok", 1, ["ffmpeg"]))
         # 2026-12-27 e: and it is not offered again at this version
         self.assertEqual((row["action"], row["manual"], row["members"][0]["stuck"]),
-                         (None, "Needs you at MacBook", "ffmpeg 9.1_1 did not build"))
+                         (None, "Could not be updated", "ffmpeg 9.1_1 did not build"))      # g: being there would not help
         self.assertNotIn("does", row)
         self.assertEqual(row["last_run"]["result"], "partial")
 
@@ -578,22 +582,23 @@ class Stuck(Base):
         said = em.said()
         self.assertIn("Error: openssl@3 has been disabled because it is a versioned formula! It was disabled on 2026-10-30.", said)
         self.assertIn("sudo: a password is required", said)
-        self.assertIn("Updated 7 of 9 packages on MacBook. Not updated, needs you at MacBook: openssl@3 (Homebrew disabled it). "
+        self.assertIn("Updated 7 of 9 packages on MacBook. Not updated: openssl@3 (Homebrew no longer offers it). "
                       "Not updated, needs the password of MacBook: maccy.", em.final["summary"])
         mine = self.left()["laptop"]["brew"]
         self.assertEqual({k: v["why"] for k, v in mine.items()},
-                         {"openssl@3": "Homebrew disabled it", "maccy": "its installer asks for the Mac's password"})
+                         {"openssl@3": "Homebrew no longer offers it", "maccy": "its installer asks for the Mac's password"})
         row = self.row(BREW)
         self.assertEqual((row["status"], row["action"], row["manual"], row["command"], row["risk"], row["count"], row["stuck_count"]),
                          ("ok", "update", None, "ssh laptop /opt/homebrew/bin/brew upgrade", "green", 2, 1))
         # 2026-12-27 h: the one that only wants the password is offered (Rivet asks for it), the disabled one is not
-        self.assertEqual(row["reason"], "1 behind: 1 app. 1 more needs you at MacBook: openssl@3 (Homebrew disabled it). "
+        self.assertEqual(row["reason"], "1 behind: 1 app. 1 more could not be updated: openssl@3 (Homebrew no longer offers it). "
                                         "maccy needs the password of MacBook; Rivet asks for it.")
         self.assertEqual((row["does"], row["password"]), (["brew upgrade --cask -- maccy"], {"names": ["maccy"], "only": True}))
         # an hour later the collector builds the row again: it still knows
         again = self.collect()[BREW]
         self.assertEqual((again["action"], again["manual"], again["reason"]), ("update", None, row["reason"]))
-        self.assertEqual([(p.get("password"), p.get("stuck")) for p in again["members"]], [(True, None), (None, "Homebrew disabled it")])
+        self.assertEqual([(p.get("password"), p.get("stuck")) for p in again["members"]],
+                         [(True, None), (None, "Homebrew no longer offers it")])
         self.refused(BREW, r"what is left needs the password of MacBook; press Update in Rivet's window")
         # with "apply" off nothing asks for a password: it needs you there, as before
         off = self.collect(apply=False)[BREW]
@@ -608,7 +613,7 @@ class Stuck(Base):
         about = [e["log"] for e in em.events if e["log"] and "maccy" in e["log"]]
         self.assertEqual(len(about), 1)                           # only the command Rivet shows; brew itself said nothing
         self.assertIn("brew upgrade --cask -- maccy", about[0])
-        self.assertIn("Not updated, needs you at MacBook: maccy. Checked:", em.final["summary"])
+        self.assertIn("Not updated: maccy. Checked:", em.final["summary"])
         self.assertEqual(self.left()["laptop"]["brew"]["maccy"]["why"], "Homebrew did not upgrade it and gave no reason")
         row = self.row(BREW)
         self.assertEqual((row["action"], row["reason"]), (None, "1 package Rivet could not update from here: maccy."))
@@ -638,20 +643,20 @@ class Stuck(Base):
         os.environ["FAKE_SSH_BREW"] = "ok"
         row = self.collect()[BREW]
         self.assertEqual((row["action"], row["count"], row["stuck_count"], row["summary"]),
-                         ("update", 9, 1, "9 packages, 1 of them needs you at MacBook"))
+                         ("update", 9, 1, "9 packages, 1 could not be updated"))
         self.assertEqual(row["does"], ["brew upgrade -- gh jq ripgrep aom x265 libpng openssl@3", "brew upgrade --cask -- maccy"])
         self.assertEqual((row["members"][-1]["name"], row["members"][-1]["stuck"]), ("ffmpeg", "ffmpeg 9.1_1 did not build"))
         # the major jump is among the stuck ones: it no longer makes the row yellow, or ask
         self.assertEqual((row["risk"], row["confirm"]), ("green", False))
         self.assertRegex(row["reason"], r"^8 behind: 3 you installed, 4 dependencies, 1 app\. "
-                                        r"1 more needs you at MacBook: ffmpeg \(ffmpeg 9\.1_1 did not build\)\.$")
+                                        r"1 more could not be updated: ffmpeg \(ffmpeg 9\.1_1 did not build\)\.$")
         rc, em = self.apply(BREW, confirmed=False)
         self.assertEqual((rc, em.final["other"]["result"]), (0, "updated"), em.final)   # not partial: ffmpeg was not attempted
         self.assertEqual(self.writes(), ["APPLY brew formula gh jq ripgrep aom x265 libpng openssl@3", "APPLY brew cask maccy"])
         self.assertRegex(em.final["summary"], r"^Updated 8 packages on MacBook\. Checked:")
         after = self.row(BREW)                                                       # the row stays, with what needs you
         self.assertEqual((after["status"], after["action"], after["manual"], after["count"], after["last_run"]["result"]),
-                         ("ok", None, "Needs you at MacBook", 1, "updated"))
+                         ("ok", None, "Could not be updated", 1, "updated"))
         self.assertTrue(after["after_check"]["ok"])
         self.assertEqual(list(self.left()["laptop"]["brew"]), ["ffmpeg"])
 
@@ -786,6 +791,8 @@ class WriteCommands(unittest.TestCase):
     WRITES = {
         '"$B" upgrade --cask -- "$@" 2>&1 </dev/null',
         '"$B" upgrade -- "$@" 2>&1 </dev/null',
+        '"$B" uninstall --cask -- "$1" 2>&1 </dev/null',            # machines_remove (2026-12-27 g)
+        '"$B" uninstall --formula -- "$1" 2>&1 </dev/null',
         'sudo -n true 2>/dev/null',
         'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y -- "$@" 2>&1 </dev/null',
         # 2026-12-27 f: the one setting, as the user
@@ -794,8 +801,8 @@ class WriteCommands(unittest.TestCase):
     # programs that change nothing, and for the ones that could, the only first arguments allowed
     READS = {"export": None, "printf": None, "echo": None, "[": None, "exit": None, "shift": None, "head": None,
              "tail": None, "command": ("-v",), "systemctl": ("--failed",), "defaults": ("read",),
-             '"$B"': ("services", "missing", "linkage")}
-    READ_ONLY = ("brew-check", "apt-check")
+             '"$B"': ("services", "missing", "linkage", "info")}
+    READ_ONLY = ("brew-check", "apt-check", "brew-look")
     KEYWORDS = ("if", "then", "else", "fi", "do", "done", "!")
 
     def segments(self, script: str) -> list[list[str]]:
@@ -815,7 +822,7 @@ class WriteCommands(unittest.TestCase):
 
     def test_the_complete_list_of_write_commands(self):
         seen = set()
-        for key, script in MA.SCRIPTS.items():
+        for key, script in {**MA.SCRIPTS, **MR.SCRIPTS}.items():
             self.assertNotIn("'", script, key)                       # travels as ONE single-quoted argument
             self.assertTrue(script.lstrip().startswith(('printf "@@RIVET begin', "export LC_ALL=C")), key)
             self.assertIn('printf "@@RIVET begin\\n"', script, key)
@@ -828,6 +835,7 @@ class WriteCommands(unittest.TestCase):
                 seen.add(line)
         self.assertEqual(seen, self.WRITES)
         self.assertEqual(sorted(MA.SCRIPTS), ["apt", "apt-check", "brew", "brew-check", "tailscale-auto"])
+        self.assertEqual(sorted(MR.SCRIPTS), ["brew-look", "brew-remove"])
 
     def test_nothing_can_restart_or_shut_down_or_remove(self):
         for key, script in MA.SCRIPTS.items():
@@ -857,6 +865,8 @@ class WriteCommands(unittest.TestCase):
             for word in ("HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ENV_HINTS=1", "NONINTERACTIVE=1"):
                 self.assertIn(word, MA.SCRIPTS[key], key)
         self.assertEqual(MA.BREW_SCRIPT.count("</dev/null"), 2)
+        # brew's monthly cleanup, which an upgrade can start, would remove packages the row never named
+        self.assertIn("HOMEBREW_NO_AUTOREMOVE=1", MA.BREW_SCRIPT)
 
     def test_the_read_scripts_are_not_this_files_business(self):
         self.assertFalse(set(MA.SCRIPTS.values()) & set(M.SCRIPTS.values()))

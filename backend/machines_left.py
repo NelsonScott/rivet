@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import re
 
 from common import STATE_DIR, now_iso, write_json_atomic
 
@@ -30,7 +31,15 @@ KEEP_S = 30 * 86400
 # offers these again on a machine Rivet may update (`password: true` on the member, never `stuck`)
 PASSWORD, APT_PASSWORD = "its installer asks for the Mac's password", "installing it asks for the machine's password"
 PASSWORDS = (PASSWORD, APT_PASSWORD)
-THINGS = ("brew", "apt")
+THINGS = ("brew", "apt", "brew-remove")         # brew-remove (g): leftovers Homebrew would not let go
+
+
+def at_machine(why, thing: str) -> bool:
+    """2026-12-27 g: would being at that machine help? For apt yes (its repairs need root there); for
+    Homebrew only when a password or a macOS permission was in the way, not when a package does not
+    build or Homebrew dropped it."""
+    return isinstance(why, str) and bool(why) and (
+        thing == "apt" or bool(re.search(r"password|not permitted", why, re.I)))
 
 
 def no_reason(thing: str) -> str:

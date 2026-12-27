@@ -94,6 +94,12 @@ if [ -n "$B" ]; then
   "$B" leaves 2>/dev/null
   s brew-outdated
   "$B" outdated --json=v2 2>/dev/null
+  s brew-unused
+  "$B" leaves -p 2>/dev/null
+  s brew-info
+  ( "$B" outdated --formula -q 2>/dev/null; "$B" leaves -p 2>/dev/null ) | sort -u | xargs "$B" info --json=v2 --formula -- 2>/dev/null
+  s brew-info-casks
+  "$B" outdated --cask -q 2>/dev/null | xargs "$B" info --json=v2 --cask -- 2>/dev/null
 fi
 s softwareupdate
 softwareupdate -l 2>&1
@@ -448,6 +454,17 @@ def row_softwareupdate(E, m: dict, u: dict, osver: str | None, auto: dict) -> di
                 size_bytes=(u["kib"] or 0) * 1024 or None)
 
 
+def brew_behind(sec: dict) -> dict:
+    """{package: its newest version} from `brew outdated`, whatever the row makes of it (2026-12-27 g)."""
+    raw = "\n".join(sec.get("brew-outdated") or []).strip()
+    try:
+        doc = json.loads(raw[raw.index("{"):]) if raw else {}
+    except ValueError:
+        return {}
+    return {str(p.get("name")): p.get("current_version") for k in ("formulae", "casks") for p in doc.get(k) or []
+            if isinstance(p, dict) and not p.get("pinned")}
+
+
 def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
     raw = "\n".join(sec.get("brew-outdated") or []).strip()
     what = "The Homebrew package manager: command-line tools and apps installed with brew."
@@ -470,8 +487,19 @@ def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
             members.append(member(E, str(p.get("name")), inst, p.get("current_version"), cask=cask,
                                   leaf=cask or str(p.get("name")) in leaves
                                   or str(p.get("name")).split("/")[-1] in leaves))
-    if not members:
-        return []
+    # 2026-12-27 g (machines_remove): `dead` = Homebrew no longer offers it, `gone` = leftovers Update
+    # removes. Neither is work to do, so neither is in the count, the colour or "needs you".
+    import machines_left
+    import machines_remove as MR
+    MR.mark(E, members, sec)
+    dead = [p for p in members if p.get("disabled") and not p.get("leftover")]
+    gone, _kept = mark_stuck(m, MR.LEFT, [p for p in members if p.get("leftover")], now)
+    gone.sort(key=lambda p: p["name"])
+    act = m.get("apply") is True
+    offers = act and (gone or any(MR.removable(p) for p in dead))
+    everything, members = members, [p for p in members if not p.get("disabled") and not p.get("leftover")]
+    if not members and not offers:
+        return []                           # nothing here anybody could do something about
     rank = {"major": 0, "minor": 1, "patch": 2, "unknown": 3}
     # 2026-12-27 e: what Rivet could not update at this version is listed last, never offered and
     # never counted towards the colour
@@ -486,8 +514,13 @@ def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
     parts = [f"{mine} you installed" if mine else "", plural(deps, "dependency", "dependencies") if deps else "",
              plural(casks, "app") if casks else ""]
     why = f"{len(live)} behind: " + ", ".join(x for x in parts if x) + "."
-    if held and live:
-        why += f" {len(held)} more {'needs' if len(held) == 1 else 'need'} you at {m['label']}: {stuck_list(held)}."
+    here = [p for p in held if machines_left.at_machine(p["stuck"], "brew")]        # g: being there helps
+    rest = [p for p in held if p not in here]
+    if live:
+        if here:
+            why += f" {len(here)} more {'needs' if len(here) == 1 else 'need'} you at {m['label']}: {stuck_list(here)}."
+        if rest:
+            why += f" {len(rest)} more could not be updated: {stuck_list(rest)}."
     elif held:
         why = f"{plural(n, 'package')} Rivet could not update from here: {stuck_list(held)}."
     why += password_note(m, live)
@@ -497,6 +530,9 @@ def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
         why = (f"{plural(len(majors), 'major jump')} among the ones you installed "
                f"({names([p['name'] + ' ' + str(p['installed']).split('.')[0] + ' → ' + str(p['latest']).split('.')[0] for p in majors], 2)}). "
                + why)
+    more = ([MR.leftovers_words(gone) + (f" Update removes {'it' if len(gone) == 1 else 'them'}." if live and act else "")]
+            if gone else []) + ([MR.disabled_words(dead)] if dead else [])
+    why = " ".join(([why] if n else []) + more)
     stamp = _int(brew.get("stamp"))
     age = (now - stamp) / 86400 if stamp else None
     refreshed = brew.get("refreshed")           # brew update's exit code, when this check ran it
@@ -506,10 +542,20 @@ def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
     elif age is not None and age >= 2:
         why += f" Homebrew's list is from {days_ago(age)}."
     worst = min((p["severity"] for p in live if p["leaf"]), key=lambda s: rank[s], default="unknown")
-    summary = plural(n, "package") + (f", {len(held)} of them {'needs' if len(held) == 1 else 'need'} you at {m['label']}" if held and live else "")
+    summary = plural(n, "package") if n else ""
+    if live and here:
+        summary += f", {len(here)} of them {'needs' if len(here) == 1 else 'need'} you at {m['label']}"
+    if live and rest:
+        summary += f", {len(rest)} could not be updated"
+    summary = ", ".join(x for x in (summary, plural(len(gone), "leftover") if gone else "",
+                                    f"{len(dead)} no longer offered" if dead else "") if x)
+    shown = {id(p): i for i, p in enumerate([p for p in members if not p.get("stuck")] + gone + held + dead)}
+    everything = sorted(everything, key=lambda p: (shown.get(id(p), len(shown)), p["name"]))
     return [mrow(E, m, "brew", "Homebrew", None, None, risk=risk, reason=why, sev=worst, what=what,
-                 summary=summary, count=n, members=members[:MEMBERS_MAX], stuck_count=len(held),
-                 manual=f"Needs you at {m['label']}" if held and not live else None,
+                 summary=summary, count=n, members=everything[:MEMBERS_MAX], stuck_count=len(held),
+                 manual=(f"Needs you at {m['label']}" if here else "Could not be updated")
+                 if held and not live and not (act and gone) else None,
+                 badge=None if n else "cleanup" if gone else "retired",
                  command=f"ssh {m['host']} {brew['bin']} upgrade" if live else None,
                  list_refreshed=refreshed is not None,
                  list_at=(_dt.datetime.fromtimestamp(stamp).astimezone().replace(microsecond=0).isoformat()
