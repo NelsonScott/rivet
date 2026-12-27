@@ -106,6 +106,9 @@ def parse_info(lines: list | None) -> dict | None:
                 if p.get("disabled") is True else None,
                 "dependency": bool(kegs) and all(k.get("installed_on_request") is False for k in kegs),
                 "pinned": p.get("pinned") is True}
+            deps = kegs[-1].get("runtime_dependencies") if kegs else None       # 2026-12-27 s: all of them, not only the direct ones
+            if isinstance(deps, list) and all(isinstance(d, dict) and isinstance(d.get("full_name"), str) for d in deps):
+                out[short(name)]["uses"] = {short(d["full_name"]) for d in deps}
     return out
 
 
@@ -129,6 +132,10 @@ def mark(E, members: list, sec: dict) -> None:
             p["leaf"] = False                    # nothing uses it, but nobody asked for it either
             if i.get("dependency") and not i.get("pinned"):
                 p["leftover"] = True
+    for p in members:                               # 2026-12-27 s: which of the other packages here it runs on; no `uses` = not known
+        uses = None if p["cask"] else (formulae.get(short(p["name"])) or {}).get("uses")
+        if uses is not None:
+            p["uses"] = sorted(q["name"] for q in members if not q["cask"] and q is not p and short(q["name"]) in uses)
     for n in sorted(unused - seen):
         i = formulae.get(n) or {}
         if i.get("disabled") and i["dependency"] and not i["pinned"]:

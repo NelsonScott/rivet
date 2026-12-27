@@ -216,7 +216,7 @@ class ReadOnly(unittest.TestCase):
                '"$B"': ("leaves", "outdated", "--cache", "--repository", "update"),
                'xargs': ('"$B"',),           # only `brew info` (2026-12-27 g), pinned below
                '"$T/MacOS/Tailscale"': ("version",),
-               "pmset": ("-g",)}             # 2026-12-27 s: machines_routine asks whether it is on mains
+               "pmset": ("-g",), "ps": ("-axo",)}             # 2026-12-27 s: machines_routine asks whether it is on mains
     SHELL_WORDS = {"for", "do", "done", "if", "then", "else", "fi", "{", "}"}
 
     def commands(self, script):
@@ -309,7 +309,8 @@ class ReadOnly(unittest.TestCase):
             self.assertIn(prog, {**self.ALLOWED, ":=": None, "f=$1": None}, (prog, arg))
             if self.ALLOWED.get(prog):
                 self.assertIn(arg, self.ALLOWED[prog], (prog, arg))
-        self.assertEqual(re.findall(r"pmset .*", script), ["pmset >/dev/null 2>&1; then", "pmset -g batt 2>/dev/null"])
+        self.assertEqual(re.findall(r"pmset .*", script), ["pmset >/dev/null 2>&1; then stat -f %Su /dev/console 2>/dev/null; fi",
+                                                            "pmset >/dev/null 2>&1; then", "pmset -g batt 2>/dev/null"])
 
     def test_homebrews_list_is_refreshed_once_a_day_or_when_someone_asks(self):
         daily, fresh = M.script_for("mac", {}), M.script_for("mac", {"RIVET_FRESH": "1"})

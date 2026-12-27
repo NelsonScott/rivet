@@ -886,7 +886,7 @@ class Privilege(unittest.TestCase):
             self.assertNotRegex(src, r"confirmed=True|password=True|other_fix|claude", name)
         src = (BACKEND / "machines_routine.py").read_text()
         self.assertEqual(re.findall(r"MA\.(?:run|ask|remote)\(.*", src), ["MA.ask(ssh, m, LOOK_SCRIPT, [m.get(\"busy_file\") or \"\"], LOOK_TIMEOUT_S)",
-                                                                       "MA.run(tap, row, state, confirmed=False)"])
+                                                                       "MA.run(tap, row, state, confirmed=False, only=p[\"only\"])"])
 
     def test_dnf_asks_through_the_daemon_without_config_overrides(self):
         src = (BACKEND / "dnf5daemon.py").read_text()

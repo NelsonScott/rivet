@@ -27,6 +27,7 @@ import elsewhere_apply as EA  # noqa: E402
 import machines as M  # noqa: E402
 import machines_apply as MA  # noqa: E402
 import machines_fix as MF  # noqa: E402
+import machines_macos as MM  # noqa: E402
 import machines_keep as MK  # noqa: E402
 import machines_routine as R  # noqa: E402
 import rivet_apply  # noqa: E402
@@ -34,7 +35,7 @@ import run_lock  # noqa: E402
 from common import STATE_DIR, STATE_PATH  # noqa: E402
 
 BREW, APT = T.BREW, T.APT
-KEYS = ("FAKE_SSH_LESS", "FAKE_SSH_POWER", "FAKE_SSH_BUSY", "FAKE_SSH_OLD", "FAKE_SSH_REMOVE", "FAKE_SSH_FIX", "FAKE_SSH_PASSWORD", "FAKE_SSH_SUDO")
+KEYS = ("FAKE_SSH_DEPENDENTS", "FAKE_SSH_ATWORK", "FAKE_SSH_WHO", "FAKE_SSH_NOUSES", "FAKE_SSH_LESS", "FAKE_SSH_POWER", "FAKE_SSH_BUSY", "FAKE_SSH_OLD", "FAKE_SSH_REMOVE", "FAKE_SSH_FIX", "FAKE_SSH_PASSWORD", "FAKE_SSH_SUDO")
 UPDATE = ["APPLY brew formula gh jq ripgrep aom x265 libpng openssl@3", "APPLY brew cask maccy"]
 
 
@@ -47,6 +48,7 @@ class Base(T.Base):
         super().setUp()
         for k in KEYS:
             os.environ.pop(k, None)
+        os.environ["FAKE_SSH_DEPENDENTS"] = "1"
         os.environ["FAKE_SSH_LESS"] = "ffmpeg"              # nothing wants a look first: a green row
         self.ems = []
 
@@ -207,6 +209,97 @@ class ItRuns(Base):
         self.assertEqual(self.row(BREW)["action"], "update")
 
 
+class TheSplit(Base):
+    """A yellow row: what is routine goes in, the exception waits for its click. The fake upgrades what
+    uses an upgraded package, as Homebrew does, so a wrong split shows as ffmpeg going in."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["FAKE_SSH_LESS"] = ""                    # ffmpeg 7 -> 9, installed on purpose; it uses x265 and aom
+
+    def left(self):
+        return [c["text"] for c in self.entry()["changed"] if c["kind"] == "left"]
+
+    def test_the_routine_ones_go_in_and_the_jump_waits_with_what_it_uses(self):
+        os.environ["FAKE_SSH_OLD"] = "leftover,rar"
+        self.yes()
+        self.assertEqual((self.row(BREW)["risk"], self.row(BREW)["confirm"]), ("yellow", True))
+        rc, em = self.routine()
+        self.assertEqual((rc, em.final["other"]["result"]), (0, "updated"), em.final)
+        self.assertEqual(self.writes(), ["APPLY brew formula gh jq ripgrep libpng openssl@3", "APPLY brew cask maccy",
+                                         "APPLY uninstall formula icu4c@76", "APPLY uninstall formula icu4c@77"])
+        row = self.row(BREW)
+        self.assertEqual((row["status"], row["action"], row["risk"], row["confirm"], row["count"]), ("ok", "update", "yellow", True, 3))
+        self.assertEqual({p["name"] for p in row["members"]}, {"ffmpeg", "aom", "x265", "rar"})
+        self.assertEqual(self.left(), ["ffmpeg 7.1.1_3 → 9.1_1: a new major version, so it waits for your click",
+                                       "aom, x265: wait with ffmpeg, because Homebrew updates packages that use each other together",
+                                       "rar: Homebrew no longer offers it"])
+        self.assertEqual(self.entry()["changed"][0]["text"].split(":")[0], "6 packages")
+        self.collect(routine=True)                          # the next check offers the same three
+        self.assertEqual((self.row(BREW)["count"], self.row(BREW)["action"]), (3, "update"))
+        self.log.write_text("")
+        self.apply(BREW)                                    # and the click takes them
+        self.assertEqual(self.writes(), ["APPLY brew formula ffmpeg aom x265"])
+
+    def test_the_fake_would_show_a_wrong_split(self):
+        self.collect()
+        em = T.Em()
+        MA.run(em, self.row(BREW), self.state(), confirmed=False, only={"x265"})
+        self.assertNotIn("ffmpeg", {p["name"] for p in self.row(BREW)["members"]})
+
+    def test_only_the_leftovers_are_routine(self):
+        os.environ.update(FAKE_SSH_LESS="gh,jq,ripgrep,libpng,openssl@3,maccy", FAKE_SSH_OLD="leftover")
+        self.yes()
+        self.routine()
+        self.assertEqual(self.writes(), ["APPLY uninstall formula icu4c@76", "APPLY uninstall formula icu4c@77"])
+        self.assertEqual((self.row(BREW)["count"], self.row(BREW)["action"]), (3, "update"))
+        self.assertEqual(len(self.left()), 2)
+
+    def test_homebrew_did_not_say_what_uses_what(self):
+        os.environ["FAKE_SSH_NOUSES"] = "1"
+        self.yes()
+        self.routine()
+        self.assertEqual(self.writes(), ["APPLY brew cask maccy"])
+        self.assertEqual(self.row(BREW)["count"], 8)
+
+    def test_without_an_exception_nobody_has_to_say(self):
+        os.environ.update(FAKE_SSH_NOUSES="1", FAKE_SSH_LESS="ffmpeg")
+        self.yes()
+        self.routine()
+        self.assertEqual(self.writes(), UPDATE)
+
+    def test_a_failure_in_the_routine_part_loses_nothing(self):
+        os.environ["FAKE_SSH_BREW"] = "fail"
+        self.yes()
+        self.routine()
+        self.assertEqual((self.row(BREW)["count"], self.row(BREW)["risk"], self.row(BREW)["action"]), (9, "yellow", "update"))
+        self.assertEqual(len(self.left()), 1)
+
+    def test_who_waits(self):
+        def f(name, sev="minor", uses=(), **kw):
+            return dict({"name": name, "installed": "1", "latest": "2", "severity": sev, "leaf": False, "cask": False, "uses": list(uses)}, **kw)
+        for members, go in (
+                ([f("a", "major", leaf=True), f("b")], {"b"}),
+                ([f("a", "major"), f("b")], {"a", "b"}),                                      # only pulled in: routine
+                ([f("a", "major", ["x"], leaf=True), f("x"), f("b", uses=["x"]), f("y"), f("b2", uses=["b"]), f("z")], {"y", "z"}),       # and what uses that
+                ([f("a", "major", ["x"], leaf=True), f("x"), f("g", uses=["x", "y"]), f("y")], set()),      # y would take g along, g x
+                ([f("app", "major", leaf=True, cask=True), f("b", uses=["x"]), f("x")], {"b", "x"}),       # an app holds up nobody
+                ([f("a", "major", ["x"], leaf=True, stuck="did not build"), f("x"), f("b")], {"b"}),
+                ([f("d", "major", ["x"], leaf=True, disabled="gone"), f("x")], {"x"}),
+                ([f("p", password=True, cask=True, leaf=True), f("s", stuck="no"), f("k", disabled="x", kept=True), f("l", leftover=True), f("b")], {"b"})):
+            self.assertEqual(R.split(members)[0], go, members)
+        self.assertEqual(R.split([f("a", "major", leaf=True, stuck="no")])[1], [])      # its own words are in the row
+
+    def test_apples_rows_are_never_taken(self):
+        self.yes()
+        self.routine()
+        self.assertFalse([w for w in self.writes() if "softwareupdate" in w or "macos" in w])
+        for i in self.state()["elsewhere"]["items"]:
+            if i["id"].startswith("machine:laptop:su-"):
+                with self.assertRaises(EA.Refused):
+                    R.plan_routine(dict(i, status="ok", action="update", risk="green", confirm=False), M.load_config(self.cfg)[0][0])
+
+
 class ItDoesNot(Base):
     """Every condition under which nothing happens. One test each, all through nothing()."""
 
@@ -312,23 +405,54 @@ class ItDoesNot(Base):
         self.assertEqual(self.writes(), [])
 
     def test_yellow_red_or_with_a_question(self):
-        for facts in ({"risk": "yellow"}, {"risk": "red"}, {"risk": None}, {"confirm": True}, {"confirm": None}, {"action": "copy"},
+        for facts in ({"risk": "yellow", "confirm": False}, {"risk": "yellow", "confirm": None}, {"risk": "red"}, {"risk": "red", "confirm": True}, {"risk": None}, {"confirm": True}, {"confirm": None}, {"action": "copy"},
                       {"action": None}, {"status": "failed"}, {"host": "other"}, {"machine": "nas"}):
             with self.subTest(facts):
                 self.yes()
                 self.tamper(BREW, **facts)
                 self.nothing("No routine work was done")
-        os.environ["FAKE_SSH_LESS"] = ""                    # the real thing: ffmpeg 7 to 9
-        os.environ["FAKE_SSH_OLD"] = "leftover"             # and its leftovers wait with it
-        self.yes()
-        self.nothing("want a look first")
 
-    def test_a_big_jump_in_a_row_that_calls_itself_green(self):
+    def test_a_yellow_row_with_nothing_routine_in_it(self):
+        os.environ["FAKE_SSH_LESS"] = "gh,jq,ripgrep,libpng,openssl@3,maccy"        # ffmpeg, and what it uses
         self.yes()
-        row = self.row(BREW)
-        next(p for p in row["members"] if p["name"] == "gh").update(severity="major", leaf=True)
-        self.tamper(BREW, members=row["members"])
-        self.nothing("gh is not routine")
+        self.assertEqual((self.row(BREW)["risk"], self.row(BREW)["count"]), ("yellow", 3))
+        self.nothing("nothing in it is routine")
+
+    def test_apt_that_is_not_all_green(self):
+        self.collect(nas={"routine": True})
+        self.assertEqual(self.row(APT)["risk"], "yellow")
+        self.tamper(APT, confirm=True)
+        self.nothing("want a look first")
+        self.tamper(APT, risk="green", confirm=False)
+        for key in ("core", "security"):
+            row = self.row(APT)
+            self.tamper(APT, members=[dict(p, **{"core": False, "security": False, key: p is row["members"][0]}) for p in row["members"]])
+            self.nothing("No routine work was done")
+
+    def test_a_mac_that_restarts_or_waits_at_its_login_screen(self):
+        def memo():
+            MM.PATH.write_text(json.dumps({"laptop": {"id": T.MACOS, "from": "27.2.1", "to": "27.3.1", "at": iso(60), "sure": True}}))
+        for facts in ({"restarting": True}, {"login": True}):           # what the last check said
+            self.yes()
+            self.tamper(T.MACOS, status="cant_check", **facts)
+            self.nothing("restarts for a macOS update")
+        self.yes()                                                      # started after that check
+        self.addCleanup(MM.PATH.unlink, missing_ok=True)
+        memo()
+        self.nothing("restarts for a macOS update")
+        os.environ["FAKE_SSH_DOWN"] = "laptop"                          # away for it
+        self.yes()
+        self.assertTrue(any(i.get("restarting") for i in self.state()["elsewhere"]["items"]))
+        self.nothing("did not answer")
+        os.environ["FAKE_SSH_DOWN"] = ""
+        MM.PATH.unlink()
+        for key, value, why in (("FAKE_SSH_ATWORK", "softwareupdate /usr/sbin/softwareupdate --install -a", "installing an update"),
+                                ("FAKE_SSH_WHO", "root", "nobody is logged in"), ("FAKE_SSH_WHO", "none", "did not say whether somebody")):
+            with self.subTest(value):                                   # what it says itself, right before
+                self.yes()
+                os.environ[key] = value
+                self.nothing(why, asked=True)
+                os.environ.pop(key)
 
     def test_macos_and_what_restarts_is_never_looked_at(self):
         self.yes()

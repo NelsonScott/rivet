@@ -135,11 +135,12 @@ def _names(it: dict, members: list) -> list[str]:
     return out
 
 
-def plan(it: dict, *, password: bool = False) -> dict:
+def plan(it: dict, *, password: bool = False, only: set | None = None) -> dict:
     """What Update would run for this row: {thing, runs, names, does, ask}, and for Homebrew
     `remove` ({leftover: its version}, 2026-12-27 g). Refused for every row
     that is never updated from here, and for one Rivet cannot rebuild exactly. `password`
-    (2026-12-27 h): the machine's password is at hand, so the packages that need it are in."""
+    (2026-12-27 h): the machine's password is at hand, so the packages that need it are in. `only`
+    (2026-12-27 s, Homebrew): the packages machines_routine found routine; the rest of the row is left as it is."""
     name = it.get("name") or it.get("id")
     label = it.get("machine_label") or "that machine"
     thing = thing_of(it)
@@ -195,13 +196,17 @@ def plan(it: dict, *, password: bool = False) -> dict:
             raise Refused(f"{name} on {label}: what is left needs the password of {label}; "
                           "press Update in Rivet's window, which asks for it.")
     if thing == "brew":
+        if only is not None:
+            members = [p for p in members if isinstance(p, dict) and p.get("name") in only]
+            if not members and not gone:
+                raise Refused(f"{name} on {label}: nothing in it is routine.")
         formulae = _names(it, [p for p in members if isinstance(p, dict) and not p.get("cask")])
         casks = _names(it, [p for p in members if not isinstance(p, dict) or p.get("cask")])
         does = ([f"brew upgrade -- {' '.join(formulae)}"] if formulae else []) + \
                ([f"brew upgrade --cask -- {' '.join(casks)}"] if casks else []) + \
                [MR.shown("formula", n) for n in _names(it, gone)]
         return {"thing": thing, "runs": [("formula", formulae), ("cask", casks)], "names": formulae + casks,
-                "remove": {p["name"]: p.get("latest") for p in gone}, "does": does, "ask": it.get("risk") != "green"}
+                "remove": {p["name"]: p.get("latest") for p in gone}, "does": does, "ask": it.get("risk") != "green" if only is None else it.get("risk") not in ("green", "yellow")}
     if it.get("self_handled"):
         raise Refused(f"{label} installs these itself at its next nightly run; Rivet leaves them to it.")
     names = _names(it, members)
@@ -796,11 +801,11 @@ def password_stop(em, it: dict, m: dict, ssh: str, **extra) -> int | None:
                  password=ok, **extra)
 
 
-def run(em, it: dict, state: dict | None, *, confirmed: bool = False) -> int:
+def run(em, it: dict, state: dict | None, *, confirmed: bool = False, only: set | None = None) -> int:
     """One machine row. Raises Refused (elsewhere_apply.run turns it into `refused`, exit 2) before
     anything is sent; after that every ending is a done event with the row as it is now."""
     name, label = it.get("name") or it.get("id"), it.get("machine_label") or "that machine"
-    p = plan(it, password=MP.held())
+    p = plan(it, password=MP.held(), only=only)
     m = machine_for(it)
     if (p["thing"] == "apt") != (m["kind"] == "debian"):
         raise Refused(f"{name}: {m['label']} is a {m['kind']} machine in machines.json. Check again first.")

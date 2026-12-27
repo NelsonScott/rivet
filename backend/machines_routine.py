@@ -15,9 +15,11 @@ cannot read, or cannot be sure of, means "nothing this time", and the row keeps 
                      "changed": [{"at", "kind", "text"}]}}. `changed` is what Rivet did there, today and
                      in the last run, the clicked runs included; the collector copies it into state.json.
 
-What is routine: the Homebrew row (Mac) or the apt row (Debian) when it is green and would not ask
-first, without the packages that want a password, and the leftovers of that row; then the after-check
-and Rivet's own fix steps. Everything else stays a row: refusal() and plan_routine() are the whole list.
+What is routine: in the Homebrew row of a Mac, green or yellow, every package that is not a new major
+version of something installed on purpose, does not hang together with one (split()), and wants no
+password, and the leftovers of that row; the apt row of a Debian box only when all of it is green. Then
+the after-check and Rivet's own fix steps. What waits stays in the row, with its Update button. Nothing on a
+Mac that restarts, installs macOS or waits at its login screen; its Apple rows (`su-`) are never looked at. Everything else stays a row: refusal() and plan_routine() are the whole list.
 """
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ from pathlib import Path
 
 import machines as M
 import machines_apply as MA
+import machines_macos as MM
 import run_lock
 from common import STATE_DIR, STATE_PATH, log, now_iso, state_lock, write_json_atomic
 from elsewhere_apply import Refused
@@ -51,6 +54,12 @@ f=$1
 if [ "${f#"~/"}" != "$f" ]; then f=$HOME/${f#"~/"}; fi
 if [ -n "$f" ] && [ -e "$f" ]; then printf "@@RIVET busy\n"; fi
 if [ -n "$f" ] && [ -L "$f" ]; then printf "@@RIVET busy\n"; fi
+printf "@@RIVET at-work\n"
+if command -v softwareupdate >/dev/null 2>&1; then
+  ps -axo ucomm=,args= 2>/dev/null | grep -E -e "^startosinstall" -e "^shutdown" -e "^Installer Progr" -e "^softwareupdate .* --install" -e "^softwareupdate .* --restart" -e "^softwareupdate .* -[a-zA-Z]*[iR]" | head -n 1
+fi
+printf "@@RIVET who\n"
+if command -v pmset >/dev/null 2>&1; then stat -f %Su /dev/console 2>/dev/null; fi
 printf "@@RIVET power\n"
 if command -v pmset >/dev/null 2>&1; then
   pmset -g batt 2>/dev/null
@@ -149,8 +158,9 @@ def _named(names: list, versions: dict, n: int = 12) -> str:
     return ", ".join(one(x) for x in names[:n]) + (f" and {len(names) - n} more" if len(names) > n else "")
 
 
-def lines_of(it: dict, final: dict) -> list[tuple[str, str]]:
-    """What a finished run on a machine row did, for "What changed": [(kind, text)]. [] when nothing was run."""
+def lines_of(it: dict, final: dict, waits: list | None = None) -> list[tuple[str, str]]:
+    """What a finished run on a machine row did, for "What changed": [(kind, text)]. [] when nothing was run.
+    `waits`: what the routine run left in the row on purpose."""
     o = final.get("other") or {}
     if o.get("result") in ("refused", "dry_run", "password", "turned_on", None):
         return []
@@ -160,6 +170,8 @@ def lines_of(it: dict, final: dict) -> list[tuple[str, str]]:
     if up:
         out.append(("updated", f"{M.plural(len(up), 'package')}: "
                     + _named(up, {n: (p.get("installed"), p.get("latest")) for n, p in was.items()})))
+    if o["result"] == "updated" and MA.thing_of(it).startswith("su-"):         # Apple's own, clicked
+        out.append(("updated", f"{it.get('name')} {it.get('latest') or ''}".strip()))
     for n in gone:
         out.append(("removed", f"{n} ({'a leftover, nothing used it' if (was.get(n) or {}).get('leftover') else 'Homebrew no longer offers it'})"))
     out.extend(("fixed", x) for x in o.get("fixed") or [])
@@ -167,6 +179,8 @@ def lines_of(it: dict, final: dict) -> list[tuple[str, str]]:
         out.append(("checked", ", ".join(ac["checked"])))
     if up or gone or o.get("fixed"):
         out.extend(("left", f"Not checked: {x}") for x in ac.get("not_checked") or [])
+    if up or gone:
+        out.extend(("left", x) for x in waits or [])
     label = it.get("machine_label") or "that machine"
     now = {p.get("name"): p for p in row.get("members") or [] if isinstance(p, dict)}
     told = set()
@@ -186,10 +200,10 @@ def lines_of(it: dict, final: dict) -> list[tuple[str, str]]:
     return [(k, "T" + t[1:] if k == "left" and t.startswith("the ") else t) for k, t in out]
 
 
-def record(it: dict, final: dict) -> None:
+def record(it: dict, final: dict, waits: list | None = None) -> None:
     """Every finished run on a machine row, clicked or routine. The record is a convenience: when it
     cannot be written the run is what it is."""
-    lines = lines_of(it, final)
+    lines = lines_of(it, final, waits)
     mid = it.get("machine")
     if not lines or not isinstance(mid, str):
         return
@@ -259,24 +273,64 @@ def set_answer(mid: str, on: bool) -> str:
 
 
 # --------------------------------------------------------------------------- may it run
+def _jump(q: dict) -> bool:
+    """A new major version of something installed on purpose: the exception that waits for a click."""
+    return q.get("leaf") is True and q.get("severity") == "major"
+
+
+def split(members: list) -> tuple[set, list[str]]:
+    """A Homebrew row -> (the packages that are routine, one line for what waits for a click).
+
+    `brew upgrade x265` also upgrades every outdated package that uses x265 (Homebrew's upgrade.rb), and
+    it upgrades what a package needs. So what an exception uses, and what uses that, waits with it: else
+    ffmpeg 7 -> 9 would go in without its click, or be left broken. When Homebrew did not say who uses
+    what, no formula goes in beside an exception; apps and leftovers still do."""
+    live = [q for q in members if isinstance(q, dict) and not q.get("disabled") and not q.get("leftover") and not q.get("kept")]
+    formulae = {q["name"]: q for q in live if not q.get("cask")}
+    jumps = [q for q in live if _jump(q)]
+    waits = {q["name"] for q in jumps if not q.get("cask")}         # also one that is stuck: it must not slip in either
+    if waits:
+        if any(not isinstance(q.get("uses"), list) for q in formulae.values()):
+            waits = set(formulae)
+        else:
+            grew = True
+            while grew:
+                more = {n for n, q in formulae.items() if n not in waits
+                        and (waits & set(q["uses"]) or any(n in formulae[w]["uses"] for w in waits))}
+                waits |= more
+                grew = bool(more)
+    waits |= {q["name"] for q in jumps}
+    said = [f"{q['name']} {q.get('installed')} → {q.get('latest')}: a new major version, so it waits for your click"
+            for q in jumps if not q.get("stuck")]
+    along = [q["name"] for q in live if q["name"] in waits and q not in jumps and not q.get("stuck")]
+    if along:
+        said.append(f"{_named(along, {})}: {'waits' if len(along) == 1 else 'wait'} with "
+                    f"{M.names([q['name'] for q in jumps if not q.get('cask')], 3)}, because Homebrew updates packages that use each other together")
+    return {q["name"] for q in live if q["name"] not in waits and not q.get("stuck") and not q.get("password")}, said
+
+
 def plan_routine(row: dict | None, m: dict) -> dict:
-    """machines_apply.plan() of this row when it is routine, else Refused with the reason."""
+    """machines_apply.plan() of what is routine in this row, plus `only` (those packages; None = the whole row)
+    and `waits` (what stays, in words), else Refused with the reason."""
     if not isinstance(row, dict) or row.get("status") != "ok":
         raise Refused("nothing is waiting")
     if MA.thing_of(row) != THING[m["kind"]] or row.get("machine") != m["id"] or row.get("host") != m["host"]:
         raise Refused("the list and machines.json do not agree")
-    p = MA.plan(row)                                        # without a password; refuses all that is never updated from here
     if row.get("action") != "update":
         raise Refused("its row has no Update button")
-    if row.get("risk") != "green" or p["ask"] or row.get("confirm") is not False:
+    if (row.get("risk"), row.get("confirm")) not in (("green", False), ("yellow", True)):
+        raise Refused("its updates want a look first")
+    if m["kind"] == "mac":
+        only, waits = split(row.get("members") or [])
+        return dict(MA.plan(row, only=only), only=only, waits=waits)        # without a password; refuses all that is never updated from here
+    p = MA.plan(row)
+    if row["risk"] != "green" or p["ask"]:                  # apt takes along what a package needs, and nothing here says what that is
         raise Refused("its updates want a look first")
     by = {q.get("name"): q for q in row["members"]}
-    for n in p["names"]:                                    # what makes a row not green, once more on each package that would run
-        q = by[n]
-        if q.get("core") or q.get("security") or (q.get("leaf") and q.get("severity") == "major") \
-                or any(q.get(k) for k in ("password", "disabled", "stuck", "kept")):
+    for n in p["names"]:
+        if any(by[n].get(k) for k in ("core", "security", "password", "stuck")):
             raise Refused(f"{n} is not routine")
-    return p
+    return dict(p, only=None, waits=[])
 
 
 def odd_time(rec: dict | None, now: float) -> bool:
@@ -295,6 +349,9 @@ def refusal(m: dict, state: dict, rec: dict | None, now: float) -> str | None:
     e = next((x for x in state["elsewhere"].get("machines") or [] if isinstance(x, dict) and x.get("id") == m["id"]), None)
     if e is None or e.get("status") != "ok" or e.get("host") != m["host"] or e.get("kind") != m["kind"]:
         return "it did not answer at the last check"
+    if MM.memo(m["id"], now) or any(isinstance(i, dict) and i.get("machine") == m["id"] and (i.get("restarting") or i.get("login"))
+                                    for i in state["elsewhere"].get("items") or []):
+        return "it restarts for a macOS update, or waits at its login screen"
     age = now - (_ts(e.get("checked_at")) or 0)
     if not -60 <= age <= FRESH_S:
         return "the last check is too old"
@@ -333,6 +390,12 @@ def look(ssh: str, m: dict) -> str | None:
         return "it did not say whether it is busy"
     if "busy" in sec:
         return f"{m['busy_file']} is there: somebody is busy on it"
+    if m["kind"] == "mac":
+        if [x for x in sec.get("at-work") or [] if x.strip()]:
+            return "it is installing an update of its own, or about to restart"
+        who = next((x.strip() for x in sec.get("who") or [] if x.strip()), None)
+        if who is None or who == "root":
+            return "nobody is logged in there" if who else "it did not say whether somebody is logged in"
     mains = on_mains(m["kind"], sec.get("power") or [])
     return None if mains else "it runs on battery" if mains is False else "it did not say whether it is on mains power"
 
@@ -422,8 +485,8 @@ def one(em, m: dict, ssh: str) -> str | None:
     tap = Tap(em, m, p)
     tap.show(force=True)
     try:
-        MA.run(tap, row, state, confirmed=False)
-        record(row, tap.final or {})
+        MA.run(tap, row, state, confirmed=False, only=p["only"])
+        record(row, tap.final or {}, p["waits"])
         _say(m, str((tap.final or {}).get("summary")))
     except Refused as exc:                                  # nothing was sent
         return str(exc).rstrip(".")
