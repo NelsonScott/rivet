@@ -14,6 +14,8 @@ from the UI and never passed through a shell:
           until in_progress clears; add-ons and HACS integrations, and (2026-11-10, run_core)
           Home Assistant core after check_config, confirmed, waiting out its restart; never
           OS / supervisor, never device firmware
+  machine a row of another machine (2026-12-27 b): machines_apply.py, over ssh, and only for a
+          machine whose entry in machines.json says "apply": true
 
 rivet-apply --other-remove ID (2026-11-01): the Remove button of an UNUSED Home Assistant
 add-on. Supervisor `POST /addons/<slug>/uninstall` through HA's websocket (`supervisor/api`;
@@ -907,6 +909,9 @@ def run(em, item_id: str, state: dict, *, remove: bool = False, confirmed: bool 
             raise Refused(f"{it.get('name')}: {CORE_BUSY}.")
         if remove:
             return run_remove(em, it)
+        if it.get("source") == "machine":
+            import machines_apply            # 2026-12-27 b: another machine, over ssh
+            return machines_apply.run(em, it, state, confirmed=confirmed)
         if it.get("source") == "ha" and it.get("kind") == "core":
             return run_core(em, it, confirmed=confirmed)
         if it.get("source") == "ha":

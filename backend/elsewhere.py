@@ -1409,7 +1409,10 @@ def decide_action(it: dict) -> dict:
     runbook     a container that holds data (2026-11-01): its runbook link, never Update;
                 with no runbook known, no button (the row carries `manual` instead)
     A `rebuilt` container (same version, new digest) gets nothing.
-    `confirm`: a major bump asks once in the row before it runs."""
+    `confirm`: a major bump asks once in the row before it runs.
+    Other machines (2026-12-27 b): `update` only for a row machines_apply.offer() marked
+    (`can_update`: the machine's entry has "apply": true and it answered at this check); such a
+    row asks first when it says so (`ask`), never mind the severity."""
     act = None
     if it.get("source") == "podman" and (it.get("status") == "rebuilt" or it.get("stateful")):
         act = "runbook" if it.get("status") == "ok" and it.get("runbook") else None
@@ -1417,6 +1420,8 @@ def decide_action(it: dict) -> dict:
         src = it.get("source")
         if src in USER_SOURCES and it.get("command") and not it.get("pulled") \
                 and not str(it.get("command")).startswith("podman auto-update"):
+            act = "update"
+        elif src == "machine" and it.get("can_update") is True and not it.get("as_of"):
             act = "update"
         elif src == "ha" and it.get("installable") and it.get("kind") in ("addon", "integration", "core"):
             act = "ha_install"
@@ -1433,6 +1438,8 @@ def decide_action(it: dict) -> dict:
     # release-notes verdict), never mind the severity
     it["confirm"] = act in ("update", "ha_install") and (
         it.get("severity") == "major" or (it.get("source") == "ha" and it.get("kind") == "core"))
+    if it.get("source") == "machine":
+        it["confirm"] = act == "update" and it.get("ask") is True
     return it
 
 

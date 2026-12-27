@@ -22,6 +22,9 @@ Rules of this file:
   one grey "unreachable" row, and its rows from the last time it answered stay, marked
   with that time (`as_of`), for a week.
 - Every row carries `risk` (green | yellow | red) and `reason`, decided here, in code.
+- Changing another machine is a separate file (machines_apply.py, 2026-12-27 b) and OFF unless
+  the machine's entry says `"apply": true`; this file only notes the switch and asks that file
+  which rows may get an Update button.
 """
 from __future__ import annotations
 
@@ -151,7 +154,10 @@ def load_config(path: Path) -> tuple[list[dict], str | None]:
             continue
         seen.add(mid)
         out.append({"id": mid, "host": host, "kind": kind,
-                    "label": str(e.get("label") or host).strip()[:40] or host})
+                    "label": str(e.get("label") or host).strip()[:40] or host,
+                    # the switches are the JSON boolean true and nothing else ("yes", 1 = off)
+                    "apply": e.get("apply") is True,
+                    "hold_when_unwell": e.get("hold_when_unwell") is True})
     return out, ("; ".join(bad)[:300] if bad else None)
 
 
@@ -700,7 +706,8 @@ def carried(prev_rows: list, m: dict, now: float) -> list:
             continue
         if age > CARRY_S or it.get("status") == "updated":
             continue
-        out.append(dict(it, as_of=as_of, machine_label=m["label"], host=m["host"]))
+        old = {k: v for k, v in it.items() if k not in ("can_update", "ask", "does")}   # no Update on old news
+        out.append(dict(old, as_of=as_of, machine_label=m["label"], host=m["host"]))
     return out
 
 
@@ -713,7 +720,8 @@ def check_one(E, ctx, ssh: str, m: dict, prev: dict | None, now: float | None = 
     entry = {"id": m["id"], "label": m["label"], "kind": m["kind"], "host": m["host"],
              "status": "ok", "os": before.get("os"), "model": before.get("model"), "note": None,
              "error": None, "checked_at": now_iso(), "reached_at": before.get("reached_at"),
-             "self_updating": before.get("self_updating")}
+             "self_updating": before.get("self_updating"),
+             "apply": m.get("apply") is True, "hold_when_unwell": m.get("hold_when_unwell") is True}
     try:
         cp = ctx.run(ssh_argv(ssh, m["host"], SCRIPTS[m["kind"]]), timeout=deadline)
         sec = split_sections(cp.stdout or "")
@@ -724,6 +732,9 @@ def check_one(E, ctx, ssh: str, m: dict, prev: dict | None, now: float | None = 
             else:
                 rows, info = rows_debian(E, m, sec, now=now)
             entry.update(info, reached_at=now_iso())
+            if m.get("apply") is True:
+                import machines_apply
+                machines_apply.offer(rows, m)
             if "end" not in sec:
                 entry["note"] = (entry.get("note") or "") + "; the check was cut short"
         elif status == "unreachable":
