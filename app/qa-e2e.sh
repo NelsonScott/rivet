@@ -361,10 +361,10 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   fi
   if [ "$SC" = other-machines-page ]; then
     # 2026-12-27 r: what only the redesigned page shows: the routine question, "What changed", Keep it and a
-    # machine Rivet is working on. The data is fixture values of the seam (fake-collect machines-page); the
-    # driver pushes the state the other side would answer with, and the log shows what the page sent.
-    DRIVER=$HERE/qa/driver-other.js; LIMIT=110; APPLY_SC=machines-apply; ENVX="FAKE_SSH_OLD=rar"
-    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-page \
+    # machine Rivet is working on. The fixtures of other-machines-routine (the REAL bridge, rivet-apply
+    # --machine-routine / --machine-keep / --routine through fake_ssh.py); here every answer is a click on the page.
+    DRIVER=$HERE/qa/driver-other.js; LIMIT=130; APPLY_SC=machines-routine
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-routine \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
   APPDIR=$HERE
@@ -481,10 +481,15 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
       echo "$SC: the row is gone from the scratch state.json"; else echo "$SC: the row is still in the scratch state.json"; EXTRA=bad; fi
   fi
   if [ "$SC" = other-machines-page ]; then
-    # the page sent the two commands of the seam, with the machine in them (this bridge only logs them)
-    r=$(grep -c "machineRoutine" "$LOG"); k=$(grep -c "machineKeep" "$LOG")
-    echo "$SC: the page sent machineRoutine $r time(s) (want 2) and machineKeep $k time(s) (want 1)"
-    [ "$r" = 2 ] && [ "$k" = 1 ] || EXTRA=bad
+    # what the bridge ran for the page's three clicks, in order, and what the routine run then wrote on the fake Mac
+    got=$(grep -o 'machine answer: .*' "$LOG" | sed 's/.* --machine-/--machine-/' | tr '\n' '|')
+    want='--machine-routine laptop --on|--machine-keep laptop --package cask:rar|--machine-routine laptop --off|'
+    echo "$SC: the bridge ran: ${got:-nothing}"
+    [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
+    got=$(grep '^APPLY ' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
+    want='APPLY brew formula gh jq ripgrep libpng openssl@3|APPLY brew cask maccy|APPLY fix-restart postgresql@17|'
+    echo "$SC: writes the fake Mac received: ${got:-none}"
+    [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
   fi
   if [ "$SC" = other-machines-apply ]; then
     # what the "machines" were actually sent: these three writes, in this order, nothing else

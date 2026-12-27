@@ -35,7 +35,9 @@
     // state 2: a key and "…" on the button; no sentence about passwords
     check(!!upd(BREW) && !!upd(BREW).querySelector('.ic-key') && upd(BREW).textContent === 'Update…', 'Homebrew: Update with a key and "…"');
     check(!!upd(APT) && !!upd(APT).querySelector('.ic-key') && upd(APT).textContent === 'Update…', 'apt on the NAS: the same');
-    check(!/password/i.test(grp('laptop').innerText + grp('nas').innerText), 'no sentence about passwords in either group');
+    // the routine question names passwords (it still asks before one): it is not a row's sentence
+    const rowsText = (id) => Array.from(grp(id).querySelectorAll('.ew-card.machine > :not(.mg-ask)')).map(e => e.innerText).join(' ');
+    check(!/password/i.test(rowsText('laptop') + rowsText('nas')), 'no sentence about passwords in either group\'s rows');
     check(/^Asks for the password of MacBook, in a box\. Used for this one run, not saved\./.test(upd(BREW).title), 'the button\'s title says what the key means');
     check(qa('.ew-group.machine .cb').length === 0, 'no tick boxes on machine rows');
     check(upd(BREW).getBoundingClientRect().width === upd(APT).getBoundingClientRect().width, 'both buttons are one width');
