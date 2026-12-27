@@ -564,7 +564,7 @@
       // Tailscale (2026-12-27 f): this Mac installs its updates itself, so there is no row and nothing counts it
       check(!row(TS) && /^MacBook3$/.test(txt('.ew-sub-t', grp('laptop'))), 'Tailscale updates itself: no row, MacBook counts 3');
       check(!/update --yes/.test(document.body.innerHTML), 'the command that does not exist on macOS is nowhere on the page');
-      check(!row(MACOS).querySelector('.ew-btn .btn') && !cb(MACOS) && txt('.ew-manual', row(MACOS)) === 'Needs you at MacBook', 'macOS itself stays "Needs you at MacBook": no button, no checkbox');
+      check(txt('.ew-btn .btn', row(MACOS)) === 'Install and restart' && !cb(MACOS), 'macOS itself: "Install and restart" (driver-apple.js), no checkbox');
       check(qa('.ew-group[data-group^="m:"] .ew-bulk').length === 0, 'no "Update the safe ones" on a machine');
       check(!grp('pi').querySelector('.ew-row'), 'the Pi patches itself: "apply" gives it nothing to run');
       check(!grp('backup-vault').querySelector('[data-action="ew-update"]'), 'the box without "apply" has no Update');

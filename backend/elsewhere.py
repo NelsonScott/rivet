@@ -1413,7 +1413,8 @@ def decide_action(it: dict) -> dict:
     Other machines (2026-12-27 b): `update` only for a row machines_apply.offer() marked
     (`can_update`: the machine's entry has "apply": true and it answered at this check); such a
     row asks first when it says so (`ask`), never mind the severity. `turn_on` (2026-12-27 f): the
-    same mark on a Mac's Tailscale row, whose one button switches on the app's own updates."""
+    same mark on a Mac's Tailscale row, whose one button switches on the app's own updates.
+    `restart_update` (2026-12-27 k): the same mark on a Mac's own macOS update; always asks first."""
     act = None
     if it.get("source") == "podman" and (it.get("status") == "rebuilt" or it.get("stateful")):
         act = "runbook" if it.get("status") == "ok" and it.get("runbook") else None
@@ -1424,7 +1425,9 @@ def decide_action(it: dict) -> dict:
             act = "update"
         elif src == "machine" and it.get("can_update") is True and not it.get("as_of"):
             # 2026-12-27 f: Tailscale's button is a setting, not an update: never ticked, never in a batch
-            act = "turn_on" if str(it.get("id")).endswith(":tailscale") else "update"
+            # k: neither is macOS's own update, whose button ("Install and restart") restarts that Mac
+            act = "turn_on" if str(it.get("id")).endswith(":tailscale") \
+                else "restart_update" if (it.get("apple") or {}).get("restart") else "update"
         elif src == "machine" and it.get("manual") and not it.get("command"):
             act = None              # 2026-12-27 c: done at that machine (macOS, Tailscale's own menu): no button
         elif src == "ha" and it.get("installable") and it.get("kind") in ("addon", "integration", "core"):
@@ -1443,7 +1446,7 @@ def decide_action(it: dict) -> dict:
     it["confirm"] = act in ("update", "ha_install") and (
         it.get("severity") == "major" or (it.get("source") == "ha" and it.get("kind") == "core"))
     if it.get("source") == "machine":
-        it["confirm"] = act == "update" and it.get("ask") is True
+        it["confirm"] = act in ("update", "restart_update") and it.get("ask") is True
     return it
 
 

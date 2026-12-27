@@ -40,6 +40,18 @@
 > row goes. With apply off the row is as in (c). New file `STATE_DIR/machines-tailscale.json`. See
 > "Tailscale on a Mac" under Other machines.
 
+> **Changed 2026-12-27 (k): Apple's own updates on a Mac (all additive; `backend/machines_apple.py`).**
+> Why: with the password box (h) a "Needs you at <label>" for Command Line Tools was no longer true. A
+> `su-` row whose list entry does not restart the Mac gets **Update** on a machine with `"apply": true`:
+> it asks for that machine's password, installs exactly that one update by its label, then the Mac's own
+> install history and its list decide. New row field `apple: {label, title, restart, os, why}`. See
+> "Apple's updates on a Mac" under Other machines.
+> Part 2 (`backend/machines_macos.py`): **macOS itself**. Its row gets one button, `action:
+> "restart_update"`, `button: "Install and restart"`: always asks first, always wants the password, never
+> ticked or batched. It is the only thing in Rivet that restarts another machine. New result
+> `restarting`, row fields `restarting` / `login`, `apple.auto` / `apple.battery`, file
+> `STATE_DIR/machines-restart.json`, a `power` section in the Mac read script. See "macOS itself".
+
 > **Changed 2026-12-27 (g): Homebrew packages that can only be removed (all additive;
 > `backend/machines_remove.py`).** The row said "needs you at <label>" for packages nobody can
 > update, there or here. The read script now also asks Homebrew what is unused and what it has
@@ -1138,8 +1150,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   from before this change loses its `command` the same way. The App Store build, or a current one: no row; the feed unreadable: a
   failed row. `su-<name>` per `softwareupdate -l` entry: red + `badge: security` when the title says
   Security (a Rapid Security Response), yellow + `badge: restart` when its action is restart, else
-  green; always `manual: "Needs you at <label>"` (it asks for that machine's password; never
-  installed remotely), and for macOS itself the reason says when macOS is set to install it by itself.
+  green; `manual: "Needs you at <label>"` (it asks for that machine's password), except what (k) below
+  gives a button, and for macOS itself the reason says when macOS is set to install it by itself.
   `brew`: ONE row, `summary` "N packages", members sorted yours first (`brew leaves` and casks), pinned
   formulae left out; yellow when one you installed jumps a major version or when Homebrew's own list
   is 14 days old or more (said first), else green; the reason gives the split ("174 behind: 38 you
@@ -1187,9 +1199,10 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     A member name that does not match `^[A-Za-z0-9][A-Za-z0-9._+@/:-]{0,127}$` (no leading dash, no
     shell character), or a row with more packages than `members` lists, keeps `copy`.
   - **Never.** An update of `tailscale` (its one setting is (f), below; 2026-12-27 c: "<name>: the Mac app has no update command; it updates
-    from its own menu at <label>."), `su-*` rows (macOS, Command Line Tools: "Needs you at <label>"),
-    `softwareupdate`, `restart`, `self-update`, `dpkg`, `_host`, `_config`. No code path restarts or shuts down another
-    machine. `rivet-apply` ends these `refused`, exit 2, having started nothing.
+    from its own menu at <label>."), a `su-*` row that restarts the Mac and is not macOS's own update (2026-12-27 k: the others are below),
+    `softwareupdate`, `restart`, `self-update`, `dpkg`, `_host`, `_config`. Only macOS's own
+    update on a Mac restarts another machine (k, "macOS itself"), on the user's click with that machine's
+    password; nothing else does, and nothing ever restarts a Debian box. `rivet-apply` ends these `refused`, exit 2, having started nothing.
   - **`rivet-apply --other-update machine:<id>:<thing> [--confirmed]`.** Rebuilt from state.json AND
     machines.json, never from the UI: the machine must be configured with apply on, the row's `host`
     must equal the config entry's (the host used is the config's), the row must be one of the two
@@ -1304,6 +1317,55 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     - *App Store build:* no row; the App Store updates it.
     - While the Mac does not answer, a kept row has no button; a kept row that says the app updates
       itself and carries no `behind_days` (written before this change) is dropped.
+  - **Apple's updates on a Mac (2026-12-27 k, `machines_apple.py`).** `softwareupdate -l` gives a label,
+    a title and whether it restarts; the row keeps them in `apple`. Two updates with one title get
+    different ids (`-<version>` at the end of the second).
+    - *Which rows.* `apple.restart` is exactly `false` (unknown counts as a restart), apply on, `ok`, no
+      `as_of`, a label that matches `^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,127}$`. `action: "update"`,
+      `manual: null`, `password: {names: [name], only: true}`, reason "No restart. Rivet asks for the
+      password of <label>." It can be ticked for Update now, never in the safe set. A kept row of a
+      Mac that does not answer: no button, `manual: "Waits for <label>"`.
+    - *The run.* `machines_apple.INSTALL_SCRIPT`: `sudo -n softwareupdate --install "$1"
+      --agree-to-license`, the label as its own quoted argument, wrapped by (h) for the password. Never
+      `--all`, `--recommended`, `--restart`, `--force`. Up to an hour (`RIVET_APPLE_TIMEOUT_S`);
+      "Downloading: 41.20%" becomes `pct` and the row's line. Root is enough here: an owner's password
+      (`--user`, `--stdinpass`) is only for macOS itself on Apple silicon.
+    - *What decides.* `softwareupdate --install` ends 0 for a label Apple withdrew. So: `updated` when
+      `softwareupdate --history` lists that title and version, or when the command ended 0 and the list,
+      read again, no longer has the label. "No such update" = failed, "Apple no longer offers it". Still
+      listed = failed, with the line softwareupdate gave. List unreadable or link lost = "could not confirm".
+  - **macOS itself (2026-12-27 k, `machines_macos.py`).** Proven against fakes only.
+    - *Which row.* `apple.os` and `apple.restart` both exactly `true`, and the same major version as
+      installed (a new major version stays "Needs you at <label>"), apply on, `ok`, no `as_of`, not on
+      battery (then `manual: "Plug in <label> first"`; from `pmset -g batt` at the check).
+      `action: "restart_update"`, `confirm: true`, `password.only: true`. Not `update`, so no checkbox, never in
+      a ticked batch, never safe. Without `--confirmed` or a password: `refused`, nothing sent.
+    - *The confirmation* says: save your work, it restarts and closes what is open, half an hour or more
+      to get ready, then away about 10 minutes, it may wait at its login screen with what runs under the login off.
+    - *The run.* `RESTART_SCRIPT` stops before anything starts when the Mac is not on mains power, or when
+      `ps` shows startosinstall, shutdown, or another softwareupdate that installs or downloads (an
+      update started in System Settings cannot be seen this way). Then `softwareupdate --install "$1" --restart
+      --agree-to-license --user "$(id -un)" --stdinpass` as root. Apple silicon wants an owner of the disk
+      besides root; the same password goes to its stdin by the shell's own `printf`, without a newline
+      (macOS 27 rejects one with it). Intel: no `--user`, no `--stdinpass`. Never `--force`. `caffeinate`
+      keeps the Mac awake meanwhile. Up to 2 h (`RIVET_MACOS_TIMEOUT_S`). To 60 % is the download, then it prepares.
+    - *How it ends.* The link drops, or the command ends 0, after it said it was ready (95 % or
+      "Downloaded"): `restarting`, exit 0, row `cant_check` + `restarting: true`. Not taken ("Password
+      rejected", not an owner), on battery, busy: `needs_you`. Withdrawn, exit 0 with nothing done, an
+      error: `failed`. The link drops earlier: `failed`, "If it goes on, <label> restarts by itself".
+    - *`machines-restart.json`* `{<machine>: {id, from, to, build, boot, at, sure}}`: advice, no command
+      and no password; broken or missing means nothing is known. Kept a week at most.
+    - *The checks after it.* No answer within 45 min: the `_host` row says "is restarting ..., usually
+      back in about 10 minutes" (`restarting: true`), never a failure. Later, or as soon as it refuses the
+      key (a Mac with FileVault takes no keys before someone logs in): `login: true`, "probably waits at its
+      login screen. Log in there once." On the new build: `updated`, said once, with `after_check` a problem when
+      nobody is logged in there (`/dev/console` is root's). Restarted (`kern.boottime` moved) on the old
+      version, or not restarted after 45 min: the row is back with its button and `last_run` says which.
+    - *Nothing else touches it.* `machines_macos.hands_off`: Fix it refuses a row with `action:
+      "restart_update"`, `restarting: true` or `login: true` before anything else is looked at (exit 2,
+      nothing sent), whatever `can_fix` or `last_run` on it says. Restart Rivet (j) is refused for the whole run.
+    - *No "tonight".* Every way to install later either needs the password kept for hours (here or
+      there) or is not supported by Apple for this, so there is none.
   - **With that machine's password (2026-12-27 h, `machines_password.py`).** For a machine with
     `"apply": true` only.
     - *Which packages.* An entry of machines-left.json whose `why` is "its installer asks for the
@@ -1490,6 +1552,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   `backend/tests/test_machines_password.py` (2026-12-27 h: right, wrong, not allowed, link lost, a tool
   that echoes the password; a canary looked for in every file and all output; the real shell text
   under sh, bash and dash with a fake sudo), selftest "machine password", e2e `other-machines-password`.
+  `backend/tests/test_machines_apple.py`, `backend/tests/test_machines_macos.py` and e2e `other-machines-apple` (2026-12-27 k).
 
 **Shell extension.** Unchanged and must stay so: it reads `groups`/`summary`, and `elsewhere` is
 neither, so Other software can never inflate the top-bar badge. (There is no flag for counting it; one

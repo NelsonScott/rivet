@@ -209,6 +209,7 @@ class ReadOnly(unittest.TestCase):
                "date": None, "expr": None, "head": None, "tail": None, "sort": None, "tr": None, "cat": None, "ls": None,
                "grep": None, "stat": None, "command": ("-v",), "[": None, ".": None,
                "defaults": ("read",), "softwareupdate": ("-l",), "apt": ("list",), "apt-config": ("dump",),
+               "pmset": ("-g",), "sysctl": ("-n",),       # on mains power? up since when? (2026-12-27 k)
                "systemctl": ("is-enabled",), "dpkg": ("--audit",),
                # `update` refreshes Homebrew's own package list (a cache): the one thing a read may
                # refresh on another machine, at most once a day (the owner's call, 2026-12-27)

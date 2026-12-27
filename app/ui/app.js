@@ -929,7 +929,7 @@
   function ewRunFailed(it) { return EW_FAILED.includes((it.last_run || {}).result) && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running'); }
   // a row of another machine (2026-12-27 i): only when the backend says so (`can_fix`: "steps" = Rivet
   // does it itself, "claude" = only Claude can look into it); a clean row has no button
-  function ewFixable(it) { return it.source === 'machine' ? !!it.can_fix && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running') : ewRunFailed(it); }
+  function ewFixable(it) { return it.action === 'restart_update' || it.restarting || it.login ? false : it.source === 'machine' ? !!it.can_fix && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running') : ewRunFailed(it); }
   function ewFixNeedsClaude(it) { return noClaude() && it.can_fix !== 'steps'; }
   function ewFixTitle(it) {
     if (it.source !== 'machine') return 'Claude looks into it (Home Assistant state and logs), retries once, restarts Home Assistant only if a restart is pending';
@@ -951,7 +951,7 @@
   // rivet-apply reads (machines_apply.unwell), so the page offers nothing it would refuse.
   function ewUnwell() { return ((state.health || {}).checks || []).length > 0 || !!(state.doc && state.doc.status === 'error'); }
   function ewHeld(it) {
-    if (!it || !ewMachine(it) || !/^(update|turn_on)$/.test(it.action || '') || it.status !== 'ok') return null;
+    if (!it || !ewMachine(it) || !/^(update|turn_on|restart_update)$/.test(it.action || '') || it.status !== 'ok') return null;
     return ewHeldMachine(it);
   }
   function ewHeldMachine(it) {
@@ -963,7 +963,7 @@
   function ewMachineAsks(it) { return !!it && ewMachine(it) && it.action === 'update' && it.confirm === true; }
   // 2026-12-27 h: some packages of this row go in only with that machine's password. The bridge asks for it
   // in a native box; it never reaches this page.
-  function ewPassword(it) { return it && ewMachine(it) && it.action === 'update' && it.password && (it.password.names || []).length ? it.password : null; }
+  function ewPassword(it) { return it && ewMachine(it) && /^(update|restart_update)$/.test(it.action || '') && it.password && (it.password.names || []).length ? it.password : null; }
   function ewPasswordTitle(it) { return ewPassword(it) ? `Asks for the password of ${it.machine_label || 'that machine'} first. ` : ''; }
   // Homebrew packages that can only be removed (2026-12-27 g, machines_remove.py): `remove` on a member is
   // the command, there only when apply is on and Homebrew no longer offers a package of yours
@@ -1098,7 +1098,7 @@
   function ewBadge(it) {
     if (it.status === 'rebuilt') return '';          // same version, new digest: nothing to do (2026-11-01)
     if (it.status === 'failed') return `<span class="badge critical">CHECK FAILED</span>`;
-    if (it.status === 'cant_check') return `<span class="badge grey">${it.unreachable ? 'UNREACHABLE' : 'CAN’T CHECK'}</span>`;
+    if (it.status === 'cant_check') return `<span class="badge grey">${it.restarting ? 'RESTARTING' : it.login ? 'LOG IN THERE' : it.unreachable ? 'UNREACHABLE' : 'CAN’T CHECK'}</span>`;
     if (ewMachine(it) && it.status === 'ok') {     // the colour is the row's risk (machines.py), the word says why
       const cls = { green: 'patch', yellow: 'minor', red: 'major' }[it.risk] || 'minor';
       const text = it.badge === 'restart' ? 'RESTART' : it.badge === 'security' ? 'SECURITY' : it.badge === 'cleanup' ? 'CLEAN UP' : it.badge === 'retired' ? 'RETIRED' : it.count ? 'UPDATES'
@@ -1154,7 +1154,7 @@
     if (it.action === 'ha_install' && ewCore(it)) return `Home Assistant: check_config, then update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ' (no backup: this Home Assistant cannot take one with the update)'}, then wait while it restarts (up to 30 min)`;
     if (it.action === 'ha_install') return `Home Assistant: update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ''}${ewIntegration(it) ? ', then one Home Assistant restart to load it' : ''}`;
     // another machine: the exact remote commands, as rivet-apply rebuilds them (machines_apply.plan)
-    if (ewMachine(it) && /^(update|turn_on)$/.test(it.action || '')) return (it.does || []).map(c => `${(!alias && it.machine_label) || it.host || 'ssh'} $ ${c}`).join('\n');
+    if (ewMachine(it) && /^(update|turn_on|restart_update)$/.test(it.action || '')) return (it.does || []).map(c => `${(!alias && it.machine_label) || it.host || 'ssh'} $ ${c}`).join('\n');
     return it.command ? '$ ' + it.command : '';
   }
   function ewButton(it) {
@@ -1165,6 +1165,9 @@
       // 2026-12-27 f: a setting on another machine (a Mac's Tailscale updates itself): one click, no checkbox, never in a batch
       case 'turn_on': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
         return `<button class="btn small primary ew-do ew-turn-on" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it, true))}"`}>${esc(it.button || 'Turn on')}</button>`;
+      // 2026-12-27 k: macOS itself. It restarts that Mac, so it always asks first; no checkbox, never in a batch
+      case 'restart_update': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
+        return `<button class="btn small primary ew-do ew-restart-update" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="Asks first, then for the password of ${esc(it.machine_label || 'that machine')}"`}>${esc(it.button || 'Install and restart')}</button>`;
       case 'ha_install': return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>Install in HA</button>`;
       case 'copy': return it.command ? `<button class="btn small ew-copy" data-action="ew-copy" data-text="${esc(it.command)}" title="Copy: ${esc(it.command)}" aria-label="Copy the command">${svgCopy}Copy</button>` : '';
       case 'open': return it.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(it.link)}" title="${esc(it.link)}">${it.source === 'ha' ? 'Open in HA' : 'Open'} ↗</button>` : '';
@@ -1256,8 +1259,9 @@
     const fix = fixable && ewFixNeedsClaude(it) ? noClaudeNote('small') : fixable ? `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ` title="${esc(ewFixTitle(it))}"`}>${r.kind === 'fix' ? 'Try again' : 'Fix it'}</button>` : '';
     // 2026-12-27 h: it stopped on that machine's password; when the row's own Update does not ask for it, this does (a Remove always: g)
     const pw = r.password && (r.kind === 'remove' || !ewPassword(it)) ? `<button class="btn small primary ew-password" data-action="ew-password" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ''}>${r.kind === 'remove' ? 'Remove' : r.kind === 'fix' ? 'Fix it' : esc(it.button || 'Update')} with the password of ${esc(it.machine_label || 'that machine')}</button>` : '';
-    const skipped = r.result === 'skipped';       // nothing ran (HA went away mid-bulk): neutral, not red
-    return `<div class="ew-run ${skipped ? 'skipped' : needs ? 'needs' : r.ok ? 'ok' : 'fail'}${r.kind === 'fix' ? ' fix' : ''}" data-id="${esc(it.id)}"><div class="st">${skipped ? '–' : needs ? '⚠' : r.ok ? '✓' : '✕'} ${esc(r.summary || (r.ok ? 'Done.' : 'It did not work.'))}${restart}${fallback}${hacs}${pw}${fix}
+    const away = r.result === 'restarting';       // k: that Mac restarts now; the next check says how it went
+    const skipped = away || r.result === 'skipped';       // nothing ran (HA went away mid-bulk): neutral, not red
+    return `<div class="ew-run ${skipped ? 'skipped' : needs ? 'needs' : r.ok ? 'ok' : 'fail'}${r.kind === 'fix' ? ' fix' : ''}" data-id="${esc(it.id)}"><div class="st">${away ? '↻' : skipped ? '–' : needs ? '⚠' : r.ok ? '✓' : '✕'} ${esc(r.summary || (r.ok ? 'Done.' : 'It did not work.'))}${restart}${fallback}${hacs}${pw}${fix}
         <button class="btn small ghost" data-action="ew-dismiss" data-id="${esc(it.id)}">Dismiss</button></div>
       ${!r.ok && !needs && lines.length ? `<pre class="ew-log mono">${lines.map(esc).join('\n')}</pre>` : ''}</div>`;
   }
@@ -1291,6 +1295,7 @@
   function renderEwMachineConfirm(it, tick) {
     const where = it.machine_label || it.host || 'the other machine', thing = (it.id || '').split(':')[2];
     const extra = thing === 'apt' ? `Runs as root on ${where}${ewPassword(it) ? '' : ', and only if it lets its user do that without a password'}. Rivet never restarts ${where}; afterwards it checks for half-installed packages and newly failed services.`
+      : /^su-/.test(thing) ? `Exactly this one update from Apple, nothing else. It does not restart ${where}.`
       : `${it.count ? `Exactly these ${it.count - (it.stuck_count || 0)} packages, nothing else. ` : ''}${ewLeftovers(it).length ? `Removes what nothing on ${where} uses: ${ewLeftovers(it).map(p => p.name).join(', ')}. ` : ''}Afterwards Rivet checks that the services Homebrew runs are still up and that nothing has broken links; it says what it finds and repairs nothing.`;
     return `<div class="ew-confirm ew-machine-confirm" data-id="${esc(it.id)}">
       <p><b>${esc(it.button || 'Update')} ${esc(it.name)} on ${esc(where)}?</b> ${esc(it.summary || (it.installed && it.latest ? it.installed + ' → ' + it.latest : ''))}, over ssh.</p>
@@ -1303,8 +1308,23 @@
         : `<button class="btn small primary" data-action="ew-go" data-id="${esc(it.id)}">${esc(it.button || 'Update')}</button>`}</div>
     </div>`;
   }
+  // macOS itself on another Mac (2026-12-27 k): the one confirmation says what the restart costs
+  function renderEwRestartUpdateConfirm(it) {
+    const where = it.machine_label || it.host || 'the other machine';
+    return `<div class="ew-confirm ew-machine-confirm ew-restart-update-confirm" data-id="${esc(it.id)}">
+      <p><b>Install ${esc(it.name)} ${esc(it.latest || '')} on ${esc(where)} and restart it?</b></p>
+      <p class="warn">Save your work there first. ${esc(where)} restarts by itself when the update is ready, and closes what is open.</p>
+      <p>Getting it ready takes half an hour or more${it.size_bytes ? ` (${fmtBytes(it.size_bytes)})` : ''}; ${esc(where)} stays usable. Then it is away for about 10 minutes. Leave it plugged in, with the lid open.</p>
+      <p>It may then wait at its login screen. Until you log in there, what runs under your login stays off, and Rivet may not reach it.</p>
+      <p>Rivet asks for the password of ${esc(where)} next.</p>
+      <div class="cmd mono" title="${esc(ewDoes(it, true))}">${esc(ewDoes(it))}</div>
+      <div class="btns"><button class="btn small" data-action="ew-cancel">Cancel</button>
+        <button class="btn small primary" data-action="ew-go" data-id="${esc(it.id)}">${esc(it.button || 'Install and restart')}</button></div>
+    </div>`;
+  }
   function renderEwConfirm(it) {
     if (ewCore(it)) return renderEwCoreConfirm(it, state.ewConfirmTick === it.id);
+    if (it.action === 'restart_update') return renderEwRestartUpdateConfirm(it);
     if (ewMachine(it)) return renderEwMachineConfirm(it, state.ewConfirmTick === it.id);
     const ha = it.action === 'ha_install';
     return `<div class="ew-confirm" data-id="${esc(it.id)}">
@@ -1411,6 +1431,7 @@
       : ewMachine(it) && it.status === 'ok' ? (it.self_handled ? 'Nothing to do: this machine installs it by itself.' : it.manual ? it.manual + (/^Needs you/.test(it.manual) ? '. Rivet does not do this from here.' : '.')
         : ewHeld(it) ? ewHeld(it) + '.'
         : !it.action && ewRemovables(it).length ? 'Homebrew no longer offers it, so there is nothing to update. Remove it if you do not need it, or leave it: it keeps working.'
+        : it.action === 'restart_update' ? `${it.button || 'Install and restart'} asks first, then for the password of ${it.machine_label || 'that machine'}, and runs this there over ssh. ${it.machine_label || 'That machine'} restarts; the next checks say how it went:`
         : it.action === 'turn_on' ? `${it.button || 'The button'} changes this one setting on ${it.machine_label || 'that machine'} over ssh, then reads it back:`
         : it.action === 'update' ? `${it.button || 'Update'} ${ewPassword(it) ? `asks for the password of ${it.machine_label || 'that machine'}, then ` : ''}runs this on ${it.machine_label || 'that machine'} over ssh, shows the output here, then reads the machine again and checks that things still work:`
         : it.command ? 'Rivet only reads this machine: updating it from here is switched off ("apply": true in its machines.json entry turns it on). To do it yourself, run this in a terminal:' : 'Nothing Rivet can do from here.')

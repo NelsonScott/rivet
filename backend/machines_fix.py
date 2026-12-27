@@ -38,6 +38,7 @@ import elsewhere_apply as EA
 import machines as M
 import machines_apply as MA
 import machines_left as ML
+import machines_macos
 import machines_password as MP
 from common import STATE_PATH, now_iso
 from common import run as sh_run
@@ -226,7 +227,7 @@ def mark(row: dict) -> dict:
     """`can_fix` on the row: "steps" (Rivet can do it itself), "claude" (only Claude can look into
     it), or absent. The page shows Fix it for exactly that, so a clean row has no button."""
     row.pop("can_fix", None)
-    if row.get("source") != "machine" or MA.thing_of(row) != "brew" or row.get("as_of"):
+    if row.get("source") != "machine" or MA.thing_of(row) != "brew" or row.get("as_of") or machines_macos.hands_off(row):
         return row
     fx = _fx(row)
     if any(_list(fx, k) for k in STEPS):
@@ -240,7 +241,7 @@ def refusal(it: dict) -> str | None:
     """Why there is no Fix it for this machine row, before anything is sent."""
     name, label, thing = it.get("name") or it.get("id"), it.get("machine_label") or "that machine", MA.thing_of(it)
     if thing == "restart" or thing.startswith("su-") or thing == "softwareupdate":
-        return f"{name}: Rivet never installs macOS or restarts another machine; it needs you at {label}."
+        return f"{name}: Fix it never installs Apple's updates or restarts another machine; it needs you at {label}."
     if thing != "brew":
         return f"{name}: a repair on {label} needs root there, so it needs you at {label}."
     if it.get("as_of"):
