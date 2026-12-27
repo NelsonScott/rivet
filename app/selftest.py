@@ -963,6 +963,53 @@ def run():
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
     check(calls == ["--other-update %s --confirmed" % core["id"], "--other-update %s" % core["id"]],
           "the row's confirmation becomes --confirmed, nothing else does (%s)" % calls)
+
+    # ------------------------------------- Other machines (2026-12-27 b)
+    print("\nother machines: tickable, never in the safe set, after the local rows and before HA core:")
+    mbrew = {"id": "machine:laptop:brew", "source": "machine", "name": "Homebrew", "machine": "laptop", "status": "ok",
+             "severity": "patch", "action": "update", "confirm": True, "warning": None}
+    mapt = dict(mbrew, id="machine:nas:apt", name="apt packages", machine="nas", confirm=False)
+    mcopy = dict(mbrew, id="machine:off:brew", action="copy", confirm=False)          # apply is off for that machine
+    mmac = dict(mbrew, id="machine:laptop:su-macos", name="macOS", action=None, confirm=False)
+    check(U.Bridge.other_tickable(mbrew) and U.Bridge.other_tickable(mapt), "a machine row with Update can be ticked")
+    check(not any(U.Bridge.other_safe(r) for r in (mbrew, mapt, mcopy, mmac)),
+          "no machine row is ever in the safe set, not even a patch that needs no confirmation")
+    check(not U.Bridge.other_tickable(mcopy) and not U.Bridge.other_tickable(mmac),
+          "apply off (Copy) and macOS (no button): not tickable")
+    U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0},
+                                       "elsewhere": {"items": rows + [core, mbrew, mapt, mcopy, mmac]}})
+    out.clear()
+    open(os.path.join(TMP, "other-calls.log"), "w").close()
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True,
+                         "ids": [core["id"], mbrew["id"], "npm:a", mapt["id"], mcopy["id"], mmac["id"]]}))
+    wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
+    calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
+    check(calls == ["--other-update npm:a", "--other-update machine:laptop:brew --confirmed",
+                    "--other-update machine:nas:apt", "--other-update %s --confirmed" % core["id"]],
+          "ticked: the local row, then the machines one at a time (the one that asks with --confirmed), core last (%s)" % calls)
+    refused = [e["other_id"] for e in oevs() if e.get("step") == "done" and e["other"]["result"] == "refused"]
+    check(refused == [mcopy["id"], mmac["id"]], "a Copy row and macOS are refused, never run (%s)" % refused)
+    out.clear()
+    open(os.path.join(TMP, "other-calls.log"), "w").close()
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [mapt["id"], mbrew["id"], "npm:a"]}))
+    wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
+    calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
+    check(calls == ["--other-update npm:a"], "\"Update the safe ones\" never runs anything on another machine (%s)" % calls)
+    refused = [e["other_id"] for e in oevs() if e.get("step") == "done" and e["other"]["result"] == "refused"]
+    check(refused == [mapt["id"], mbrew["id"]], "both machine rows are refused there (%s)" % refused)
+    out.clear()
+    open(os.path.join(TMP, "other-calls.log"), "w").close()
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": mbrew["id"], "confirmed": True}))
+    wait_for(lambda: any(e.get("step") == "done" for e in oevs()) and not b.applying, 4000)
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": mapt["id"]}))
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": mbrew["id"]}))       # while the first one runs
+    wait_for(lambda: len([e for e in oevs() if e.get("step") == "done"]) == 3 and not b.applying, 4000)
+    calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
+    check(calls == ["--other-update machine:laptop:brew --confirmed", "--other-update machine:nas:apt"],
+          "a machine row's own button: only the id (and --confirmed after its confirmation), one run at a time (%s)" % calls)
+    busy = [e for e in oevs() if e.get("step") == "done" and e.get("synthetic")]
+    check(len(busy) == 1 and busy[0]["other_id"] == mbrew["id"] and busy[0]["other"]["result"] == "refused",
+          "a second machine update while one runs is refused")
     del os.environ["RIVET_COLLECT_CMD"]
     print("\nother software: a single integration install is followed by one HA restart; otherFix:")
     fake_claude = os.path.join(TMP, "claude")            # Fix it needs a claude to exist (never run here)

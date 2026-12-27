@@ -530,6 +530,13 @@ input{font-family:var(--font)}
 .ew-confirm p{margin:0 0 6px;line-height:1.45}
 .ew-confirm .warn{color:var(--yellow);font-weight:600}
 .ew-confirm .cmd{font-size:12px;padding:6px 8px;border-radius:6px;background:var(--log-bg);color:var(--log-fg);word-break:break-all}
+/* another machine (2026-12-27 b): one remote command a line, and what was looked at afterwards */
+.ew-machine-confirm .cmd{white-space:pre-wrap}
+.ew-confirm .bad{color:var(--red-text);font-weight:600}
+.ew-after{margin-top:8px}
+.ew-after p{margin:0 0 4px;line-height:1.45}
+.ew-after p.warn{color:var(--yellow);font-weight:600}
+.ew-after p.bad{color:var(--red-text)}
 .ew-confirm .btns{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
 .ew-confirm .btns .btn.primary{padding:0 14px;box-shadow:none}
 .ew-run .st{display:flex;align-items:center;gap:8px;font-weight:600}
