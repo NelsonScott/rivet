@@ -181,6 +181,7 @@ class Bridge:
         self._asking = False         # a box is open
         self._pw = None              # for a ticked run: {machine id: password, or None = skipped}
         self._pw_retry = {}          # row id -> (msg, flag) of a run that ended "needs the password"
+        self._answers = 0            # answers about another machine being written (2026-12-27 s)
         self._health = None          # the running `rivet-doctor health` process, if any
         self._steam = None           # the running Steam-only re-check, if any (2026-11-10)
         self._steam_last = -1e9      # monotonic start of the last one (focus debounce)
@@ -538,6 +539,8 @@ class Bridge:
             return "a fix is running"
         if self._collect_proc is not None or self._health is not None:
             return "a check is running"
+        if self._answers:
+            return "an answer is being saved"
         return None
 
     def cmd_restartApp(self, _msg):
@@ -1841,6 +1844,63 @@ class Bridge:
             log("otherRemove %s refused: no package" % msg.get("id"))
             return False
         return self._other_spawn(msg, "--other-remove")
+
+    # ---- answers about another machine (2026-12-27 s, CONTRACT.md "Routine work without a click") ----
+    # Written by rivet-apply (machines.json, machines-kept.json), which also puts them into state.json;
+    # then the page gets the fresh state. Nothing is sent to the machine, so a running update is no reason to wait.
+    MACHINE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9:-]{0,79}\Z")
+
+    def cmd_machineRoutine(self, msg):
+        """{id: machine id, on: bool}: may Rivet do the routine things there by itself."""
+        if not isinstance(msg.get("on"), bool):
+            log("machineRoutine refused: on=%r" % (msg.get("on"),))
+            return False
+        return self._machine_answer(msg, ["--machine-routine", str(msg.get("id") or ""), "--on" if msg["on"] else "--off"])
+
+    def cmd_machineKeep(self, msg):
+        """{id: machine id, package: "cask:rar"}: never ask to remove it again."""
+        if not self.PACKAGE_RE.match(str(msg.get("package") or "")):
+            log("machineKeep refused: no package")
+            return False
+        return self._machine_answer(msg, ["--machine-keep", str(msg.get("id") or ""), "--package", str(msg["package"])])
+
+    def _machine_answer(self, msg, args):
+        if not self.MACHINE_ID_RE.match(str(msg.get("id") or "")):
+            log("%s refused: an odd id" % args[0])
+            return False
+        env_cmd = os.environ.get("RIVET_APPLY_CMD")
+        if not env_cmd and (self.demo or not os.path.exists(APPLY_BIN)):
+            self.push_error("Demo: nothing was saved." if self.demo else "rivet-apply is not installed yet (%s)." % APPLY_BIN)
+            return False
+        argv = (shlex.split(env_cmd) if env_cmd else [APPLY_BIN]) + args
+        log("machine answer: %s" % " ".join(argv))
+        try:
+            proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+        except GLib.Error as exc:
+            self.push_error("could not start %s: %s" % (argv[0], exc.message))
+            return False
+        self._track(proc)
+        self._answers += 1
+
+        def ended(p, res):
+            why = "Rivet could not save that answer."
+            try:
+                _ok, out, _err = p.communicate_utf8_finish(res)
+                ev = json.loads((out or "").strip().splitlines()[-1])
+                why = None if ev.get("status") == "ok" else ev.get("summary") or why
+            except (GLib.Error, ValueError, IndexError, AttributeError) as exc:
+                log("machine answer: no result (%s)" % type(exc).__name__)
+            finally:
+                self._answers -= 1
+                self._release(p)
+            if why:
+                self.push_error(why)
+            if self.applying or self.doctor_active:
+                self._state_pending = True         # as for any change on disk: never over a progress screen
+            else:
+                self.push_state()
+        proc.communicate_utf8_async(None, None, ended)
+        return True
 
     PACKAGE_RE = re.compile(r"^(cask|formula):[A-Za-z0-9][A-Za-z0-9._+@/:-]{0,127}\Z")
 
