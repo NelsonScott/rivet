@@ -42,11 +42,13 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "release":
     doc["flags"]["reboot_required"] = True
     doc["host"]["os"] = "Fedora Linux 44 (Workstation Edition)"
 
-if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password"):
+if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password", "machines-remove"):
     import datetime, tempfile
     password = os.environ["RIVET_FAKE_SCENARIO"] == "machines-password"
     applying = os.environ["RIVET_FAKE_SCENARIO"] != "machines"
     tailscale = os.environ["RIVET_FAKE_SCENARIO"] == "machines-tailscale"
+    if os.environ["RIVET_FAKE_SCENARIO"] == "machines-remove":       # 2026-12-27 g: only old packages are left
+        os.environ["FAKE_SSH_OLD"] = "leftover,rar,only"
     backend = os.path.join(here, "..", "..", "backend")
     sys.path.insert(0, backend)
     import elsewhere, machines

@@ -1631,7 +1631,9 @@ class Bridge:
             return False
         label = it.get("machine_label") or "that machine"
         names = (need or {}).get("names") or []
-        spec = {"label": label, "names": names, "row": it.get("name") or rid, "rest": bool(need) and not need.get("only"), "batch": False}
+        pkg = str(msg.get("package") or "").partition(":")[2] if flag == "--other-remove" else ""
+        what = "Removing %s" % pkg if pkg else it.get("name") or rid
+        spec = {"label": label, "names": names, "row": what, "rest": bool(need) and not need.get("only"), "batch": False}
 
         def done(result, pw, why):
             if result == "ok":
@@ -1652,7 +1654,9 @@ class Bridge:
         if again is None:
             self._other_push_done(rid, "Run it again first; Rivet no longer knows which step asked.", result="refused", clear=False)
             return False
-        return self._with_password(again[0], again[1], self._password_need(self._row(rid)))
+        # a Remove is about its one package, whatever else in the row would ask (2026-12-27 g)
+        need = None if again[1] == "--other-remove" else self._password_need(self._row(rid))
+        return self._with_password(again[0], again[1], need)
 
     def cmd_machinePassword(self, msg):
         """Before "Update now" with ticked rows: ask for what they need up front, once per machine, so
@@ -1733,7 +1737,13 @@ class Bridge:
             log("otherRemove %s refused: a bulk update is running" % rid)
             self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False)
             return False
+        # 2026-12-27 g: one package of another machine (`package`: "cask:rar"), after its confirmation
+        if str(msg.get("id") or "").startswith("machine:") and not self.PACKAGE_RE.match(str(msg.get("package") or "")):
+            log("otherRemove %s refused: no package" % msg.get("id"))
+            return False
         return self._other_spawn(msg, "--other-remove")
+
+    PACKAGE_RE = re.compile(r"^(cask|formula):[A-Za-z0-9][A-Za-z0-9._+@/:-]{0,127}\Z")
 
     def _other_spawn(self, msg, flag, secret=None):
         rid = str(msg.get("id") or "")
@@ -1761,6 +1771,8 @@ class Bridge:
             # 2026-11-10: HA core installs only with this (the row's confirmation, or ticked for
             # Update now); rivet-apply refuses core without it. Harmless for any other row.
             argv.append("--confirmed")
+        if flag == "--other-remove" and rid.startswith("machine:"):
+            argv += ["--package", str(msg.get("package"))] + (["--confirmed"] if msg.get("confirmed") is True else [])
         if secret is not None:
             argv.append("--password-stdin")
         log("other %s: %s" % ({"--other-remove": "remove", "--other-fix": "fix", "--ha-restart": "restart"}
@@ -2032,6 +2044,9 @@ class Bridge:
         it = next((i for i in ((doc.get("elsewhere") or {}).get("items") or []) if i.get("id") == rid), {})
         name, to = it.get("name") or rid, it.get("latest") or "?"
         ha = it.get("source") == "ha"
+        if remove and it.get("source") == "machine":        # 2026-12-27 g: the row stays, nothing is played
+            self._other_push_done(rid, "Demo: nothing was removed.", result="refused", clear=False)
+            return
         if remove:
             self.applying = True
 

@@ -56,6 +56,7 @@
     ewConfirmTick: null,        // 2026-11-10: that confirmation ticks HA core for Update now instead of installing
     ewBulkAsk: null,            // {group, ids}: the "Update the safe ones" confirmation on screen
     ewRemoveAsk: null,          // the row id whose Remove confirmation is on screen (otherRemove)
+    ewRemovePkg: null,          // and, on another machine, the package it is about ("cask:rar")
     ewBatch: null,              // {group, ids, done, stopping}: a bulk run in progress (otherUpdateMany)
     ewHaRestart: null,          // {phase, msg}: rivet-apply --ha-restart running (after an integration install)
     ewRestartAsk: null,         // the row id whose "Restart Home Assistant?" confirm is open
@@ -911,6 +912,9 @@
   function ewUnwell() { return ((state.health || {}).checks || []).length > 0 || !!(state.doc && state.doc.status === 'error'); }
   function ewHeld(it) {
     if (!it || !ewMachine(it) || !/^(update|turn_on)$/.test(it.action || '') || it.status !== 'ok') return null;
+    return ewHeldMachine(it);
+  }
+  function ewHeldMachine(it) {
     const m = ewMachines().find(x => x.id === it.machine);
     return m && m.hold_when_unwell === true && ewUnwell()
       ? `Not now: this PC reported a problem, and ${m.label || it.machine_label || 'that machine'} is set to be left alone until that is cleared` : null;
@@ -921,6 +925,11 @@
   // in a native box; it never reaches this page.
   function ewPassword(it) { return it && ewMachine(it) && it.action === 'update' && it.password && (it.password.names || []).length ? it.password : null; }
   function ewPasswordTitle(it) { return ewPassword(it) ? `Asks for the password of ${it.machine_label || 'that machine'} first. ` : ''; }
+  // Homebrew packages that can only be removed (2026-12-27 g, machines_remove.py): `remove` on a member is
+  // the command, there only when apply is on and Homebrew no longer offers a package of yours
+  function ewPkgKey(p) { return (p.cask ? 'cask:' : 'formula:') + p.name; }
+  function ewRemovables(it) { return ewMachine(it) && it.status === 'ok' && !it.as_of && !ewHeldMachine(it) ? (it.members || []).filter(p => p.remove) : []; }
+  function ewLeftovers(it) { return (it.members || []).filter(p => p.leftover && !p.stuck); }
   function ewAfterOff(it) { return !!it && ewMachine(it) && !!it.after_check && it.after_check.ok === false; }
   function ewGroups() {
     const ms = ewMachines();
@@ -1041,12 +1050,14 @@
     if (it.status === 'cant_check') return `<span class="badge grey">${it.unreachable ? 'UNREACHABLE' : 'CAN’T CHECK'}</span>`;
     if (ewMachine(it) && it.status === 'ok') {     // the colour is the row's risk (machines.py), the word says why
       const cls = { green: 'patch', yellow: 'minor', red: 'major' }[it.risk] || 'minor';
-      const text = it.badge === 'restart' ? 'RESTART' : it.badge === 'security' ? 'SECURITY' : it.count ? 'UPDATES'
+      const text = it.badge === 'restart' ? 'RESTART' : it.badge === 'security' ? 'SECURITY' : it.badge === 'cleanup' ? 'CLEAN UP' : it.badge === 'retired' ? 'RETIRED' : it.count ? 'UPDATES'
         : it.severity in EW_BADGE && it.severity !== 'unknown' ? EW_BADGE[it.severity][1] : it.risk === 'red' ? 'NEEDS A LOOK' : 'NEW VERSION';
+      if (it.badge === 'retired' && it.risk === 'green') return `<span class="badge grey" data-risk="green" title="Homebrew no longer offers it">${text}</span>`;
       return `<span class="badge ${cls}" data-risk="${esc(it.risk || '')}" title="${esc({ green: 'Green: routine', yellow: 'Yellow: look before you do it', red: 'Red: needs attention' }[it.risk] || '')}">${text}</span>`;
     }
-    if (it.status === 'updated' && ewAfterOff(it)) return `<span class="badge minor" title="Updated, but something is off afterwards. See the details.">UPDATED</span>`;
-    if (it.status === 'updated') return `<span class="badge patch">${it.pulled ? 'PULLED' : 'UPDATED'}</span>`;
+    const did = it.badge === 'done' ? 'DONE' : 'UPDATED';        // g: packages were removed, nothing was updated
+    if (it.status === 'updated' && ewAfterOff(it)) return `<span class="badge minor" title="${did === 'DONE' ? 'Done' : 'Updated'}, but something is off afterwards. See the details.">${did}</span>`;
+    if (it.status === 'updated') return `<span class="badge patch">${it.pulled ? 'PULLED' : did}</span>`;
     const cc = ewCore(it) && it.core_check;
     if (cc) {        // HA core (2026-11-10): the step in code (PATCH / MONTHLY), the colour from the check
       const cls = { green: 'patch', yellow: 'minor', red: 'major' }[cc.risk] || 'minor';
@@ -1064,7 +1075,7 @@
     if (ewNeedsYou(it) && !state.ewRuns[it.id]) return ['warn', it.last_run.note || 'Home Assistant is waiting for you.'];
     if (ewFixable(it) && !state.ewRuns[it.id]) return ['bad', (it.last_run.note || 'The last update failed.').replace(/^(Not fixed: )?/, it.last_run.result === 'fix_failed' ? 'Not fixed: ' : '')];
     // another machine (2026-12-27 b): updated but something is off afterwards; a failed run (no Fix it); on hold
-    if (it.status === 'updated' && ewAfterOff(it)) return ['warn', 'Updated, but ' + ((it.after_check.problems || [])[0] || 'something is off afterwards') + '.'];
+    if (it.status === 'updated' && ewAfterOff(it)) return ['warn', (it.badge === 'done' ? 'Removed, but ' : 'Updated, but ') + ((it.after_check.problems || [])[0] || 'something is off afterwards') + '.'];
     if (ewMachine(it) && ewRunFailed(it) && !state.ewRuns[it.id]) return ['bad', it.last_run.note || 'The last update failed.'];
     if (it.status === 'updated' || it.status === 'rebuilt') return null;
     if (ewHeld(it)) return ['warn', ewHeld(it)];
@@ -1094,7 +1105,7 @@
     const why = ewBusy() ? ' disabled title="Another update is running"' : '';
     switch (it.action) {
       case 'update': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
-        return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewPasswordTitle(it) + ewDoes(it))}"`}>Update</button>`;
+        return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewPasswordTitle(it) + ewDoes(it))}"`}>${esc(it.button || 'Update')}</button>`;
       // 2026-12-27 f: a setting on another machine (a Mac's Tailscale updates itself): one click, no checkbox, never in a batch
       case 'turn_on': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
         return `<button class="btn small primary ew-do ew-turn-on" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>${esc(it.button || 'Turn on')}</button>`;
@@ -1103,7 +1114,8 @@
       case 'open': return it.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(it.link)}" title="${esc(it.link)}">${it.source === 'ha' ? 'Open in HA' : 'Open'} ↗</button>` : '';
       // a container that holds data (2026-11-01): its runbook, never Update; no runbook = plain text
       case 'runbook': return it.runbook ? `<button class="btn small ew-open ew-runbook" data-action="open-url" data-url="${esc(it.runbook)}" title="${esc(it.runbook_title || it.runbook)}">Open runbook ↗</button>` : '';
-      default: return (ewMachine(it) || (it.source === 'podman' && it.stateful)) && it.status === 'ok' && it.manual ? `<span class="ew-manual" title="${esc(it.manual)}">${esc(it.manual)}</span>` : '';
+      default: if (!it.manual && ewRemovables(it).length) return ewPkgRemoveButton(it);       // g: all this row offers
+        return (ewMachine(it) || (it.source === 'podman' && it.stateful)) && it.status === 'ok' && it.manual ? `<span class="ew-manual" title="${esc(it.manual)}">${esc(it.manual)}</span>` : '';
     }
   }
   // the add-on's own page in Home Assistant (Remove's fallback, and the link for older rows)
@@ -1123,7 +1135,14 @@
     if (it.restart_pending && it.source === 'ha' && !state.ewRuns[it.id]) extra += `<button class="btn small ew-restart" data-action="ew-restart-ask" data-id="${esc(it.id)}"${busy || ' title="Restart Home Assistant so it loads the downloaded version (asks first)"'}>Restart HA</button>`;
     return extra + ewSecondaryRemove(it);
   }
+  // one package: its Remove; several: the details, where each has its own
+  function ewPkgRemoveButton(it, p, cls) {
+    const all = ewRemovables(it), one = p || (all.length === 1 ? all[0] : null);
+    if (!one) return `<button class="btn small ew-pkg-remove" data-action="ew-expand" data-id="${esc(it.id)}" title="Homebrew no longer offers ${esc(all.map(x => x.name).join(', '))}">Remove…</button>`;
+    return `<button class="btn small ew-pkg-remove${cls || ''}" data-action="ew-remove" data-id="${esc(it.id)}" data-pkg="${esc(ewPkgKey(one))}"${ewBusy() ? ' disabled title="Another update is running"' : ` title="Remove ${esc(one.name)} from ${esc(it.machine_label || 'that machine')} (asks first)"`}>Remove${p ? '' : ' ' + esc(one.name)}</button>`;
+  }
   function ewSecondaryRemove(it) {
+    if (ewMachine(it)) return (it.action || it.manual) && ewRemovables(it).length ? ewPkgRemoveButton(it, null, ' ghost') : '';
     if (ewRemovable(it)) {
       const why = ewBusy() ? ' disabled title="Another update is running"' : ` title="Uninstall ${esc(it.name)} from Home Assistant (asks first)"`;
       return `<button class="btn small ghost ew-remove" data-action="ew-remove" data-id="${esc(it.id)}"${why}>Remove</button>`;
@@ -1136,6 +1155,7 @@
   function renderEwRemoveConfirm() {
     const it = ewItems().find(i => i.id === state.ewRemoveAsk);
     if (!it) return '';
+    if (ewMachine(it)) return renderEwPkgRemoveConfirm(it);
     const m = /\((0 [^)]*entities)\)/.exec(it.used_by || '');
     return `<div class="backdrop" data-action="ew-remove-cancel"><div class="modal small ew-remove-modal" role="dialog" aria-label="Remove ${esc(it.name)}" data-stop>
       <div class="modal-h"><img class="app-icon sm" src="rivet-icon.png" alt="" aria-hidden="true"><span class="t">Remove ${esc(it.name)}?</span>
@@ -1143,6 +1163,20 @@
       <div class="modal-b"><p class="confirm-text"><b>Nothing in Home Assistant uses it</b>${m ? ` (${esc(m[1])})` : ''}. Rivet counts that again right before it removes anything, and stops if it changed.</p>
         <p class="confirm-text">Home Assistant uninstalls the add-on and deletes the data it keeps. Integrations that depended on it are not touched: they stay configured and will report that they cannot connect.</p>
         <div class="cmd mono">Home Assistant: supervisor/api POST /addons/${esc(it.addon_slug)}/uninstall</div>
+        <div class="confirm-actions"><button class="btn" data-action="ew-remove-cancel">Cancel</button>
+          <button class="btn danger" data-action="ew-remove-go" data-id="${esc(it.id)}">Remove</button></div></div>
+    </div></div>`;
+  }
+  function renderEwPkgRemoveConfirm(it) {
+    const p = ewRemovables(it).find(x => ewPkgKey(x) === state.ewRemovePkg);
+    if (!p) return '';
+    const where = it.machine_label || it.host || 'that machine';
+    return `<div class="backdrop" data-action="ew-remove-cancel"><div class="modal small ew-remove-modal" role="dialog" aria-label="Remove ${esc(p.name)}" data-stop>
+      <div class="modal-h"><img class="app-icon sm" src="rivet-icon.png" alt="" aria-hidden="true"><span class="t">Remove ${esc(p.name)} from ${esc(where)}?</span>
+        <button class="btn icon" data-action="ew-remove-cancel" aria-label="Close">${svgX}</button></div>
+      <div class="modal-b"><p class="confirm-text"><b>Homebrew no longer offers it:</b> ${esc(p.disabled)}. It gets no more updates.</p>
+        <p class="confirm-text"><b>It cannot be installed again from Homebrew.</b> Keep it if you still use it.</p>
+        <div class="cmd mono">${esc(it.host || 'ssh')} $ ${esc(p.remove)}</div>
         <div class="confirm-actions"><button class="btn" data-action="ew-remove-cancel">Cancel</button>
           <button class="btn danger" data-action="ew-remove-go" data-id="${esc(it.id)}">Remove</button></div></div>
     </div></div>`;
@@ -1164,8 +1198,8 @@
     const hacs = needs && r.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(r.link)}" title="${esc(r.link)}">Open HACS ↗</button>` : '';
     const fixable = !r.ok && !needs && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove' && !ewMachine(it);
     const fix = fixable && noClaude() ? noClaudeNote('small') : fixable ? `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ' title="Claude looks into it (state and logs), retries once, restarts Home Assistant only if a restart is pending"'}>${r.kind === 'fix' ? 'Try again' : 'Fix it'}</button>` : '';
-    // 2026-12-27 h: it stopped on that machine's password; when the row's own Update does not ask for it, this does
-    const pw = r.password && !ewPassword(it) ? `<button class="btn small primary ew-password" data-action="ew-password" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ''}>${r.kind === 'remove' ? 'Remove' : r.kind === 'fix' ? 'Fix it' : 'Update'} with the password of ${esc(it.machine_label || 'that machine')}</button>` : '';
+    // 2026-12-27 h: it stopped on that machine's password; when the row's own Update does not ask for it, this does (a Remove always: g)
+    const pw = r.password && (r.kind === 'remove' || !ewPassword(it)) ? `<button class="btn small primary ew-password" data-action="ew-password" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ''}>${r.kind === 'remove' ? 'Remove' : r.kind === 'fix' ? 'Fix it' : esc(it.button || 'Update')} with the password of ${esc(it.machine_label || 'that machine')}</button>` : '';
     const skipped = r.result === 'skipped';       // nothing ran (HA went away mid-bulk): neutral, not red
     return `<div class="ew-run ${skipped ? 'skipped' : needs ? 'needs' : r.ok ? 'ok' : 'fail'}${r.kind === 'fix' ? ' fix' : ''}" data-id="${esc(it.id)}"><div class="st">${skipped ? '–' : needs ? '⚠' : r.ok ? '✓' : '✕'} ${esc(r.summary || (r.ok ? 'Done.' : 'It did not work.'))}${restart}${fallback}${hacs}${pw}${fix}
         <button class="btn small ghost" data-action="ew-dismiss" data-id="${esc(it.id)}">Dismiss</button></div>
@@ -1201,16 +1235,16 @@
   function renderEwMachineConfirm(it, tick) {
     const where = it.machine_label || it.host || 'the other machine', thing = (it.id || '').split(':')[2];
     const extra = thing === 'apt' ? `Runs as root on ${where}${ewPassword(it) ? '' : ', and only if it lets its user do that without a password'}. Rivet never restarts ${where}; afterwards it checks for half-installed packages and newly failed services.`
-      : `Exactly these ${it.count || (it.members || []).length} packages, nothing else. Afterwards Rivet checks that the services Homebrew runs are still up and that nothing has broken links; it says what it finds and repairs nothing.`;
+      : `${it.count ? `Exactly these ${it.count - (it.stuck_count || 0)} packages, nothing else. ` : ''}${ewLeftovers(it).length ? `Removes what nothing on ${where} uses: ${ewLeftovers(it).map(p => p.name).join(', ')}. ` : ''}Afterwards Rivet checks that the services Homebrew runs are still up and that nothing has broken links; it says what it finds and repairs nothing.`;
     return `<div class="ew-confirm ew-machine-confirm" data-id="${esc(it.id)}">
-      <p><b>Update ${esc(it.name)} on ${esc(where)}?</b> ${esc(it.summary || (it.installed && it.latest ? it.installed + ' → ' + it.latest : ''))}, over ssh.</p>
+      <p><b>${esc(it.button || 'Update')} ${esc(it.name)} on ${esc(where)}?</b> ${esc(it.summary || (it.installed && it.latest ? it.installed + ' → ' + it.latest : ''))}, over ssh.</p>
       ${it.reason ? `<p class="${it.risk === 'red' ? 'bad' : 'warn'}">${esc(it.reason)}</p>` : ''}
       <p>${esc(extra)}</p>
       ${ewPassword(it) ? `<p>Rivet then asks for the password of ${esc(where)}.</p>` : ''}
       <div class="cmd mono">${esc(ewDoes(it))}</div>
       <div class="btns"><button class="btn small" data-action="ew-cancel">Cancel</button>${tick
         ? `<button class="btn small primary" data-action="ew-tick-go" data-id="${esc(it.id)}">Tick for Update now</button>`
-        : `<button class="btn small primary" data-action="ew-go" data-id="${esc(it.id)}">Update</button>`}</div>
+        : `<button class="btn small primary" data-action="ew-go" data-id="${esc(it.id)}">${esc(it.button || 'Update')}</button>`}</div>
     </div>`;
   }
   function renderEwConfirm(it) {
@@ -1272,8 +1306,10 @@
     const ms = Array.isArray(it.members) ? it.members : [];
     if (ms.length) {
       // 2026-12-27 e: a member Rivet could not update at this version says why, in place of its tags
-      const tag = (p) => p.stuck ? 'needs you: ' + p.stuck : [p.password ? 'asks for the password' : '', p.security ? 'security' : '', p.core ? 'restart' : '', p.cask ? 'app' : '', p.leaf && !p.cask ? 'you installed it' : ''].filter(Boolean).join(' · ');
-      h += `<div class="ew-members" role="list">${ms.map(p => `<div class="ew-mem${p.stuck ? ' stuck' : p.leaf || p.security ? ' lead' : ''}" role="listitem"${p.stuck ? ` title="${esc(p.stuck)}"` : ''}><span class="n">${esc(p.name)}</span><span class="v mono">${esc(p.installed || '?')} → <span class="bump ${esc(p.severity || 'unknown')}">${esc(p.latest || '?')}</span></span><span class="t">${esc(tag(p))}</span></div>`).join('')}</div>`;
+      // g: "needs you" only where being there helps (a password, a macOS permission); a dropped package says so
+      const tag = (p) => p.leftover ? 'leftover, ' + (p.stuck ? p.stuck : 'nothing uses it') : p.disabled ? 'Homebrew no longer offers this'
+        : p.stuck ? (/password|not permitted/i.test(p.stuck) || /:apt$/.test(it.id) ? 'needs you: ' : 'not updated: ') + p.stuck : [p.password ? 'asks for the password' : '', p.security ? 'security' : '', p.core ? 'restart' : '', p.cask ? 'app' : '', p.leaf && !p.cask ? 'you installed it' : ''].filter(Boolean).join(' · ');
+      h += `<div class="ew-members" role="list">${ms.map(p => `<div class="ew-mem${p.leftover || p.disabled ? ' dead' : p.stuck ? ' stuck' : p.leaf || p.security ? ' lead' : ''}" role="listitem"${p.stuck || p.disabled ? ` title="${esc(p.stuck || p.disabled)}"` : ''}><span class="n">${esc(p.name)}</span><span class="v mono">${esc(p.installed || '?')}${p.latest === p.installed || p.leftover || p.disabled ? '' : ` → <span class="bump ${esc(p.severity || 'unknown')}">${esc(p.latest || '?')}</span>`}</span><span class="t">${esc(tag(p))}</span>${ewRemovables(it).includes(p) ? ewPkgRemoveButton(it, p, ' ghost') : ''}</div>`).join('')}</div>`;
       if (it.count > ms.length) h += `<p class="small">and ${it.count - ms.length} more.</p>`;
     }
     return h + '</div>';
@@ -1311,10 +1347,11 @@
     const facts = [`${esc(src.title || it.source)}: ${esc(src.status || '?')}${src.checked != null ? `, ${src.checked} checked` : ''}`,
       it.checked_at ? `checked ${hhmm(it.checked_at)}` : '', it.kind ? `kind: ${esc(it.kind)}` : ''].filter(Boolean);
     const todo = it.status === 'rebuilt' ? 'Nothing to do: the version did not change.'
-      : ewMachine(it) && it.status === 'ok' ? (it.self_handled ? 'Nothing to do: this machine installs it by itself.' : it.manual ? it.manual + '. Rivet does not do this from here.'
+      : ewMachine(it) && it.status === 'ok' ? (it.self_handled ? 'Nothing to do: this machine installs it by itself.' : it.manual ? it.manual + (/^Needs you/.test(it.manual) ? '. Rivet does not do this from here.' : '.')
         : ewHeld(it) ? ewHeld(it) + '.'
+        : !it.action && ewRemovables(it).length ? 'Homebrew no longer offers it, so there is nothing to update. Remove it if you do not need it, or leave it: it keeps working.'
         : it.action === 'turn_on' ? `${it.button || 'The button'} changes this one setting on ${it.machine_label || 'that machine'} over ssh, then reads it back:`
-        : it.action === 'update' ? `Update ${ewPassword(it) ? `asks for the password of ${it.machine_label || 'that machine'}, then ` : ''}runs this on ${it.machine_label || 'that machine'} over ssh, shows the output here, then reads the machine again and checks that things still work:`
+        : it.action === 'update' ? `${it.button || 'Update'} ${ewPassword(it) ? `asks for the password of ${it.machine_label || 'that machine'}, then ` : ''}runs this on ${it.machine_label || 'that machine'} over ssh, shows the output here, then reads the machine again and checks that things still work:`
         : it.command ? 'Rivet only reads this machine: updating it from here is switched off ("apply": true in its machines.json entry turns it on). To do it yourself, run this in a terminal:' : 'Nothing Rivet can do from here.')
       : it.source === 'podman' && it.stateful ? (it.runbook ? `It holds data, so Rivet never updates it. Upgrade it by hand following the runbook (${it.runbook_title || 'see the link'}).` : 'It holds data, so Rivet never updates it. Upgrade it by hand (back up its data first).')
       : it.action === 'update' ? 'Update runs this as you (no root, no prompt) and shows the output here:'
@@ -1421,7 +1458,7 @@
     if (ev.step === 'done') {
       const o = ev.other || {};
       if (o.result === 'cancelled') { delete state.ewRuns[id]; render(); return; }     // the password box was closed: nothing ran
-      if (/^(removed|turned_on)$/.test(o.result || '') && ev.status === 'ok') {   // Remove worked, or it updates itself from now on (2026-12-27 f): the row goes
+      if (/^(removed|turned_on)$/.test(o.result || '') && ev.status === 'ok' && !o.item) {   // Remove worked, or it updates itself from now on (2026-12-27 f): the row goes (a Remove on another machine sends its row)
         if (state.doc && state.doc.elsewhere && Array.isArray(state.doc.elsewhere.items)) {
           state.doc.elsewhere.items = state.doc.elsewhere.items.filter(i => i.id !== id);
         }
@@ -1488,7 +1525,12 @@
     state.ewRuns[it.id] = { id: it.id, kind: 'fix', phase: 'running', lines: [], msg: 'Claude is looking into it…', pct: null };
     send({ cmd: 'otherFix', id: it.id });
   }
-  function ewStartRemove(it) {
+  function ewStartRemove(it, pkg) {
+    if (ewMachine(it)) {
+      state.ewRuns[it.id] = { id: it.id, kind: 'remove', phase: 'running', lines: [], msg: `Connecting to ${it.machine_label || 'the other machine'}…`, pct: null };
+      send({ cmd: 'otherRemove', id: it.id, package: pkg, confirmed: true });
+      return;
+    }
     state.ewRuns[it.id] = { id: it.id, kind: 'remove', phase: 'running', lines: [], msg: `Checking that nothing in Home Assistant uses ${it.name}…`, pct: null, link: ewRemoveLink(it) };
     send({ cmd: 'otherRemove', id: it.id });
   }
@@ -2451,14 +2493,17 @@
     // Remove (an unused HA add-on): confirm -> otherRemove -> the row streams, then goes
     'ew-remove': (t) => {
       const it = ewItems().find(i => i.id === t.dataset.id);
-      if (!it || !ewRemovable(it) || ewBusy()) return;
+      const pkg = it && ewMachine(it) ? ewRemovables(it).find(p => ewPkgKey(p) === t.dataset.pkg) : null;
+      if (!it || !(pkg || ewRemovable(it)) || ewBusy()) return;
+      state.ewRemovePkg = pkg ? ewPkgKey(pkg) : null;
       state.ewRemoveAsk = it.id; state.modal = 'ew-remove'; state.ewConfirm = null;
     },
-    'ew-remove-cancel': () => { state.modal = null; state.ewRemoveAsk = null; },
+    'ew-remove-cancel': () => { state.modal = null; state.ewRemoveAsk = null; state.ewRemovePkg = null; },
     'ew-remove-go': (t) => {
       const it = ewItems().find(i => i.id === t.dataset.id);
-      state.modal = null; state.ewRemoveAsk = null;
-      if (it && ewRemovable(it) && !ewBusy()) ewStartRemove(it);
+      const pkg = state.ewRemovePkg;
+      state.modal = null; state.ewRemoveAsk = null; state.ewRemovePkg = null;
+      if (it && !ewBusy() && (ewMachine(it) ? ewRemovables(it).some(p => ewPkgKey(p) === pkg) : ewRemovable(it))) ewStartRemove(it, pkg);
     },
     'ew-dismiss': (t) => { delete state.ewRuns[t.dataset.id]; },
     'ew-copy': (t) => {
@@ -2791,6 +2836,7 @@
   function mockRemove(id) {
     const it = ewItems().find(i => i.id === id) || { name: id };
     const ev = (o) => receive({ type: 'other', event: Object.assign({ other_id: id, pct: null, log: null, msg: null }, o) });
+    if (it.source === 'machine') { later(600, () => ev({ step: 'done', status: 'ok', summary: 'Removed. (mock: nothing ran)', other: { id, result: 'removed', item: it } })); return; }
     later(300, () => ev({ step: 'other', status: 'progress', msg: `Uninstalling ${it.name}… (mock)`, log: `supervisor/api POST /addons/${it.addon_slug}/uninstall` }));
     later(900, () => ev({ step: 'done', status: 'ok', summary: `${it.name} was uninstalled from Home Assistant. (mock: nothing ran)`, other: { id, result: 'removed', item: null, removed: true } }));
   }

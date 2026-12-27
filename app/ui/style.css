@@ -495,6 +495,11 @@ input{font-family:var(--font)}
 .ew-mem .t{flex:none;font-size:11px;color:var(--fg-3)}
 /* 2026-12-27 e: a package Rivet could not update at this version: why, where its tags would be */
 .ew-mem.stuck .t{flex:0 1 46%;min-width:0;color:var(--yellow);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 2026-12-27 g: a leftover, or a package Homebrew no longer offers: not work to do, so quiet; its Remove at the end */
+.ew-mem.dead .t{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ew-mem:has(.ew-pkg-remove){align-items:center}
+.ew-pkg-remove{flex:none}
+.ew-btn:has(.ew-pkg-remove){width:auto;min-width:112px}
 .ew-bulk-run{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--fg-2)}
 .ew-bulk-run .spin,.ew-run .spin{width:13px;height:13px;flex:none;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:spin .9s linear infinite}
 .ew-row{padding:10px 18px;align-items:center}

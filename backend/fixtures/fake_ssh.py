@@ -31,7 +31,7 @@ next read shows what a real machine would. The story per tool:
                     installed it) | needed (python@3.9: disabled, and ffmpeg uses it) | only (nothing
                     but these is behind) | noinfo (brew info gives no answer)
     FAKE_SSH_REMOVE how `brew uninstall` goes: ok (default) | used (Homebrew refuses icu4c@77: ffmpeg
-                    needs it after all) | password (it wants root) | error | drop (the link is lost
+                    needs it after all) | password (it wants root) | caskpassword (only an app does) | error | drop (the link is lost
                     while brew runs and the machine stays away; the package is gone) | asked (by the
                     time it runs, somebody installed icu4c@77 on purpose and rar is offered again) |
                     service (icu4c@77 runs as a Homebrew service)
@@ -387,7 +387,8 @@ def brew_remove() -> None:
             say(ln)
         sys.exit(1)
     say(f"==> Uninstalling Cask {name}" if kind == "cask" else f"Uninstalling /opt/homebrew/Cellar/{name}... (277 files, 85.2MB)")
-    if REMOVE == "password" and ROOT:
+    wants = REMOVE == "password" or (REMOVE == "caskpassword" and kind == "cask")
+    if wants and ROOT:
         if SUDO == "lost":
             lost()
         if SUDO == "echo":
@@ -395,7 +396,7 @@ def brew_remove() -> None:
         if SUDO == "installer":                      # root is there and it fails for its own reason
             say(f"Error: Failure while executing; `/usr/bin/sudo -A -E -- /bin/rm -r -f -- /opt/homebrew/{name}` exited with 1.")
             sys.exit(1)
-    elif REMOVE == "password":
+    elif wants:
         say("sudo: a terminal is required to read the password; either use the -S option to read from "
             "standard input or configure an askpass helper")
         say("sudo: a password is required")

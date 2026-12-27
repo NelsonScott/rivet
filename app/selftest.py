@@ -188,18 +188,31 @@ def machine_password(rows, core, mapt):
     check(Box.made == [] and calls() == ["--other-update machine:laptop:tailscale"], "a turn_on row never asks for a password")
 
     # the seam: any machine run that ends `needs_password: true` can be run again with it, whatever its flag
-    for cmd, flag in (("otherRemove", "--other-remove"), ("otherFix", "--other-fix")):
+    for cmd, flag, more in (("otherRemove", "--other-remove", " --package cask:rar --confirmed"), ("otherFix", "--other-fix", "")):
         b, out = fresh([RIGHT], [gone])
-        b.handle(json.dumps({"cmd": cmd, "id": gone["id"]}))
+        b.handle(json.dumps(dict({"cmd": cmd, "id": gone["id"]}, **({"package": "cask:rar", "confirmed": True} if more else {}))))
         ends(b, out)
         b.handle(json.dumps({"cmd": "otherPassword", "id": gone["id"]}))
         ends(b, out, 2)
-        check(calls() == [flag + " machine:laptop:rar", "--check-password machine:laptop:rar --password-stdin right", flag + " machine:laptop:rar --password-stdin right"],
+        check(calls() == [flag + " machine:laptop:rar" + more, "--check-password machine:laptop:rar --password-stdin right",
+                          flag + " machine:laptop:rar" + more + " --password-stdin right"],
               "%s that stopped on the password runs again with it (%s)" % (cmd, calls()))
         n = len(calls())
         b.handle(json.dumps({"cmd": "otherPassword", "id": gone["id"]}))
         check(len(calls()) == n and dones(out)[-1]["other"]["result"] == "refused", "and only when a run asked for it")
         everything += out
+
+    # 2026-12-27 g: a Remove in a row where another package asks too: the box is about the Remove only
+    b, out = fresh([WRONG, WRONG], [mixed])
+    b.handle(json.dumps({"cmd": "otherRemove", "id": mixed["id"], "package": "cask:rar", "confirmed": True}))
+    ends(b, out)
+    b.handle(json.dumps({"cmd": "otherPassword", "id": mixed["id"]}))
+    ends(b, out, 2)
+    sp = Box.made[0].spec
+    check((sp["row"], sp["names"], sp["rest"]) == ("Removing rar", [], False), "the box names the package that is removed, and has no \"Update the rest\" (%s)" % sp)
+    check(len(calls()) == 3 and calls()[-1].startswith("--check-password") and dones(out)[-1]["other"]["result"] == "failed",
+          "wrong twice: the Remove is not started again (%s)" % calls())
+    everything += out
 
     # Update now: asked once per machine, up front; Skip leaves out only what needs it
     local = next(r for r in rows if r["id"] == "npm:a")
@@ -1186,6 +1199,16 @@ def run():
     busy = [e for e in oevs() if e.get("step") == "done" and e.get("synthetic")]
     check(len(busy) == 1 and busy[0]["other_id"] == mbrew["id"] and busy[0]["other"]["result"] == "refused",
           "a second machine update while one runs is refused")
+    # 2026-12-27 g: Remove on one package of another machine
+    out.clear()
+    open(os.path.join(TMP, "other-calls.log"), "w").close()
+    for bad in (None, "rar", "cask:--force", "cask:a b", "cask:rar\n"):
+        b.handle(json.dumps({"cmd": "otherRemove", "id": mbrew["id"], "package": bad, "confirmed": True}))
+    b.handle(json.dumps({"cmd": "otherRemove", "id": mbrew["id"], "package": "cask:rar", "confirmed": True}))
+    wait_for(lambda: any(e.get("step") == "done" for e in oevs()) and not b.applying, 4000)
+    calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
+    check(calls == ["--other-remove machine:laptop:brew --package cask:rar --confirmed"],
+          "Remove on another machine: one named package, and only a well-formed name is passed on (%s)" % calls)
     machine_password(rows, core, mapt)
     del os.environ["RIVET_COLLECT_CMD"]
     print("\nother software: a single integration install is followed by one HA restart; otherFix:")
