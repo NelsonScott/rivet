@@ -14,9 +14,13 @@ in the usual row shape plus one entry in `elsewhere.machines`.
                   unattended-upgrades is doing its job
 
 Rules of this file:
-- Reading never changes the other machine: no root, no `apt update`, no `brew update`
-  (HOMEBREW_NO_AUTO_UPDATE), nothing installed. The scripts below are constants; nothing a
-  machine says is ever put on a command line.
+- Reading never changes what is installed on the other machine: no root, no `apt update`,
+  no install. The ONE thing it refreshes there is Homebrew's own package list (`brew update`, a
+  cache), and only when that list is older than BREW_REFRESH_S (about once a day; ten minutes
+  when someone asked for the check from the app, `rivet-collect --fresh`): without it the
+  list only moves when somebody runs brew by hand, and the row goes quietly stale (the owner's
+  call, 2026-12-27). The scripts below are constants; nothing a machine says is ever put on a
+  command line.
 - Key-based ssh only (BatchMode): a machine that would ask for a password is a failed row.
 - A machine that does not answer (asleep, lid closed, off the network) is not a failure:
   one grey "unreachable" row, and its rows from the last time it answered stay, marked
@@ -48,6 +52,8 @@ DEADLINE_S = {"mac": 40.0, "debian": 20.0}       # softwareupdate asks Apple: sl
 TIMEOUT_S = max(DEADLINE_S.values()) + 5         # the source's deadline in elsewhere.REGISTRY
 CARRY_S = 7 * 86400                 # an unreachable machine keeps its last rows this long
 MEMBERS_MAX = 400
+BREW_REFRESH_S = 20 * 3600          # Homebrew's own list is refreshed when older than this ...
+BREW_REFRESH_FRESH_S = 600          # ... or than this on a check someone asked for (--fresh)
 TAILSCALE_FEED = "https://pkgs.tailscale.com/stable/?mode=json"
 MARK = "@@RIVET "
 
@@ -76,6 +82,12 @@ done
 if [ -n "$B" ]; then
   echo "bin $B"
   C=$("$B" --cache); R=$("$B" --repository)
+  L=$(stat -f %m "$C"/api/* "$R/.git/FETCH_HEAD" 2>/dev/null | sort -n | tail -n 1)
+  A=$(expr "$(date +%s)" - "${L:-0}")
+  if [ "$A" -gt @BREW_REFRESH_S@ ]; then
+    "$B" update >/dev/null 2>&1
+    echo "refreshed $?"
+  fi
   echo "stamp $(stat -f %m "$C"/api/* "$R/.git/FETCH_HEAD" 2>/dev/null | sort -n | tail -n 1)"
   s brew-leaves
   "$B" leaves 2>/dev/null
@@ -114,6 +126,12 @@ dpkg --audit 2>/dev/null | head -n 20
 s end
 """
 SCRIPTS = {"mac": MAC_SCRIPT, "debian": DEBIAN_SCRIPT}
+
+
+def script_for(kind: str, env=None) -> str:
+    """The read script of a kind, with its one number filled in (never anything a machine said)."""
+    fresh = (os.environ if env is None else env).get("RIVET_FRESH") == "1"
+    return SCRIPTS[kind].replace("@BREW_REFRESH_S@", str(BREW_REFRESH_FRESH_S if fresh else BREW_REFRESH_S))
 
 
 # --------------------------------------------------------------------------- config
@@ -268,7 +286,8 @@ def classify(rc: int, err: str, sections: dict, host: str, deadline: float) -> t
 
 
 def via_tailscale(ctx, ssh: str, host: str) -> bool:
-    """Does ssh reach this host over Tailscale (a 100.64.0.0/10 address or a ts.net name)?
+    """Does ssh reach this host over Tailscale (a carrier-grade NAT address, which is what a
+    tailnet hands out, or a ts.net name)?
     `ssh -G` only reads the local config; nothing is connected."""
     try:
         cp = ctx.run([ssh, "-G", "--", host], timeout=5)
@@ -449,6 +468,7 @@ def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
                + why)
     stamp = _int(brew.get("stamp"))
     age = (now - stamp) / 86400 if stamp else None
+    refreshed = brew.get("refreshed")           # brew update's exit code, when this check ran it
     if age is not None and age >= 14:
         risk = "yellow"
         why = f"Homebrew last refreshed its own list {days_ago(age)}, so more may be behind. " + why
@@ -457,7 +477,7 @@ def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
     worst = min((p["severity"] for p in members if p["leaf"]), key=lambda s: rank[s], default="unknown")
     return [mrow(E, m, "brew", "Homebrew", None, None, risk=risk, reason=why, sev=worst, what=what,
                  summary=plural(n, "package"), count=n, members=members[:MEMBERS_MAX],
-                 command=f"ssh {m['host']} {brew['bin']} upgrade",
+                 command=f"ssh {m['host']} {brew['bin']} upgrade", list_refreshed=refreshed is not None,
                  list_at=(_dt.datetime.fromtimestamp(stamp).astimezone().replace(microsecond=0).isoformat()
                           if stamp else None))]
 
@@ -723,7 +743,7 @@ def check_one(E, ctx, ssh: str, m: dict, prev: dict | None, now: float | None = 
              "self_updating": before.get("self_updating"),
              "apply": m.get("apply") is True, "hold_when_unwell": m.get("hold_when_unwell") is True}
     try:
-        cp = ctx.run(ssh_argv(ssh, m["host"], SCRIPTS[m["kind"]]), timeout=deadline)
+        cp = ctx.run(ssh_argv(ssh, m["host"], script_for(m["kind"], ctx.env)), timeout=deadline)
         sec = split_sections(cp.stdout or "")
         status, why = classify(cp.returncode, cp.stderr or "", sec, m["host"], deadline)
         if status == "ok":

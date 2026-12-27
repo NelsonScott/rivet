@@ -303,7 +303,7 @@ def not_sent(res: dict, m: dict, timeout: float) -> str:
 def reread(ssh: str, m: dict) -> tuple[str, dict, str | None]:
     """The collector's read-only script again -> (ok | unreachable | failed, sections, why)."""
     deadline = M.DEADLINE_S[m["kind"]]
-    cp = sh_run(M.ssh_argv(ssh, m["host"], M.SCRIPTS[m["kind"]]), timeout=int(deadline))
+    cp = sh_run(M.ssh_argv(ssh, m["host"], M.script_for(m["kind"])), timeout=int(deadline))
     sec = M.split_sections(cp.stdout or "")
     status, why = M.classify(cp.returncode, cp.stderr or "", sec, m["host"], deadline)
     return status, sec, why

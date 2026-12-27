@@ -511,7 +511,9 @@ class Bridge:
                 self._collect_proc.send_signal(15)
             return
         cmd = os.environ.get("RIVET_COLLECT_CMD")
-        argv = shlex.split(cmd) if cmd else [COLLECT_BIN, "--quiet"]
+        # --fresh (2026-12-27): a check started from the app is one somebody is looking at, so
+        # Other machines refreshes Homebrew's own list now instead of once a day
+        argv = shlex.split(cmd) if cmd else [COLLECT_BIN, "--quiet", "--fresh"]
         if not cmd and not os.path.exists(COLLECT_BIN):
             log("rivet-collect not installed; re-reading state.json only")
             self.push_state()
