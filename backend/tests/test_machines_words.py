@@ -119,6 +119,12 @@ class TheRest(unittest.TestCase):
         EA.patch_state(got, path)                           # a second patch moves nothing
         self.assertEqual(json.loads(path.read_text())["elsewhere"]["items"][0], got)
 
+    def test_macos_itself_with_a_button_is_one_sentence(self):
+        long = "Installing it restarts the Mac. macOS also installs it by itself, but Apple spreads that over weeks."
+        row = {"source": "machine", "status": "ok", "id": "machine:laptop:su-macos", "action": "restart_update", "reason": long}
+        W.finish(MAC, [row])
+        self.assertEqual((row["reason"], row["detail"]), ("Installing it restarts the Mac.", long))
+
     def test_whole_again_puts_the_long_text_back(self):
         row = {"reason": "short.", "detail": "the long one."}
         self.assertEqual(W.whole_again(row), {"reason": "the long one."})

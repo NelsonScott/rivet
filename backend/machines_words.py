@@ -96,7 +96,7 @@ def apt(row: dict, long: str, label: str) -> str | None:
 
 # the last one is what the Apple rows say once Rivet may install them (the key on the button says it instead)
 SU_TAIL = re.compile(r" (?:macOS is set to install it by itself overnight|It asks for the Mac's password, so it is done at the Mac"
-                     r"|Rivet asks for the password of ).*$")
+                     r"|Rivet asks for the password of |macOS also installs it by itself).*$")
 
 
 def tailscale(row: dict, label: str) -> str | None:
