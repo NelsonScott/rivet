@@ -17,6 +17,8 @@ RIVET_FAKE_SCENARIO=machines-tailscale (2026-12-27 f): the same, but this Mac's 
 update itself yet. From the third check on it has been behind for 15 days (machines-tailscale.json aged).
 RIVET_FAKE_SCENARIO=machines-password (2026-12-27 h): the same, after a first run: on the Mac one app whose
 installer wants the password and one disabled formula are left, and the NAS wants a password for apt.
+RIVET_FAKE_SCENARIO=machines-fix (2026-12-27 i): machines-apply, where the Mac still has what the update
+left off until Fix it puts it right (a check in between must keep showing it).
 """
 import json, os, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -83,7 +85,13 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "mach
         env = dict(os.environ, RIVET_SSH_BIN=os.path.join(backend, "fixtures", "fake_ssh.py"))
         return machines.collect(Ctx(deadline=time.monotonic() + 30, env=env, prev=prev), cfg)
 
-    first = read(None, "nas")                            # an hour ago the NAS answered
+    prev = None
+    if applying and os.path.exists(p):                   # as the real collector: what an update left off stays (2026-12-27 i)
+        prev = json.load(open(p)).get("elsewhere")
+        prev = prev if (prev or {}).get("machines") else None
+    if os.environ["RIVET_FAKE_SCENARIO"] == "machines-fix":
+        os.environ["FAKE_SSH_AFTER"] = "service,unlinked,missing"
+    first = read(prev, "nas")                            # an hour ago the NAS answered
     ago = (datetime.datetime.now().astimezone() - datetime.timedelta(hours=1)).replace(microsecond=0).isoformat()
     for it in ([] if applying else first["items"]):
         it["checked_at"] = ago

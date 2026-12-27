@@ -365,7 +365,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   if [ "$SC" = other-machines-fix ]; then
     # 2026-12-27 i: Fix it on another machine's Homebrew row, the REAL machines_fix.py through
     # fake-apply.py and fixtures/fake_ssh.py, on a PC without Claude Code.
-    DRIVER=$HERE/qa/driver-other.js; LIMIT=170; APPLY_SC=machines-fix; ENVX="RIVET_CLAUDE_BIN=/nonexistent/claude"
+    DRIVER=$HERE/qa/driver-other.js; LIMIT=170; APPLY_SC=machines-fix; ENVX="RIVET_CLAUDE_BIN=/nonexistent/claude FAKE_SSH_PASSWORD=qa-c4nary-pw"
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-fix \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
@@ -492,7 +492,8 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   fi
   if [ "$SC" = other-machines-fix ]; then
     got=$(grep '^APPLY fix' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
-    want='APPLY fix-install x265|APPLY fix-link gh|APPLY fix-restart postgresql@17|APPLY fix-restart postgresql@17|'
+    want='APPLY fix-install x265|APPLY fix-link gh|APPLY fix-restart postgresql@17|APPLY fix-restart postgresql@17|APPLY fix-install x265|'
+    if grep -rl 'c4nary-pw' "$QAHOME" "$LOG"; then echo "$SC: the password is in the files above"; EXTRA=bad; fi
     echo "$SC: repairs the fake Mac received: ${got:-none}"
     [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
   fi

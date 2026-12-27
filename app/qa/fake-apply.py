@@ -110,7 +110,8 @@ if "--other-remove" in sys.argv and not any(a.startswith("machine:") for a in sy
 if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-fix" and ("--other-fix" in sys.argv or "--other-update" in sys.argv):
     # Fix it on another machine (2026-12-27 i): the REAL rivet-apply with fake_ssh.py as ssh. The
     # update leaves a stopped service, an unlinked formula and a missing dependency. The first Fix it
-    # meets a service that does not stay up, the second one does not. No Claude Code on this PC.
+    # meets a service that does not stay up, the second one does not, and the dependency goes in only
+    # with that machine's password (FAKE_SSH_PASSWORD). No Claude Code on this PC.
     backend = os.path.join(HERE, "..", "..", "backend")
     sd = os.environ.get("RIVET_STATE_DIR") or os.path.expanduser("~/.local/state/rivet")
     log = os.path.join(sd, "fake-ssh.log")
@@ -118,7 +119,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-fix" and ("--other-fix" in
     env = dict(os.environ, RIVET_SSH_BIN=os.path.join(backend, "fixtures", "fake_ssh.py"),
                RIVET_MACHINES_FILE=os.path.join(sd, "qa-machines.json"), FAKE_SSH_STATE=os.path.join(sd, "fake-ssh-world.json"),
                FAKE_SSH_LOG=log, FAKE_SSH_UP="nas", FAKE_SSH_SLOW="0.5", FAKE_SSH_AFTER="service,unlinked,missing",
-               FAKE_SSH_FIX="" if again else "stubborn")
+               FAKE_SSH_FIX="password" if again else "stubborn,password")
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
 
 if "--other-fix" in sys.argv:
