@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 670 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 724 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -220,10 +220,11 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
 - Routine work on another machine (2026-12-27 s, `backend/machines_routine.py`, OFF until `"routine": true` next to
   `"apply": true`): `rivet-routine.service` runs `rivet-apply --routine` after each hourly check
   (`OnSuccess=`, a new unit: `./install.sh` once). It is `machines_apply.run` without the click, so a new kind of row or
-  package that must not go in unattended belongs in `plan_routine()` / `refusal()`; anything unknown means
+  package that must not go in unattended belongs in `split()` / `plan_routine()` / `refusal()` (a yellow Homebrew row is split: a major jump
+  waits, with what it uses, because brew upgrades outdated dependents along; member field `uses`); anything unknown means
   "nothing this time". `test_machines_routine.ItDoesNot` has one test per reason. `run_lock.py`: every rivet-apply run holds
   the lock shared, the routine exclusively. An update now runs machines_fix's own steps itself (`after_update`: no Claude, no root, no
   password). "Keep it" = `machines-kept.json` (`machines_keep.py`), row status `kept`. What was done, clicked or not, goes through `Recorder` into
   `machines[].changed`. Anything that patches state.json does it inside `common.state_lock()`.
-  QA: `FAKE_SSH_LESS=ffmpeg` (a green row) / `_POWER` / `_BUSY`, selftest "Keep it", e2e `other-machines-routine`.
+  QA: `FAKE_SSH_LESS=ffmpeg` (a green row) / `_DEPENDENTS` / `_NOUSES` / `_ATWORK` / `_WHO` / `_POWER` / `_BUSY`, selftest "Keep it", e2e `other-machines-routine`.
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

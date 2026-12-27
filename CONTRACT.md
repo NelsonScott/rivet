@@ -1545,20 +1545,29 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       `rivet-apply --routine` starts in a unit of its own, so no check waits for it. The app's own Check now does not start it.
       `--routine ID` looks at one machine; it passes no gate.
     - *What.* The row's own Update (`machines_apply.run`, the click's code), never `--confirmed`, never
-      with a password: the Homebrew row of a Mac or the apt row of a Debian box, with its leftovers, then
+      with a password: the Homebrew row of a Mac with its leftovers, or the apt row of a Debian box, then
       the after-check and "Part of the update".
+    - *The split (`split()`), a green or yellow Homebrew row.* In go the packages that are not a new major version of
+      something installed on purpose (`leaf` and `severity: "major"`), want no password and are not disabled, stuck or kept,
+      and the leftovers. The new major version waits for its click, and so does every formula in the row that hangs together
+      with it: `brew upgrade x265` also upgrades each outdated package that uses x265, so ffmpeg would go in without its click,
+      or be left broken. New member field `uses` (formulae: the other packages in this row it runs on, direct or not, from `brew info`;
+      absent = Homebrew did not say, and then no formula goes in beside such an exception). What waits stays in the row
+      with Update and its confirmation, and is named in `changed` as `left`. An app's new major version holds up nothing else.
+      A red row is not touched. apt has no split: apt takes along what a package needs, so only an all-green row goes in.
     - *It does nothing on a machine when any of these holds:* `apply` or `routine` is not true, read again right
       before anything is sent (and nothing about the entry may have changed since the run began); the last check did not end well, did not reach it, was for another host, or is over
       30 minutes old; `hold_when_unwell` while this PC is unwell; its last routine run started under 20 hours ago; `machines-routine.json`
       cannot be read or has an impossible time (the clock then starts at now), or cannot be written; no Homebrew / apt row
-      with `status: "ok"` and `action: "update"`; the row is not green, or would ask first (then its leftovers wait too);
-      a package in it is a major jump of something installed on purpose, core, security, wants the password, is
-      disabled, stuck or kept; the machine is on battery or a discharging UPS, or does not say; its
+      with `status: "ok"` and `action: "update"`; the row is red, or nothing in it is routine;
+      an apt row that is not green, would ask first, or holds a core or security package; a Mac that restarts for a macOS update or waits at its
+      login screen (`machines-restart.json`, `restarting` / `login` on one of its rows), and, asked right before: one that is installing an update of
+      its own or about to restart, or where nobody is logged in; the machine is on battery or a discharging UPS, or does not say; its
       `busy_file` exists, or is not a full path (`/...` or `~/...`); the look is cut off or the machine does not answer; another
       rivet-apply run is alive, or the lock cannot be made; ssh is missing.
-      Packages that want the password are left out of the row's plan first, so they do not hold up the others.
-    - *The look* (`LOOK_SCRIPT`, one ssh session, read-only, audited by `test_machines.ReadOnly`): the busy file and
-      `pmset -g batt` / `/sys/class/power_supply`.
+      Its Apple rows (`su-`) are never looked at.
+    - *The look* (`LOOK_SCRIPT`, one ssh session, read-only, audited by `test_machines.ReadOnly`): the busy file, `ps` for
+      an install or a restart, who is logged in (a Mac), and `pmset -g batt` / `/sys/class/power_supply`.
     - *The record.* `machines-routine.json`: `{"<id>": {"started": iso, "working": {...}, "changed": [...]}}`. `started` is written
       before the first command, so a run that dies counts. `changed: [{at, kind: "updated | removed | fixed | checked | left",
       text}]`, newest run first, one `at` per run: today's and the last run's, clicked Update / Remove / Fix it included. `working: {text, done, of}`

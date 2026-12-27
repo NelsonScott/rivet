@@ -173,9 +173,11 @@ Optional parts, shown only when present:
   shuts down another machine, and it never puts these rows in "Update the safe ones".
 
   With `"routine": true` as well (the app asks once), Rivet does the routine part by itself after an
-  hourly check, at most once every 20 hours: updates that are all green, and packages nothing uses
-  any more. It leaves the machine alone when it runs on battery, when this PC is
-  busy updating, when anything wants a look or a password first, or while a file you name exists there
+  hourly check, at most once every 20 hours: Homebrew packages that need no look first, and packages
+  nothing uses any more. A new major version of something you installed waits for your click, together
+  with the packages it shares with others, and so does anything that wants a password. On a Debian box it only
+  acts when everything waiting is routine. It leaves the machine alone when it runs on battery, when this PC is
+  busy updating, when a Mac is installing macOS or nobody is logged in there, or while a file you name exists there
   (`"busy_file": "~/.busy"`). It never installs macOS and never restarts anything but Homebrew services
   that were running. What it did is listed in the app; `"routine": false` stops it.
 
