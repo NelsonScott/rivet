@@ -139,7 +139,7 @@ def mark(E, members: list, sec: dict) -> None:
 def removable(p) -> bool:
     """May this member have its own Remove: disabled, and yours."""
     return isinstance(p, dict) and isinstance(p.get("disabled"), str) and bool(p["disabled"]) \
-        and p.get("leftover") is not True and (p.get("cask") is True or p.get("leaf") is True)
+        and p.get("leftover") is not True and p.get("kept") is not True and (p.get("cask") is True or p.get("leaf") is True)
 
 
 def key_of(p: dict) -> str:
@@ -273,14 +273,16 @@ def closed_row(it: dict, summary: str, result: str, note: str | None, ac: dict |
     row["last_run"]["result"] = result
     for k in ("can_update", "ask", "does", "button", "badge", "manual", "password"):
         row.pop(k, None)
-    row.update(command=None, action=None, summary=summary, members=[], count=0, stuck_count=0, installed=None,
+    row.update(command=None, action=None, summary=summary, members=[p for p in it.get("members") or [] if p.get("kept")], count=0, stuck_count=0, installed=None,
                latest=None, badge="done", after_check=ac)
     return row
 
 
-def finish(em, it: dict, m: dict, ssh: str, r: dict, before: dict, *, what: str, closed: str, result: str, **extra) -> int:
+def finish(em, it: dict, m: dict, ssh: str, r: dict, before: dict, *, what: str, closed: str, result: str, own_steps: bool = False,
+           **extra) -> int:
     """After a removal: read the machine again, the after-check, the row and the done event.
-    `what`: "Removed rar from MacBook" (used when something went)."""
+    `what`: "Removed rar from MacBook" (used when something went). `own_steps`: it was an Update (Clean up),
+    so what it left off is put right in the same run (2026-12-27 s)."""
     import machines_apply as MA
     import machines_fix
     label = m["label"]
@@ -292,11 +294,13 @@ def finish(em, it: dict, m: dict, ssh: str, r: dict, before: dict, *, what: str,
     if r["password"]:
         extra["needs_password"] = True
     em.emit(MA.STEP, "progress", 90, f"Reading {label} again to see what it says now…", None)
-    ac = MA.brew_after(ssh, m, before, []) if r["removed"] else None
+    ac, fixed = MA.brew_after(ssh, m, before, []) if r["removed"] else None, []
+    if ac and own_steps:
+        ac, fixed = machines_fix.after_update(em, ssh, m, ac)
     ac = machines_fix.with_earlier(ssh, m, it, ac)      # 2026-12-27 i: a problem from an earlier update stays
     status, sec, why = MA.reread(ssh, m)
     rows = MA.brew_rows(m, sec) if status == "ok" else None
-    fresh = next((x for x in rows or [] if x.get("id") == it["id"]), None)
+    fresh = next((x for x in rows or [] if x.get("id") == it["id"] and x.get("status") == "ok"), None)
     if rows is None and not r["removed"]:
         fresh = dict(it)
     elif rows is None:                                  # it went, but the list is the old one: take it out of that
@@ -310,7 +314,7 @@ def finish(em, it: dict, m: dict, ssh: str, r: dict, before: dict, *, what: str,
     elif fresh is not None:
         fresh = MA._fresh(it, [fresh], m)
     if r["removed"]:
-        msg = what + (f", but {ac['problems'][0]}" if not ac["ok"] else "") + "."
+        msg = what + MA.then(fixed) + (f", but {ac['problems'][0]}" if not ac["ok"] else "") + "."
         msg += f" {kept_words(kept)}." if kept else ""
         msg = f"{msg} {MA.check_line(ac)}".strip()
         end = "needs_you" if r["password"] else result
@@ -321,6 +325,10 @@ def finish(em, it: dict, m: dict, ssh: str, r: dict, before: dict, *, what: str,
             "partial" if all(w.endswith("still uses it") or w == SERVICE for w in kept.values()) else "failed"
     note = msg if kept or (ac and not ac["ok"]) else None
     row = fresh if fresh is not None else closed_row(it, closed if r["removed"] else "nothing removed", end, note, ac)
+    if r["removed"] and own_steps and note is None:
+        note = what + MA.then(fixed) + "."
+    if ac:
+        extra.update(fixed=fixed, not_fixed=machines_fix.open_points(ac))
     row["last_run"] = dict({"at": now_iso(), "result": end, "note": note},
                            **{k: v for k, v in extra.items() if k in ("needs_password", "package")})
     if ac:
@@ -333,7 +341,7 @@ def finish(em, it: dict, m: dict, ssh: str, r: dict, before: dict, *, what: str,
     text = msg if msg.endswith(".") else msg + "."
     em.done("ok" if ok else "fail", reboot_required=False, kmod_verified=None,
             summary=text[0].upper() + text[1:], cause=None if ok else msg,
-            other={"id": it["id"], "result": end, "item": row, "removed": r["removed"], "left": list(kept), **extra})
+            other={"id": it["id"], "result": end, "item": row, "removed": r["removed"], "left": list(kept), "not_removed": kept, **extra})
     return 0 if ok else 1
 
 
@@ -350,7 +358,7 @@ def run_clean_up(em, it: dict, m: dict, latest: dict, ssh: str) -> int:
     gone = r["removed"]
     count = n if len(gone) == len(names) else f"{len(gone)} of {n}"
     return finish(em, it, m, ssh, r, before, what=f"Removed {count} from {label}: {', '.join(gone)}",
-                  closed=f"{M.plural(len(gone), 'leftover')} removed", result="updated")
+                  closed=f"{M.plural(len(gone), 'leftover')} removed", result="updated", own_steps=True)
 
 
 # --------------------------------------------------------------------------- Remove (one disabled package)
@@ -368,6 +376,10 @@ def plan_remove(it: dict, package) -> tuple[str, str, dict]:
     p = next((p for p in it.get("members") or [] if isinstance(p, dict) and key_of(p) == package), None)
     if p is None:
         raise Refused(f"{pkg} is not in the list of {label} (any more). Check again first.")
+    import machines_keep
+    if machines_keep.is_kept(it.get("machine"), p):         # 2026-12-27 s
+        raise Refused(machines_keep.UNREADABLE + "." if machines_keep.load() is None else
+                      f"{pkg}: you chose to keep it on {label}, so Rivet does not remove it.")
     if not removable(p):
         raise Refused(f"{pkg}: Rivet only removes a package of yours that Homebrew no longer offers.")
     return kind, pkg, p

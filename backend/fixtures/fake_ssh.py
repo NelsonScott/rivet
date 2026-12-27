@@ -51,6 +51,9 @@ next read shows what a real machine would. The story per tool:
                     is lost during the restart) | gone (nothing answers after the first step) | nolook (the
                     look is cut off) | removed (postgresql@17 was uninstalled there) | byhand (jq's
                     service was restarted there by hand)
+    FAKE_SSH_LESS   packages that are not behind after all, comma separated (without ffmpeg the row is green)
+    FAKE_SSH_POWER  battery | ups | none (no readable answer) | cut (the look is cut off); mains without it
+    FAKE_SSH_BUSY   a path that exists on every machine (machines.json "busy_file", 2026-12-27 s)
     FAKE_SSH_DOWN   hosts that do not answer right now, comma separated (connect timed out)
     FAKE_SSH_SLOW   seconds to sleep per output line (app QA: the run is visible)
 
@@ -179,6 +182,7 @@ DEAD = {n: v for story, d in {
     if story in OLD for n, v in d.items()}
 if "only" in OLD:
     BREW = {"formulae": [], "casks": []}
+BREW = {k: [p for p in v if p["name"] not in os.environ.get("FAKE_SSH_LESS", "").split(",")] for k, v in BREW.items()}
 
 
 def gone(name: str) -> bool:
@@ -225,6 +229,25 @@ def debian(*, apt="Listing...", model="", reboot_cfg="", lists_h=9, run_h=6, ker
           "uu-log": f"{stamp(run)} INFO Starting unattended upgrades script\n"
                     f"{stamp(run)} INFO No packages found that can be upgraded unattended and no pending auto-removals",
           "dpkg": dpkg})
+
+
+def routine_look() -> None:
+    """machines_routine.LOOK_SCRIPT: is somebody busy there, and is it on mains power. Read-only."""
+    power = os.environ.get("FAKE_SSH_POWER", "")
+    print("@@RIVET begin")
+    if ARGS[0] and ARGS[0] == os.environ.get("FAKE_SSH_BUSY"):
+        print("@@RIVET busy")
+    if power == "cut":
+        sys.exit(255)
+    print("@@RIVET power")
+    if host == "laptop" and power != "none":
+        print(f"Now drawing from '{ {'battery': 'Battery Power', 'ups': 'UPS Power'}.get(power, 'AC Power') }'\n"
+              " -InternalBattery-0 (id=4653155)\t83%; discharging; 4:01 remaining present: true")
+    elif power != "none":
+        if power == "battery":
+            print("supply|Mains|0||\nsupply|Battery||Discharging|System")
+        print("supplies-read")
+    print("@@RIVET end")
 
 
 AFTER = [x for x in os.environ.get("FAKE_SSH_AFTER", "").split(",") if x]
@@ -676,6 +699,8 @@ if host == "laptop" and st.get("mac_away"):
 if "update --yes" in script or "Tailscale update" in script:
     sys.stderr.write("fake ssh: nothing may try to update Tailscale (the Mac app has no update command)\n")
     sys.exit(64)
+elif "@@RIVET power" in script and (host == "laptop" or host in os.environ.get("FAKE_SSH_UP", "").split(",")):
+    routine_look()
 elif host == "laptop" and "defaults write" in script:
     tailscale_auto_on()
 elif host == "laptop" and "softwareupdate --history" in script:

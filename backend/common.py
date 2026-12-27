@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as _dt
+import fcntl
 import json
 import os
 import re
@@ -71,6 +72,34 @@ def write_json_atomic(path: Path, obj) -> None:
         except OSError:
             pass
         raise
+
+
+@contextlib.contextmanager
+def state_lock(folder: Path | None = None, timeout: float = 10.0):
+    """Held around "read state.json, change one thing, write it" (2026-12-27 s): the routine run works
+    while the app may run something else, and neither may write back an old copy over the other's row.
+    Not getting it in time is no reason to lose the change: it goes on without."""
+    fd = None
+    try:
+        folder = folder or STATE_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        fd = os.open(folder / "state.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    break
+                time.sleep(0.02)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 # ---------------------------------------------------------------- logs

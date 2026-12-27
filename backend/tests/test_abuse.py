@@ -876,6 +876,18 @@ class Privilege(unittest.TestCase):
                                    r"^MA\.ssh_argv\(ssh, m\[\"host\"\], MA\.APT_CHECK_SCRIPT, \[\]\)|"
                                    r"^_As\(self\.em\), self\.ssh, self\.m\[\"host\"\], script, args", call)
 
+    def test_routine_work_never_escalates_and_starts_nothing_itself(self):
+        """machines_routine.py / machines_keep.py / run_lock.py (2026-12-27 s): no root, no password, no process
+        of their own; all that goes out is MA.run (the click's own code, never confirmed) and one read-only MA.ask."""
+        for name in ("machines_routine.py", "machines_keep.py", "run_lock.py"):
+            src = (BACKEND / name).read_text()
+            self.assertNotRegex(src, r"\bsudo\b|\bpkexec\b|\bdoas\b|root_prefix|\bsu -", name)
+            self.assertNotRegex(src, r"LineStream|sh_run|subprocess|os\.system|Popen|os\.exec|machines_password|\bhold\(", name)
+            self.assertNotRegex(src, r"confirmed=True|password=True|other_fix|claude", name)
+        src = (BACKEND / "machines_routine.py").read_text()
+        self.assertEqual(re.findall(r"MA\.(?:run|ask|remote)\(.*", src), ["MA.ask(ssh, m, LOOK_SCRIPT, [m.get(\"busy_file\") or \"\"], LOOK_TIMEOUT_S)",
+                                                                       "MA.run(tap, row, state, confirmed=False)"])
+
     def test_dnf_asks_through_the_daemon_without_config_overrides(self):
         src = (BACKEND / "dnf5daemon.py").read_text()
         # a session config override would be a second, stranger polkit action

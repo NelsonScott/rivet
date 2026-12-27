@@ -215,7 +215,8 @@ class ReadOnly(unittest.TestCase):
                # refresh on another machine, at most once a day (the owner's call, 2026-12-27)
                '"$B"': ("leaves", "outdated", "--cache", "--repository", "update"),
                'xargs': ('"$B"',),           # only `brew info` (2026-12-27 g), pinned below
-               '"$T/MacOS/Tailscale"': ("version",)}
+               '"$T/MacOS/Tailscale"': ("version",),
+               "pmset": ("-g",)}             # 2026-12-27 s: machines_routine asks whether it is on mains
     SHELL_WORDS = {"for", "do", "done", "if", "then", "else", "fi", "{", "}"}
 
     def commands(self, script):
@@ -294,6 +295,21 @@ class ReadOnly(unittest.TestCase):
         # the refresh is guarded by the list's age, and nothing but the age decides it
         self.assertRegex(M.MAC_SCRIPT, r'-gt @BREW_REFRESH_S@ \]; then\n\s+"\$B" update >/dev/null 2>&1\n')
         self.assertEqual(M.MAC_SCRIPT.count('"$B" update'), 1)
+
+    def test_the_look_before_a_routine_run_only_reads(self):
+        """2026-12-27 s, machines_routine.LOOK_SCRIPT: the same audit."""
+        import machines_routine as R
+        self.assertEqual(list(R.SCRIPTS), ["routine-look"])
+        script = R.LOOK_SCRIPT
+        self.assertNotIn("'", script)
+        self.assertNotRegex(script, r">(?!/dev/null|&1)|\bsudo\b|\beval\b")
+        seen = self.commands(script.replace('f=$HOME/${f#"~/"}', ":=").replace('"${f#"~/"}"', "X"))
+        self.assertGreater(len(seen), 8)
+        for prog, arg in seen:
+            self.assertIn(prog, {**self.ALLOWED, ":=": None, "f=$1": None}, (prog, arg))
+            if self.ALLOWED.get(prog):
+                self.assertIn(arg, self.ALLOWED[prog], (prog, arg))
+        self.assertEqual(re.findall(r"pmset .*", script), ["pmset >/dev/null 2>&1; then", "pmset -g batt 2>/dev/null"])
 
     def test_homebrews_list_is_refreshed_once_a_day_or_when_someone_asks(self):
         daily, fresh = M.script_for("mac", {}), M.script_for("mac", {"RIVET_FRESH": "1"})

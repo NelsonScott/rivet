@@ -71,7 +71,7 @@ class Base(unittest.TestCase):
             os.environ.pop(k, None)
         os.environ.update(RIVET_SSH_BIN=FAKE, RIVET_MACHINES_FILE=str(self.cfg), FAKE_SSH_STATE=str(self.world),
                           FAKE_SSH_LOG=str(self.log), FAKE_SSH_UP="nas")
-        for f in ("health.json", "state.json", "machines-left.json", "machines-tailscale.json"):
+        for f in ("health.json", "state.json", "machines-left.json", "machines-tailscale.json", "machines-kept.json", "machines-routine.json"):
             (STATE_DIR / f).unlink(missing_ok=True)
         self.keep = MA.CHECK_TIMEOUT_S
 
@@ -496,7 +496,7 @@ class Homebrew(Base):
         self.assertEqual(self.writes(), [])
         self.assertEqual(self.row(BREW)["action"], "update")
 
-    def test_a_service_that_stopped_is_said_not_repaired(self):
+    def test_what_the_update_left_off_is_put_right_and_the_rest_is_said(self):
         os.environ["FAKE_SSH_AFTER"] = "service,link,missing"
         self.collect()
         rc, em = self.apply(BREW)
@@ -504,27 +504,25 @@ class Homebrew(Base):
         self.assertEqual((rc, em.final["status"], o["result"]), (0, "ok", "updated"))
         ac = self.row(BREW)["after_check"]
         self.assertEqual(ac["ok"], False)
-        self.assertEqual(ac["problems"], ["the Homebrew service postgresql@17 is not running any more (it says error)",
-                                          "Homebrew now reports a missing dependency (ffmpeg: x265)",
-                                          "ffmpeg has broken library links"])
-        self.assertTrue(em.final["summary"].startswith(
-            "Updated 9 packages on MacBook, but the Homebrew service postgresql@17 is not running any more "
-            "(it says error) (and 2 more, in the details)."))
-        self.assertEqual(self.row(BREW)["status"], "updated")
-        self.assertEqual(len(self.writes()), 2)             # the two upgrades, and nothing after them
+        self.assertEqual(ac["problems"], ["ffmpeg has broken library links"])       # Rivet has no step for this one
+        self.assertEqual((o["fixed"], o["not_fixed"]), (["installed x265", "restarted postgresql@17"], ac["problems"]))
+        self.assertTrue(em.final["summary"].startswith("Updated 9 packages on MacBook, then installed x265 and restarted "
+                                                       "postgresql@17, but ffmpeg has broken library links."), em.final["summary"])
+        row = self.row(BREW)
+        self.assertEqual((row["status"], row["last_run"]["note"]), ("updated", em.final["summary"].split(" Checked:")[0]))
+        self.assertEqual(self.writes()[2:], ["APPLY fix-install x265", "APPLY fix-restart postgresql@17"])
 
-    def test_installed_but_not_linked_is_a_problem_and_names_the_file_in_the_way(self):
+    def test_installed_but_not_linked_is_linked(self):
         # the first real run (2026-12-27): two packages were poured and left unlinked because files
         # that were not Homebrew's sat in bin/. They leave the outdated list, so only brew's words say it.
         os.environ["FAKE_SSH_AFTER"] = "unlinked"
         self.collect()
         rc, em = self.apply(BREW)
         ac = self.row(BREW)["after_check"]
-        self.assertEqual((rc, em.final["other"]["result"], ac["ok"]), (0, "updated", False))
-        self.assertEqual(ac["problems"], ["gh was installed but is not in use: /opt/homebrew/bin/gh is in the way "
-                                          "and is not Homebrew's (brew link --overwrite gh)"])
-        self.assertTrue(em.final["summary"].startswith("Updated 9 packages on MacBook, but gh was installed but is not in use"))
-        self.assertEqual(len(self.writes()), 2)             # said, not repaired
+        # 2026-12-27 s: linked in the same run; the after-check itself still names it (test_machines_fix.InTheUpdate)
+        self.assertEqual((rc, em.final["other"]["result"], ac["ok"], ac["problems"]), (0, "updated", True, []))
+        self.assertIn(", then linked gh (/opt/homebrew/bin/gh was in the way, now in ~/moved-by-rivet/", em.final["summary"])
+        self.assertEqual(self.writes()[2:], ["APPLY fix-link gh"])
 
     def test_which_package_a_line_is_about_is_the_whole_name(self):
         names = ["node", "node_exporter", "python@3.14", "numpy"]
@@ -539,17 +537,15 @@ class Homebrew(Base):
         self.assertIsNone(MA._named("downloads", names))
         self.assertEqual(MA.reasons(["==> Upgrading node_exporter", "Error: no bottle"], names), {"node_exporter": "no bottle"})
 
-    def test_an_upgraded_service_still_on_the_old_version_is_noted(self):
+    def test_an_upgraded_service_still_on_the_old_version_is_restarted(self):
         os.environ["FAKE_SSH_AFTER"] = "oldservice"
         self.collect()
         rc, em = self.apply(BREW)
         ac = self.row(BREW)["after_check"]
         self.assertEqual((rc, ac["ok"], ac["problems"]), (0, True, []))
-        self.assertEqual(ac["notes"], ["jq still runs the version from before the upgrade until it is restarted "
-                                       "(brew services restart jq)"])
+        self.assertEqual((ac["notes"], em.final["other"]["fixed"]), ([], ["restarted jq"]))       # 2026-12-27 s
         self.assertIn("3 services still running", em.final["summary"])
-        self.assertTrue(em.final["summary"].endswith("(brew services restart jq)."))
-        self.assertEqual(len(self.writes()), 2)             # Rivet restarts nothing
+        self.assertEqual(self.writes()[2:], ["APPLY fix-restart jq"])
 
     def test_a_check_that_takes_too_long_is_not_a_pass(self):
         os.environ["FAKE_SSH_AFTER"] = "slow"

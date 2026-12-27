@@ -59,6 +59,7 @@ from common import (  # noqa: E402
     load_settings,
     log,
     now_iso,
+    state_lock,
     run,
     write_json_atomic,
 )
@@ -196,16 +197,17 @@ def update_state(doc: dict, change) -> dict:
 
     Another check may also have started (Check now, an update that just finished): then the
     file is no longer this run's list, and it is left alone. Returns this run's document."""
-    disk = read_prev()
-    if (not isinstance(disk, dict) or disk.get("status") != "ok"
-            or disk.get("checked_at") != doc["checked_at"]):
-        change(doc)
-        log("state.json now belongs to another check; not written again", quiet=True)
-        return doc
-    if change(disk):
-        disk["generated_at"] = now_iso()
-        write_json_atomic(STATE_PATH, disk)
-    return disk
+    with state_lock():
+        disk = read_prev()
+        if (not isinstance(disk, dict) or disk.get("status") != "ok"
+                or disk.get("checked_at") != doc["checked_at"]):
+            change(doc)
+            log("state.json now belongs to another check; not written again", quiet=True)
+            return doc
+        if change(disk):
+            disk["generated_at"] = now_iso()
+            write_json_atomic(STATE_PATH, disk)
+        return disk
 
 
 def ask_model(doc: dict, items: list[dict], todo: list[dict], *, quiet: bool, force: bool) -> dict:

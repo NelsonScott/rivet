@@ -109,6 +109,10 @@ sed 's|^ExecStart=%%h/.local/bin/rivet-collect |ExecStart=%{_bindir}/rivet-colle
     systemd/rivet-collect.service > rivet-collect.service
 grep -q '^ExecStart=%{_bindir}/rivet-collect ' rivet-collect.service
 install -Dpm0644 rivet-collect.service %{buildroot}%{_userunitdir}/rivet-collect.service
+sed 's|^ExecStart=%%h/.local/bin/rivet-apply |ExecStart=%{_bindir}/rivet-apply |' \
+    systemd/rivet-routine.service > rivet-routine.service
+grep -q '^ExecStart=%{_bindir}/rivet-apply ' rivet-routine.service
+install -Dpm0644 rivet-routine.service %{buildroot}%{_userunitdir}/rivet-routine.service
 # the hourly check is the point of the package: enable the timer for every user.
 # The preset is fine only because the check itself is local: Claude Code triage is
 # opt-in (settings ai_triage, default off), so an enabled timer sends nothing anywhere
@@ -152,6 +156,7 @@ cd backend && HOME=$(mktemp -d) %{python3} -m unittest discover -s tests
 %{pkgdir}/
 %{_userunitdir}/rivet-collect.service
 %{_userunitdir}/rivet-collect.timer
+%{_userunitdir}/rivet-routine.service
 %{_userpresetdir}/80-rivet-updater.preset
 %{_datadir}/applications/%{app_id}.desktop
 %{_metainfodir}/%{app_id}.metainfo.xml

@@ -33,7 +33,7 @@ link "$REPO/backend/rivet_apply.py"   rivet-apply
 link "$REPO/backend/rivet_doctor.py"  rivet-doctor
 
 echo "installing user units:"
-for u in rivet-collect.service rivet-collect.timer; do
+for u in rivet-collect.service rivet-collect.timer rivet-routine.service; do
   install -m 0644 "$REPO/systemd/$u" "$UNITS/$u"
   echo "  $UNITS/$u"
 done

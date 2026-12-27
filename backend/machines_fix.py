@@ -3,7 +3,8 @@
 The first real run left two things a person had to put right by hand: a formula that was upgraded
 but not linked (a stray file sat where its command goes) and a service that went on running the
 old version. The after-check (machines_apply.brew_after) names both, and what it names it also
-lists by kind in `after_check.fix`. One click on Fix it, never by itself and never in a batch:
+lists by kind in `after_check.fix`. Since 2026-12-27 s an update does step 1 itself, right after its
+own after-check (after_update). For what that left, one click on Fix it, never in a batch:
 
     1. Rivet's own steps, no model: install what Homebrew says is missing, link what is not linked,
        restart the services that ran before the update. Then the machine is looked at again.
@@ -482,6 +483,8 @@ def still_open(ctx, ssh: str, m: dict, prev: dict | None, rows: list, answered: 
             if not answered:
                 row["as_of"] = old.get("as_of") or old.get("checked_at")
             rows.append(row)
+        elif row.get("status") == "kept":                   # 2026-12-27 s: a problem is more than "left alone"
+            row["status"] = "updated"
         row["after_check"] = ac or old["after_check"]
         if _about_it(old) and (ac or {}).get("problems") == old["after_check"].get("problems"):
             row["last_run"] = old["last_run"]
@@ -519,6 +522,7 @@ class Work:
         self.root: list[str] = []            # services Homebrew would only restart as root
         self.lost: str | None = None
         self.denied: str | None = None       # the password was wrong, or this user may not use it
+        self.secret = True                   # may an install use the password somebody typed for this run
 
     def _send(self, what: str, script: str, args: list[str], shown: str, *, plain: bool = True) -> dict:
         self.em.emit(STEP, "progress", None, what, f"{self.m['host']} $ {shown}")
@@ -538,7 +542,7 @@ class Work:
 
     def install(self, names: list[str], known: list[str] = ()) -> None:
         """`known`: the ones that asked for the password before; without it they are not tried again."""
-        if not MP.held():
+        if not MP.held() or not self.secret:
             for n in known:
                 self.tried[("install", n)] = f"installing it needs the password of {self.m['label']}"
             self.password.extend(known)
@@ -547,7 +551,7 @@ class Work:
         if not names or self.lost:
             return
         res = self._send(f"Installing {M.names(names)} on {self.m['label']}…", INSTALL_SCRIPT, names,
-                         f"brew install --formula -- {' '.join(names)}", plain=False)
+                         f"brew install --formula -- {' '.join(names)}", plain=not self.secret)
         if res["rc"] == 0:
             self.did.append(f"installed {M.names(names, 6)}")
         elif not self.lost:
@@ -616,6 +620,53 @@ class Work:
                 getattr(self, kind)(_list(fx, kind), *([_list(fx, "password")] if kind == "install" else []))
 
 
+# --------------------------------------------------------------------------- part of an update (2026-12-27 s)
+class _In(_As):
+    """The same steps inside an update: their lines are lines of that run."""
+
+    def emit(self, _step, *a, **kw):
+        self.em.emit(MA.STEP, *a, **kw)
+
+
+OLD_SERVICE = "still runs the version from before the upgrade"
+SEEN_AGAIN = re.compile(r"services? still running$|^nothing missing$|^no Homebrew service was running before$")
+
+
+def open_points(ac: dict | None) -> list[str]:
+    """What is still to be put right, in the after-check's own words."""
+    ac = ac or {}
+    return _list(ac, "problems") + [n for n in _list(ac, "notes") if OLD_SERVICE in n]
+
+
+def after_update(em, ssh: str, m: dict, ac: dict) -> tuple[dict, list[str]]:
+    """Right after an update's after-check: Rivet's own steps for what THIS update left off, then a
+    second look -> (`after_check` as it is now, what was put right). Never Claude, never a root
+    service (`by_hand`), and never the password, also when one was typed for this run: an install
+    that asks for it stays open, and Fix it asks. Nothing of this kind open: nothing is sent."""
+    fx = ac.get("fix") or {}
+    if not any(_list(fx, k) for k in STEPS):
+        return ac, []
+    work = Work(_In(em), ssh, m)
+    work.secret = False
+    em.emit(MA.STEP, "progress", None, f"Putting right what the update left off on {m['label']}…", None)
+    work.steps(fx)
+    if not (work.did or work.tried or work.renewed or work.final or work.lost):
+        return ac, []                                      # nothing could be sent (an odd name)
+    facts, why = (None, work.lost) if work.lost else look(ssh, m, fx)
+    if facts is None:                                       # not seen, so not claimed: everything stays open
+        did = f" ({'; '.join(work.did)})" if work.did else ""
+        return dict(ac, not_checked=ac["not_checked"] + [f"what Rivet tried to put right{did}: {why or 'no answer'}"]), []
+    work.settle(facts)
+    new = judge(fx, facts, work)
+    again = [c for c in new["checked"] if c not in ac["checked"]]
+    keep = [c for c in ac["checked"] if not SEEN_AGAIN.search(c) or c in new["checked"] or c.startswith("no Homebrew service")]
+    new.update(checked=keep + again, not_checked=ac["not_checked"],
+               notes=[n for n in ac["notes"] if OLD_SERVICE not in n] + new["notes"])
+    if work.did:
+        new["did"] = list(work.did)
+    return new, list(work.did)
+
+
 # --------------------------------------------------------------------------- the ending
 def _sentence(xs: list[str], n: int = 2) -> str:
     return "; ".join(xs[:n]) + (f" (and {len(xs) - n} more, in the details)" if len(xs) > n else "")
@@ -644,7 +695,8 @@ def _end(em, row: dict, result: str, note: str, *, password: bool = False, fix: 
     em.done("ok" if ok else "fail", reboot_required=False, kmod_verified=None, summary=note + ("" if note.endswith((".", "…")) else "."),
             cause=None if ok else note,
             other=dict({"id": row["id"], "result": {"fix_failed": "not_fixed"}.get(result, result), "item": row,
-                        "after_check": row.get("after_check"), "fix": fix or {}},
+                        "after_check": row.get("after_check"), "fix": fix or {},
+                        "fixed": _list(row.get("after_check") or {}, "did"), "not_fixed": open_points(row.get("after_check"))},
                        **({"needs_password": True} if password else {})))
     return 0 if ok else 1
 
@@ -839,7 +891,7 @@ def retry(em, it: dict, state: dict | None, names: list[str] | None = None, how:
     if not names:
         raise Refused("nothing is left that another try could help.")
     members = [{k: v for k, v in p.items() if k != "stuck"} for p in it["members"] if p.get("name") in names]
-    before, did = _fx(it), (it.get("after_check") or {}).get("did") or []
+    before, did = _fx(it), _list(it.get("after_check") or {}, "did")
     again = {k: v for k, v in it.items() if k != "as_of"}
     again.update(members=members, count=len(members), action="update")
     rc = MA.run(em, again, state, confirmed=True)          # the click that failed was the confirmation
@@ -852,6 +904,7 @@ def retry(em, it: dict, state: dict | None, names: list[str] | None = None, how:
     both["final"] = dict(before.get("final") or {}, **(new.get("final") or {}))
     ac["fix"] = {k: v for k, v in both.items() if v or k in ("ran", "missing")}
     went = [n for n in names if n not in {p.get("name") for p in row.get("members") or []} or row.get("status") == "updated"]
+    did = list(dict.fromkeys(did + _list(row.get("after_check") or {}, "did")))    # what the update itself put right (s)
     if went:
         did = did + [f"{M.names(went, 6)} {how}"]
     EA.patch_state(mark(_with(row, ac, did)))

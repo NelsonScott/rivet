@@ -388,6 +388,8 @@ def run(em, item_id: str, state: dict, *, dry: bool = False, ctx: E.Ctx | None =
     if not why and not dry and (it or {}).get("source") == "ha" and EA.core_running():
         why = f"{it.get('name')}: {EA.CORE_BUSY}."
     if not why and not dry and is_machine(it):
+        import machines_routine                             # 2026-12-27 s: its "What changed"
+        em = machines_routine.Recorder(em, it)
         # 2026-12-27 i: Rivet's own steps on the other machine first; Claude only for what they leave
         try:
             rc, it = machines_fix.run(em, it, state)

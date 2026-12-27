@@ -23,8 +23,9 @@ Rules of this file:
   ("needs you at <label>"); the row is `failed` only when nothing upgraded.
 - Every update is followed by a look at whether things still work (`after_check` on the row):
   Homebrew's services that ran before still run, nothing is missing, no broken links; no unit failed that was not failing before and dpkg is consistent. Read-only
-  commands. A problem is SAID (the row ends updated, yellow); nothing is rolled back, restarted
-  or repaired, and a check that could not run is said as such, never counted as passed.
+  commands. A problem is SAID (the row ends updated, yellow); nothing is rolled back. For Homebrew the
+  steps of machines_fix that need no password and no root run at once (restart a service that ran
+  before, link, install what is missing; 2026-12-27 s) and the machine is looked at again; and a check that could not run is said as such, never counted as passed.
 - Nothing escalates on THIS PC. The one escalation is on the other machine, inside APT_SCRIPT's
   text, and only when that machine lets its user do it without a password.
 """
@@ -177,7 +178,9 @@ def plan(it: dict, *, password: bool = False) -> dict:
     if thing == "brew":             # 2026-12-27 g: what Homebrew no longer offers is not updated either
         dead = [p for p in members if isinstance(p, dict) and (p.get("disabled") or p.get("leftover"))]
         members = [p for p in members if p not in dead]
-        gone = [p for p in dead if p.get("leftover") is True and not p.get("cask")]
+        import machines_keep                # 2026-12-27 s: what its owner keeps is not cleaned up either
+        gone = [p for p in dead if p.get("leftover") is True and not p.get("cask") and not p.get("kept")
+                and not machines_keep.is_kept(it.get("machine"), p)]
         if dead and not members and not gone:
             raise Refused(f"{name} on {label}: Homebrew no longer offers what is left, so there is nothing to update.")
     else:
@@ -523,6 +526,11 @@ def _fail(em, it: dict, why: str, *, result: str = "failed", row: dict | None = 
     return _end(em, it, row, result, why, **extra)
 
 
+def then(fixed: list) -> str:
+    """", then restarted postgresql@17 and linked gh" (2026-12-27 s)."""
+    return ", then " + ", ".join(fixed[:-1]) + (" and " if len(fixed) > 1 else "") + fixed[-1] if fixed else ""
+
+
 def _but(ac: dict | None) -> str:
     """", but <first problem>" for an update that went in and left something off."""
     if not ac or ac["ok"]:
@@ -532,25 +540,25 @@ def _but(ac: dict | None) -> str:
 
 
 def _updated(em, it: dict, what: str, ac: dict, *, installed=None, summary: str | None = None,
-             still: dict | None = None) -> int:
+             still: dict | None = None, **facts) -> int:
     """`what`: "Updated 9 packages on MacBook" (no full stop). The line then says what was checked,
     or what is off; the row ends `updated` either way and carries the verdict. `still`: the row as
     the machine describes it now, when packages Rivet did not try (stuck ones) are still behind:
-    the run is `updated`, the row stays in the list with them."""
-    msg = what + (_but(ac) + "." if not ac["ok"] else ".")
+    the run is `updated`, the row stays in the list with them. The row's note is the first sentence."""
+    msg = note = what + (_but(ac) + "." if not ac["ok"] else ".")
     tail = check_line(ac)
     msg += (" " + tail) if tail else ""
     if still is not None:
         row = dict(still, after_check=ac,
-                   last_run={"at": now_iso(), "result": "updated", "note": msg if not ac["ok"] else None})
-        return _end(em, it, row, "updated", msg, after_check=ac)
-    row = EA.updated_row(it, installed, result="updated", note=msg if not ac["ok"] else None)
+                   last_run={"at": now_iso(), "result": "updated", "note": note})
+        return _end(em, it, row, "updated", msg, after_check=ac, **facts)
+    row = EA.updated_row(it, installed, result="updated", note=note)
     for k in ("can_update", "ask", "does", "button", "badge", "password"):
         row.pop(k, None)
     row.update(command=None, after_check=ac)
     if summary:
-        row.update(summary=summary, members=[], count=0, installed=None, latest=None)
-    return _end(em, it, row, "updated", msg, after_check=ac)
+        row.update(summary=summary, members=[p for p in it.get("members") or [] if p.get("kept")], count=0, installed=None, latest=None)
+    return _end(em, it, row, "updated", msg, after_check=ac, **facts)
 
 
 def _fresh(it: dict, rows: list, m: dict) -> dict:
@@ -643,7 +651,7 @@ def brew_rows(m: dict, sec: dict) -> list | None:
         return None
     info = dict(line.split(" ", 1) for line in (sec.get("brew") or []) if " " in line)
     got = M.rows_brew(E, m, info, sec, time.time()) if info.get("bin") else []
-    return None if any(r.get("status") != "ok" for r in got) else got
+    return None if any(r.get("status") not in ("ok", "kept") for r in got) else got
 
 
 def _named_list(left: list, whys: dict, n: int = 6) -> str:
@@ -731,31 +739,35 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
         return _fail(em, it, f"nothing was updated on {label}: {ended}" + (f". {first}" if first and first not in ended else "")
                      + kept, row=_fresh(it, rows, m), left=left, **more)
     em.emit(STEP, "progress", 95, f"Checking that things still work on {label}…", None)
+    import machines_fix
+    fixed: list = []
     if brew:
         casks = set(p["runs"][1][1])
         ac = brew_after(ssh, m, before, [x for x in done if x not in casks], said)
+        ac, fixed = machines_fix.after_update(em, ssh, m, ac)          # 2026-12-27 s: put right in the same run
         if cl and (cl["lost"] or cl["kept"]):
             ac["notes"].append(f"{cl['lost']}, so Rivet could not confirm what was removed" if cl["lost"]
                                else MR.kept_words(cl["kept"]))
     else:
         ac = apt_after(ssh, m, before, sec, rows)
-    import machines_fix
     ac = machines_fix.with_earlier(ssh, m, it, ac)          # 2026-12-27 i: a problem from an earlier run stays
+    facts = {"updated": done, "removed": removed, "not_removed": cl["kept"] if cl else {}, "fixed": fixed,
+             "not_fixed": machines_fix.open_points(ac)}
     if not left:
         # packages Rivet did not try (stuck at this version) may still be behind: then the row stays
         still = next((r for r in rows if r.get("id") == it["id"] and r.get("status") == "ok"), None)
         also = f" and removed {M.plural(len(removed), 'leftover')} ({M.names(removed)})" if removed else ""
         if more:
-            return _fail(em, it, f"Updated {M.plural(n, 'package')} on {label}{also}{_but(ac)}. {check_line(ac)}".rstrip(". "),
-                         result="needs_you", row=dict(_fresh(it, rows, m), after_check=ac), after_check=ac, **more)
-        return _updated(em, it, f"Updated {M.plural(n, 'package')} on {label}{also}", ac,
+            return _fail(em, it, f"Updated {M.plural(n, 'package')} on {label}{also}{then(fixed)}{_but(ac)}. {check_line(ac)}".rstrip(". "),
+                         result="needs_you", row=dict(_fresh(it, rows, m), after_check=ac), after_check=ac, **more, **facts)
+        return _updated(em, it, f"Updated {M.plural(n, 'package')} on {label}{also}{then(fixed)}", ac,
                         summary=f"{M.plural(n, 'package')} updated" + (f", {len(removed)} removed" if removed else ""),
-                        still=_fresh(it, rows, m) if still else None)
+                        still=_fresh(it, rows, m) if still else None, **facts)
     # some went in, some did not: each one named, with what the tool said about it
     # 2026-12-27 h: what only wants the password is not "needs you at": Update asks for it
     asks = [x for x in left if whys[x] in ML.PASSWORDS]
     rest = [x for x in left if x not in asks]
-    note = (f"Updated {len(done)} of {M.plural(n, 'package')} on {label}{_but(ac)}. "
+    note = (f"Updated {len(done)} of {M.plural(n, 'package')} on {label}{then(fixed)}{_but(ac)}. "
             + (f"Removed {M.plural(len(removed), 'leftover')} ({M.names(removed)}). " if removed else "")
             + (f"{not_updated(rest, whys, p['thing'], label)} " if rest else "")
             + (f"Not updated, needs the password of {label}: {M.names(asks, 6)}. " if asks else "")
@@ -765,7 +777,7 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
     if asks:
         more = {"needs_password": True}
     return _fail(em, it, note.rstrip("."), result="needs_you" if cl and cl["password"] else "partial", row=row, left=left,
-                 updated=done, after_check=ac, **more)
+                 after_check=ac, **more, **facts)
 
 
 # --------------------------------------------------------------------------- the entry point
