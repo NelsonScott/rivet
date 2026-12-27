@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 382 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 384 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -115,7 +115,9 @@ idle CPU 0. The real collector is not in it (dnf5, flatpak, the network; 2.2 s t
   downloads it, last; `--release-reboot` is the one command that restarts the machine.
 - Other machines (2026-12-27, `backend/machines.py`): the boxes in `~/.config/rivet/machines.json`
   (ssh alias, label, kind mac | debian) are read over ssh on every check, one fixed script each, key
-  login only, no root, nothing installed; `test_machines.ReadOnly` audits the scripts. Homebrew and
+  login only, no root, nothing installed; `test_machines.ReadOnly` audits the scripts. The one refresh:
+  `brew update` when Homebrew's list is over 20 h old, or 10 min on `rivet-collect --fresh` (what the
+  app's Check now runs); its exit code is ignored, the list's age is read after. Homebrew and
   apt are ONE row each with members; an unreachable machine keeps its last rows a week. Rows carry
   `risk` + `reason`, and their action is Copy or nothing: Rivet does not change another machine yet.
   QA: `backend/fixtures/fake_ssh.py`, e2e `other-machines`.

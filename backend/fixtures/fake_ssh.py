@@ -74,7 +74,7 @@ if host == "laptop":
     emit({"os": f"27.2.1\n26C80\narm64\n{now}",
           "auto": "AutomaticDownload=1\nAutomaticallyInstallMacOSUpdates=1\nCriticalUpdateInstall=1",
           "tailscale": "1.90.2\nstandalone",
-          "brew": f"bin /opt/homebrew/bin/brew\nstamp {now - 5 * 86400}",
+          "brew": f"bin /opt/homebrew/bin/brew\nrefreshed 1\nstamp {now - 600}",
           "brew-leaves": "ffmpeg\ngh\njq\nripgrep",
           "brew-outdated": json.dumps(BREW),
           "softwareupdate": "Software Update Tool\n\nFinding available software\n"

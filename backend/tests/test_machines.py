@@ -206,11 +206,14 @@ class ReadOnly(unittest.TestCase):
     # every program the scripts may start, and for the ones that could change something, the only
     # first argument they may get
     ALLOWED = {"export": None, "s": None, "printf": None, "echo": None, "sw_vers": None, "uname": None,
-               "date": None, "head": None, "tail": None, "sort": None, "tr": None, "cat": None, "ls": None,
+               "date": None, "expr": None, "head": None, "tail": None, "sort": None, "tr": None, "cat": None, "ls": None,
                "grep": None, "stat": None, "command": ("-v",), "[": None, ".": None,
                "defaults": ("read",), "softwareupdate": ("-l",), "apt": ("list",), "apt-config": ("dump",),
                "systemctl": ("is-enabled",), "dpkg": ("--audit",),
-               '"$B"': ("leaves", "outdated", "--cache", "--repository"), '"$T/MacOS/Tailscale"': ("version",)}
+               # `update` refreshes Homebrew's own package list (a cache): the one thing a read may
+               # refresh on another machine, at most once a day (the owner's call, 2026-12-27)
+               '"$B"': ("leaves", "outdated", "--cache", "--repository", "update"),
+               '"$T/MacOS/Tailscale"': ("version",)}
     SHELL_WORDS = {"for", "do", "done", "if", "then", "else", "fi", "{", "}"}
 
     def commands(self, script):
@@ -283,7 +286,21 @@ class ReadOnly(unittest.TestCase):
                 self.assertIn(prog, self.ALLOWED, f"{kind}: {prog} {arg}")
                 if self.ALLOWED[prog]:
                     self.assertIn(arg, self.ALLOWED[prog], f"{kind}: {prog} {arg}")
-        self.assertIn("HOMEBREW_NO_AUTO_UPDATE=1", M.MAC_SCRIPT)
+        self.assertIn("HOMEBREW_NO_AUTO_UPDATE=1", M.MAC_SCRIPT)       # brew never refreshes on its own schedule
+        # the refresh is guarded by the list's age, and nothing but the age decides it
+        self.assertRegex(M.MAC_SCRIPT, r'-gt @BREW_REFRESH_S@ \]; then\n\s+"\$B" update >/dev/null 2>&1\n')
+        self.assertEqual(M.MAC_SCRIPT.count('"$B" update'), 1)
+
+    def test_homebrews_list_is_refreshed_once_a_day_or_when_someone_asks(self):
+        daily, fresh = M.script_for("mac", {}), M.script_for("mac", {"RIVET_FRESH": "1"})
+        self.assertIn(f"-gt {M.BREW_REFRESH_S} ]", daily)
+        self.assertIn(f"-gt {M.BREW_REFRESH_FRESH_S} ]", fresh)
+        self.assertGreaterEqual(M.BREW_REFRESH_S, 12 * 3600)
+        self.assertNotIn("@", daily.replace("@@RIVET", ""))
+        self.assertEqual(M.script_for("debian", {"RIVET_FRESH": "1"}), M.DEBIAN_SCRIPT)
+        # the collector's --fresh reaches the script through the environment
+        _, _, ctx = one(MAC, mac_out(), env={"RIVET_FRESH": "1"})
+        self.assertIn(f"-gt {M.BREW_REFRESH_FRESH_S} ]", next(c for c in ctx.calls if "-G" not in c)[-1])
 
     def test_the_audit_itself_catches_a_write(self):
         for bad in ("s os\nsudo apt-get upgrade -y\n", "softwareupdate -i -a\n", 'if true; then "$B" upgrade; fi\n',
@@ -299,7 +316,7 @@ class ReadOnly(unittest.TestCase):
         self.assertIn("BatchMode=yes", argv)              # never a password prompt
         self.assertIn(f"ConnectTimeout={M.CONNECT_S}", argv)
         self.assertEqual(argv[-3:-1], ["--", "laptop"])   # the host can never be read as an option
-        self.assertEqual(argv[-1], "sh -c " + __import__("shlex").quote(M.MAC_SCRIPT))
+        self.assertEqual(argv[-1], "sh -c " + __import__("shlex").quote(M.script_for("mac", {})))
         self.assertNotIn("27.2.1", " ".join(argv))        # nothing a machine said goes back to it
 
     def test_copy_commands_are_built_from_the_config_only(self):
@@ -402,6 +419,15 @@ class Mac(unittest.TestCase):
         rows, _, _ = one(MAC, mac_out(list_age=60))
         self.assertEqual(rows["brew"]["risk"], "yellow")
         self.assertTrue(rows["brew"]["reason"].startswith("Homebrew last refreshed its own list 60 days ago"))
+
+    def test_a_refresh_that_ran_is_noted_and_its_exit_code_never_fails_the_row(self):
+        # over ssh `brew update` can exit 1 (its git half cannot read the user's git config) while the
+        # package list itself did refresh: the row goes by the list's age, not by that exit code
+        text = mac_out().replace("bin /opt/homebrew/bin/brew\n", "bin /opt/homebrew/bin/brew\nrefreshed 1\n")
+        rows, _, _ = one(MAC, text)
+        self.assertEqual((rows["brew"]["status"], rows["brew"]["list_refreshed"]), ("ok", True))
+        rows, _, _ = one(MAC, mac_out())
+        self.assertFalse(rows["brew"]["list_refreshed"])
 
     def test_homebrew_nothing_behind_or_not_installed_is_no_row(self):
         rows, _, _ = one(MAC, mac_out(brew=json.dumps({"formulae": [], "casks": []})))

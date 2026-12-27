@@ -985,9 +985,17 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   Debian. The script is a constant per kind (`machines.MAC_SCRIPT`, `DEBIAN_SCRIPT`): it prints
   `@@RIVET <section>` markers, fast sections first, so a run cut off at the deadline still yields the
   sections it finished (the missing ones become `cant_check` rows). Nothing a machine says is ever put
-  on a command line. **It changes nothing there**: no sudo, no `apt update`, no `brew update`
-  (`HOMEBREW_NO_AUTO_UPDATE=1`), no install; `test_machines.ReadOnly` reads both scripts with a small
-  shell parser and allows only a fixed list of programs and first arguments. On this PC it starts
+  on a command line. **It installs and removes nothing there**: no sudo, no `apt update`, no install;
+  `test_machines.ReadOnly` reads both scripts with a small shell parser and allows only a fixed list
+  of programs and first arguments. **The one refresh** (same day, the owner's call: the row said "174
+  behind" from a list five days old): `brew update`, which re-reads Homebrew's own package list (a
+  cache; no package changes), and only when that list is older than `BREW_REFRESH_S` (20 h, so once a
+  day on the hourly timer) or than `BREW_REFRESH_FRESH_S` (10 min) on `rivet-collect --fresh`, which
+  is what the app's Check now sends. brew never refreshes on its own schedule
+  (`HOMEBREW_NO_AUTO_UPDATE=1`). Its exit code is not trusted either way: over ssh on macOS its git
+  half can fail (a git config behind the privacy wall) while the list itself refreshed, so the row
+  goes by the list's age read afterwards (`list_age_s`; `list_refreshed: true` when this check ran it).
+  On this PC it starts
   `ssh` and one GET of `https://pkgs.tailscale.com/stable/?mode=json`; nothing else.
   - `mac`: `sw_vers`; the three automatic-update keys of
     `/Library/Preferences/com.apple.SoftwareUpdate`; `/Applications/Tailscale.app` version and whether
@@ -1137,13 +1145,13 @@ chain is 540 s and runs in parallel) + 15 s host facts + 220 s triage (two round
 
 ## Backend CLIs
 
-`rivet-collect [--no-llm] [--quiet] [--no-elsewhere]`
+`rivet-collect [--no-llm] [--quiet] [--no-elsewhere] [--fresh]`
 : Gathers dnf (`dnf5 check-upgrade`/`repoquery --upgrades` + `dnf5 updateinfo info`), Flatpak
 (`flatpak remote-ls --updates --columns=...` for user + system), fwupd (`fwupdmgr get-updates --json`).
 Writes state.json with `status: "checking"` first, then the full document. Then runs triage
 (settings `ai_triage`, not with `--no-llm`) for the rows not in its cache and writes the document again. Exit 0 even when nothing is pending (empty groups); 1 on a failure
 (`status: "error"`, `error: "<Type>: message"`); 128+signal when killed mid-check
-(`error: "interrupted"`, see "Robustness"). Never starts a dnf,
+(`error: "interrupted"`, see "Robustness"). `--fresh` (2026-12-27; the app's `refresh` sends it, the timer does not): somebody is looking, so Other machines refreshes Homebrew's own list when it is over ten minutes old instead of a day. Never starts a dnf,
 Flatpak or fwupd transaction -- metadata reads only.
 
 Notifications are **opt-in via `--notify`** (amended 2026-09-15): the systemd unit passes it,
