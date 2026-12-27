@@ -14,7 +14,9 @@
 > missing dependency, link, restart a service), looks again, and asks Claude only for what is left.
 > New: `after_check.fix` / `after_check.did`, `last_run.result` `fixed` / `fix_failed` on machine rows,
 > `needs_password: true` (in `last_run` and `done.other`) when a step wants the other machine's
-> password. This replaces "never get Fix it" and "never repaired" in the notes of (b) below. apt,
+> password: that click again with the password (h) tries the install. An open problem now stays on its row,
+> with its button, through the hourly checks until a read-only look at the machine finds it gone; the
+> same for a systemd unit that failed after apt. This replaces "never get Fix it" and "never repaired" in the notes of (b) below. apt,
 > macOS and restarts stay refused. See "Fix it on another machine".
 
 > **Changed 2026-12-27 (h): a step that needs another machine's password asks for it (all additive;
@@ -1396,12 +1398,14 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     click, one run at a time, never in a batch and never by itself.
     - *When.* The after-check also lists what it found by kind: `after_check.fix: {install: [..], link:
       [..], restart: [..], linkage: [..], ran: [services started before], missing: [what was missing
-      before], old: [..], password: [..], final: {<formula>: <why it is left alone>}}`, absent when
-      there is nothing. The row's `can_fix` follows from it: `"steps"` when `install`, `link` or
+      before], old: [..], since: "<iso, when the update ended>", password: [those of install that asked for the
+      machine's password], by_hand: [services Rivet has no command for: they run as root, or Homebrew no
+      longer lists them], final: {<formula>: <why it is left alone>}}`, absent when there is nothing. The row's `can_fix` follows from it: `"steps"` when `install`, `link` or
       `restart` has a name (works without Claude Code; the bridge lets it through), `"claude"` when only
       broken links or packages that did not go in are left (without Claude Code: the install note).
       No `can_fix`, no button: a clean row, and one where a click could not help (packages Homebrew
-      disabled, skipped silently, or that want the password; a file of another package in the way).
+      disabled, skipped silently, or that want the password, which Update asks for; a file of another
+      package in the way; a service that runs as root).
     - *Rivet's own steps*, after a look at what is wrong NOW, in this order, each a constant script with
       the names as quoted arguments through the name pattern: `brew install --formula -- <missing>` (with
       Homebrew's dependents check, upgrade and cleanup off, so nothing else changes); `brew link --
@@ -1421,12 +1425,25 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       "Fixed" counts only when Rivet's look agrees.
     - *Refused, nothing sent (exit 2):* `apply` not true, a held machine, another host than the
       config's, apt and `dpkg` rows ("needs root there, so it needs you at <label>"), macOS, a restart.
-      A service that runs as root, or an install that asks for a password, ends `needs_you` with
-      `needs_password: true`. Nothing is ever uninstalled, reinstalled or overwritten.
+      Nothing is ever uninstalled, reinstalled or overwritten.
     - `done.other: {id, result: "fixed | not_fixed | needs_you | refused", item, after_check, fix,
       needs_password?}`; exit 0 only for `fixed`.
-    - The next check builds the row again from what is behind, so an open problem, and its Fix it,
-      lasts until then.
+    - *With that machine's password.* An install that asks for it ends with `needs_password: true`
+      (`needs_you` when nothing else is open). Without a password the same install is not tried again; with
+      one (`--other-fix ID --password-stdin`) the password is checked first, then used for the install, and
+      for packages the last update left out for want of it. Link and restart never get it, and it is
+      forgotten before Claude starts. Wrong, or not allowed: `needs_you` in those words, never "the connection
+      was lost" (`machines_apply.remote()` returns `password` beside exit code 77).
+    - *A service that runs as root* ends `needs_you` WITHOUT `needs_password`: "...; it runs as root there, so
+      it needs you at <label>". There is no root command for it.
+    - *It stays until it is gone (`machines_fix.still_open`, called once by `machines.check_one`).* While
+      `after_check` has something open, the check takes it over from the previous list and looks again with
+      the read-only `LOOK_SCRIPT` (apt: the failed units). Still there: it is on the new row, or on an `updated`
+      row of its own when nothing is behind. Gone, or its package uninstalled there: dropped. No answer, or a cut
+      answer: kept as it was, with `as_of` and no `can_fix` while the machine is silent, however long. A
+      service on its old version counts as restarted once its process (or the machine) is younger than
+      `since`. The next update adds to what is open, it does not replace it. A row with updates says "Since
+      the last update: ..." before its reason. No open problem, no extra ssh session.
   - **Hold while this PC is unwell.** A machine entry may carry `"hold_when_unwell": true` (bool
     only; `elsewhere.machines[].hold_when_unwell`): for the box that watches this PC. Its Update is
     then refused, and the page shows no Update button or checkbox and this sentence as the row's
