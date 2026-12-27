@@ -72,7 +72,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "mach
     if password and not os.path.exists(os.environ["FAKE_SSH_STATE"]):    # what the first run left behind
         import machines_left
         json.dump({"brew_done": ["ffmpeg", "gh", "jq", "ripgrep", "aom", "libpng", "x265"]}, open(os.environ["FAKE_SSH_STATE"], "w"))
-        machines_left.record("laptop", "brew", {"maccy": ("2.8.0", machines_left.PASSWORD), "openssl@3": ("3.5.4", "Homebrew disabled it")}, [])
+        machines_left.record("laptop", "brew", {"maccy": ("2.8.0", machines_left.PASSWORD), "openssl@3": ("3.5.4", "Homebrew no longer offers it")}, [])
         machines_left.record("nas", "apt", {"docker-ce": ("5:29.1.3-1~debian.13~trixie", machines_left.APT_PASSWORD),
                                             "syncthing": ("2.0.12", machines_left.APT_PASSWORD)}, [])
 

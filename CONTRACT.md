@@ -1254,7 +1254,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     can only take a package OUT of what Update runs, and no entry can add a package or a button.
     - *Written* by `rivet-apply` at the end of a Homebrew / apt run, from what the second read says
       is still behind: the package, the version the machine now offers, and `why`. `why` is
-      "Homebrew disabled it" (brew: "<name> has been disabled …"), "its installer asks for the
+      "Homebrew no longer offers it" (brew: "<name> has been disabled …"), "its installer asks for the
       Mac's password" (brew ran the cask's installer as root and it wanted a password), else what
       the tool said about the package (as in a `partial` summary), else "Homebrew did not upgrade
       it and gave no reason" / "apt did not upgrade it and gave no reason" (a disabled cask is
@@ -1275,7 +1275,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       not help, nothing when Homebrew dropped them all), `risk: "green"` (unless
       Homebrew's own list is two weeks old), and `reason` "3 packages Rivet could not update from
       here: rar, session-manager-plugin (its installer asks for the Mac's password), icu4c@77
-      (Homebrew disabled it)." (no brackets when no reason was given). `rivet-apply` on such a row
+      (Homebrew no longer offers it)." (no brackets when no reason was given). `rivet-apply` on such a row
       is `refused`. A Debian box that installs its packages itself keeps "Installs itself
       tonight".
   - **Tailscale on a Mac (2026-12-27 f, `machines_tailscale.py`).** The Mac app updates through its
@@ -1404,7 +1404,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       `restart` has a name (works without Claude Code; the bridge lets it through), `"claude"` when only
       broken links or packages that did not go in are left (without Claude Code: the install note).
       No `can_fix`, no button: a clean row, and one where a click could not help (packages Homebrew
-      disabled, skipped silently, or that want the password, which Update asks for; a file of another
+      no longer offers, leftovers, packages it skipped silently, or that want the password, which Update asks for; a file of another
       package in the way; a service that runs as root).
     - *Rivet's own steps*, after a look at what is wrong NOW, in this order, each a constant script with
       the names as quoted arguments through the name pattern: `brew install --formula -- <missing>` (with
@@ -1442,7 +1442,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       row of its own when nothing is behind. Gone, or its package uninstalled there: dropped. No answer, or a cut
       answer: kept as it was, with `as_of` and no `can_fix` while the machine is silent, however long. A
       service on its old version counts as restarted once its process (or the machine) is younger than
-      `since`. The next update adds to what is open, it does not replace it. A row with updates says "Since
+      `since`. The next update, Clean up or Remove adds to what is open, it does not replace it. The row
+      comes back for it even when it would not be shown otherwise (nothing left but packages nobody can update). A row with updates says "Since
       the last update: ..." before its reason. No open problem, no extra ssh session.
   - **Hold while this PC is unwell.** A machine entry may carry `"hold_when_unwell": true` (bool
     only; `elsewhere.machines[].hold_when_unwell`): for the box that watches this PC. Its Update is

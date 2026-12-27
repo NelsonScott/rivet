@@ -546,7 +546,7 @@ elif host == "laptop" and "@@RIVET formulae" in script:
     fix_look()
 elif host == "laptop" and "services restart" in script:
     fix_step("fix-restart")
-elif host == "laptop" and "install --formula" in script:
+elif host == "laptop" and " install --formula" in script:
     fix_step("fix-install")
 elif host == "laptop" and "link --overwrite --dry-run" in script:
     fix_step("fix-link")

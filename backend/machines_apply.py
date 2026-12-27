@@ -495,7 +495,7 @@ def apt_after(ssh: str, m: dict, before: set | None, sec: dict, rows: list) -> d
 def _end(em, it: dict, row: dict, result: str, msg: str, **extra) -> int:
     ok = result == "updated"
     import machines_fix
-    if "after_check" not in row and machines_fix.is_open(it):
+    if not row.get("after_check") and machines_fix.is_open(it):
         row["after_check"] = it["after_check"]
     machines_fix.mark(row)                      # may Fix it be offered (2026-12-27 i)
     em.emit(STEP, "ok" if ok else "fail", 100, msg, None)

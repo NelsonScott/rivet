@@ -976,6 +976,12 @@
     const ac = it.after_check || {};
     return String((ac.problems || [])[0] || (it.can_fix === 'steps' && (ac.notes || [])[0]) || '').replace(/ \(brew [^)]*\)/, '');
   }
+  // the line of a run (an Update, a Remove) with that open problem behind it, unless the line names it itself
+  function ewNote(it, text) {
+    const open = ewMachine(it) ? ewOpen(it) : '', last = it.last_run || {};
+    if (!open || last.needs_password && !last.package || text.replace(/ \(brew [^)]*\)/g, '').toLowerCase().includes(open.toLowerCase())) return text;
+    return `${text.replace(/\.$/, '')}. Since the last update: ${open}.`;
+  }
   function ewGroups() {
     const ms = ewMachines();
     const stray = ewItems().some(i => ewMachine(i) && !ms.some(m => m.id === i.machine));
@@ -1117,13 +1123,13 @@
     if (it.status === 'cant_check') return ['', it.hint || 'Rivet cannot check this one.'];
     if (it.restart_pending && !state.ewRuns[it.id]) return ['warn', 'Downloaded; Home Assistant needs a restart to load it.'];
     // 2026-12-13: waiting on the user in Home Assistant (HACS's one-time warning): amber, no Fix it
-    if (ewNeedsYou(it) && !state.ewRuns[it.id]) return ['warn', it.last_run.note || 'Home Assistant is waiting for you.'];
+    if (ewNeedsYou(it) && !state.ewRuns[it.id]) return ['warn', ewNote(it, it.last_run.note || 'Home Assistant is waiting for you.')];
     if (ewMachine(it) && /^(fixed|fix_failed)$/.test((it.last_run || {}).result || '') && !state.ewRuns[it.id]) return [it.last_run.result === 'fixed' ? '' : 'warn', it.last_run.note || ''];
     if (ewFixable(it) && !ewMachine(it) && !state.ewRuns[it.id]) return ['bad', (it.last_run.note || 'The last update failed.').replace(/^(Not fixed: )?/, it.last_run.result === 'fix_failed' ? 'Not fixed: ' : '')];
     // another machine (2026-12-27 b): updated but something is off afterwards; a failed run (no Fix it); on hold
-    if (it.status === 'updated' && ewAfterOff(it)) return ['warn', (it.badge === 'done' ? 'Removed, but ' : 'Updated, but ') + ((it.after_check.problems || [])[0] || 'something is off afterwards') + '.'];
+    if (it.status === 'updated' && ewAfterOff(it)) return ['warn', (it.badge !== 'done' ? 'Updated, but ' : it.summary === 'nothing removed' ? 'Not removed, and ' : 'Removed, but ') + ((it.after_check.problems || [])[0] || 'something is off afterwards') + '.'];
     if (it.status === 'updated' && ewFixable(it)) return ['warn', String(((it.after_check || {}).notes || [])[0] || 'Fix it has something to put right').replace(/ \(brew [^)]*\)$/, '') + '.'];
-    if (ewMachine(it) && ewRunFailed(it) && !state.ewRuns[it.id]) return ['bad', it.last_run.note || 'The last update failed.'];
+    if (ewMachine(it) && ewRunFailed(it) && !state.ewRuns[it.id]) return ['bad', ewNote(it, it.last_run.note || 'The last update failed.')];
     if (it.status === 'updated' || it.status === 'rebuilt') return null;
     if (ewHeld(it)) return ['warn', ewHeld(it)];
     // 2026-12-27 i: what the last update left off stays on the row until a check finds it right
@@ -1246,7 +1252,7 @@
     // waiting on the user (in HA, or at another machine; an update that left something off): amber, no Fix it
     const needs = r.result === 'needs_you' || (ewMachine(it) && r.result === 'not_fixed') || r.result === 'partial' || (r.ok && ewAfterOff(it));
     const hacs = needs && r.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(r.link)}" title="${esc(r.link)}">Open HACS ↗</button>` : '';
-    const fixable = !r.ok && !needs && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove' && !ewMachine(it) || ewMachine(it) && ewFixable(it) && r.result !== 'refused' && !(r.password && !ewPassword(it));
+    const fixable = !r.ok && !needs && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove' && !ewMachine(it) || ewMachine(it) && ewFixable(it) && r.result !== 'refused' && !(r.password && (r.kind === 'remove' || !ewPassword(it)));
     const fix = fixable && ewFixNeedsClaude(it) ? noClaudeNote('small') : fixable ? `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ` title="${esc(ewFixTitle(it))}"`}>${r.kind === 'fix' ? 'Try again' : 'Fix it'}</button>` : '';
     // 2026-12-27 h: it stopped on that machine's password; when the row's own Update does not ask for it, this does (a Remove always: g)
     const pw = r.password && (r.kind === 'remove' || !ewPassword(it)) ? `<button class="btn small primary ew-password" data-action="ew-password" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ''}>${r.kind === 'remove' ? 'Remove' : r.kind === 'fix' ? 'Fix it' : esc(it.button || 'Update')} with the password of ${esc(it.machine_label || 'that machine')}</button>` : '';

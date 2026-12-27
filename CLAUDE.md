@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 557 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 597 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -204,7 +204,8 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   `~/moved-by-rivet/<date-time>/` there, never deleted. An install that wants
   the password ends `needs_password` and runs when a click brings it; a root service is "needs you at", no
   password. An open problem stays on the row (`still_open`, called by `machines.check_one`) until the
-  read-only look finds it gone; a silent machine keeps it. New write lines are pinned in `test_machines_fix.WriteCommands`; the link script
+  read-only look finds it gone; a silent machine keeps it. It also outlives a Clean up / Remove (`MR.finish`)
+  and brings back a row `rows_brew` would hide. New write lines are pinned in `test_machines_fix.WriteCommands`; the link script
   runs for real in `TheLinkScript` (stub brew). `RIVET_CLAUDE_BIN`, when set, decides whether Claude is
   there: a QA run that forgets it on a box with Claude Code would call the real one.
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

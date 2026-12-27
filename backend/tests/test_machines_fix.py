@@ -27,7 +27,7 @@ import machines_password as MP  # noqa: E402
 import other_fix as OF  # noqa: E402
 
 BREW, APT, BACKEND, SCRATCH = T.BREW, T.APT, T.BACKEND, T.SCRATCH
-KEYS = ("FAKE_SSH_FIX", "RIVET_CLAUDE_BIN", "RIVET_FIX_CANNED", "RIVET_FIX_SESSION", "RIVET_FIX_TOOL_CMD", "FAKE_SSH_PASSWORD", "FAKE_SSH_SUDO")
+KEYS = ("FAKE_SSH_OLD", "FAKE_SSH_REMOVE", "FAKE_SSH_FIX", "RIVET_CLAUDE_BIN", "RIVET_FIX_CANNED", "RIVET_FIX_SESSION", "RIVET_FIX_TOOL_CMD", "FAKE_SSH_PASSWORD", "FAKE_SSH_SUDO")
 PW = "c4nary-fix-pw"
 
 
@@ -552,6 +552,69 @@ class ItStays(Base):
         self.assertIn("postgresql@17", row["after_check"]["problems"][0])
         self.assertNotIn("can_fix", row)
 
+    def dead(self, *stories, remove="ok", after="service"):
+        """An update that left a service down, and then only packages that can only be removed."""
+        self.broken(after)
+        return self.check(FAKE_SSH_OLD=",".join((*stories, "only")), FAKE_SSH_REMOVE=remove)
+
+    def remove(self, package="cask:rar"):
+        em = T.Em()
+        return MF.EA.run(em, BREW, self.state(), remove=True, package=package, confirmed=True), em
+
+    def test_a_row_that_would_be_hidden_stays_for_its_problem(self):
+        for apply, stories in ((True, ("needed",)), (False, ("leftover", "rar"))):
+            with self.subTest(apply=apply):
+                self.tearDown(), self.setUp()
+                self.broken("service")
+                self.config(apply=apply)
+                for _ in range(2):
+                    row = self.check(FAKE_SSH_OLD=",".join((*stories, "only")))
+                    self.assertIn("postgresql@17 is not running", row["after_check"]["problems"][0])
+                    self.assertEqual((row["status"], row.get("can_fix"), row["members"]), ("updated", "steps" if apply else None, []))
+                self.assertIsNone(self.check(FAKE_SSH_AFTER=""))       # gone, and with it the row
+
+    def test_a_clean_up_row_that_is_hidden_later_drops_its_words(self):
+        row = self.dead("leftover")
+        self.assertEqual((row["badge"], row["button"], row["can_fix"]), ("cleanup", "Clean up", "steps"))
+        row = self.check(FAKE_SSH_OLD="")                      # somebody removed them there
+        self.assertEqual((row["status"], row["can_fix"]), ("updated", "steps"))
+        self.assertFalse({"badge", "summary", "button", "stuck_count"} & set(row), row)
+
+    def test_clean_up_and_remove_keep_it(self):
+        for name in ("clean up", "remove"):
+            with self.subTest(name):
+                self.tearDown(), self.setUp()
+                self.dead("leftover" if name == "clean up" else "rar")
+                rc = self.apply(BREW)[0] if name == "clean up" else self.remove()[0]
+                row = self.row(BREW)
+                self.assertEqual((rc, row["status"], row["badge"], row["can_fix"]), (0, "updated", "done", "steps"))
+                self.assertIn("postgresql@17 is not running", row["after_check"]["problems"][0])
+                self.assertEqual(self.check()["can_fix"], "steps")
+                self.assertEqual(self.done(self.fix()[1])[0], "fixed")
+                self.assertIsNone(self.check())
+
+    def test_a_remove_that_fails_keeps_it_and_adds_no_other_fix(self):
+        for story in ("error", "password"):
+            with self.subTest(story):
+                self.tearDown(), self.setUp()
+                self.dead("rar", remove=story)
+                self.assertEqual(self.remove()[0], 1)
+                row = self.row(BREW)
+                self.assertEqual((row["status"], row["can_fix"], len(row["after_check"]["problems"])), ("ok", "steps", 1))
+                self.assertNotIn("last_run", self.check())     # its line was about the Remove, not about the problem
+
+    def test_what_can_only_be_removed_is_never_for_claude(self):
+        self.broken("")
+        for story, go in (("rar", self.remove), ("leftover", lambda: self.apply(BREW))):
+            self.check(FAKE_SSH_OLD=story + ",only", FAKE_SSH_REMOVE="error")
+            self.assertEqual(go()[0], 1)
+            self.assertNotIn("can_fix", self.row(BREW), story)
+        row = {"id": BREW, "source": "machine", "status": "ok", "last_run": {"result": "failed"}, "members": [{"name": "jq"}]}
+        self.assertEqual(MF.retriable(row), ["jq"])
+        self.assertEqual(MF.retriable(dict(row, last_run={"result": "failed", "package": "cask:rar"})), [])
+        for extra in ({"disabled": "x"}, {"leftover": True}, {"stuck": MA.DISABLED}, {"stuck": "Homebrew disabled it"}):
+            self.assertEqual(MF.retriable(dict(row, members=[dict(name="jq", **extra)])), [], extra)
+
     def test_a_clean_update_costs_no_extra_look(self):
         self.broken("")
         self.assertIsNone(self.check())
@@ -711,6 +774,7 @@ class WriteCommands(unittest.TestCase):
         for key, s in MF.SCRIPTS.items():
             self.assertNotIn("'", s, key)
             self.assertIn("HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1", s)               # an install upgrades nothing else
+            self.assertIn("HOMEBREW_NO_AUTOREMOVE=1", s)                               # ... and removes nothing
 
     def test_never_these(self):
         for key, s in MF.SCRIPTS.items():

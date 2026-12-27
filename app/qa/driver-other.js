@@ -872,6 +872,21 @@
       check(!!a && /Fix it did\s*linked gh .*moved-by-rivet.*; restarted postgresql@17; installed x265/i.test(a.innerText) && !/no rollback/.test(a.innerText), 'the details say what Fix it did');
     }, 3);
     then(() => shot('machines-fix-details-' + theme()), 8);
+    // a problem an update left behind, through a Remove (2026-12-27 g + i): the page's words, on a changed row
+    const open = { ok: false, checked: [], not_checked: [], notes: [], problems: ['the Homebrew service postgresql@17 is not running any more (it says error)'], fix: { restart: ['postgresql@17'], ran: ['postgresql@17'], missing: [] } };
+    const as = (extra, want, what) => {
+      then(() => { Object.assign(item(), { status: 'updated', badge: null, summary: '', can_fix: 'steps', after_check: open, last_run: null }, extra); toggleTheme(); toggleTheme(); }, 2);
+      then(() => { log(what + ': ' + txt('.ew-hint', row(BREW))); check(want.test(txt('.ew-hint', row(BREW))) && txt('.ew-fix', row(BREW)) === 'Fix it', what); }, 3);
+    };
+    then(() => row(BREW).click(), 3);
+    as({ badge: 'done', summary: 'rar removed' }, /^⚠Removed, but the Homebrew service postgresql@17 is not running/, 'after a Remove');
+    then(() => scrollTo(row(BREW), 70), 3);
+    both('machines-fix-removed');
+    as({ badge: 'done', summary: 'nothing removed' }, /^⚠Not removed, and the Homebrew service postgresql@17/, 'nothing removed');
+    as({ status: 'ok', badge: 'retired', risk: 'green', summary: '1 no longer offered', last_run: { result: 'failed', note: 'nothing was removed from MacBook', package: 'cask:rar' } },
+      /nothing was removed from MacBook\. Since the last update: the Homebrew service postgresql@17 is not running/, 'a Remove that failed names both');
+    then(() => scrollTo(row(BREW), 70), 3);
+    both('machines-fix-remove-failed');
   }
 
   if (SC === 'other-machines') {
