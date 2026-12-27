@@ -39,6 +39,7 @@ import time
 import elsewhere as E
 import elsewhere_apply as EA
 import machines as M
+import machines_left as ML
 from common import STATE_DIR, LineStream, now_iso
 from common import run as sh_run
 from elsewhere_apply import Refused
@@ -158,6 +159,10 @@ def plan(it: dict) -> dict:
     if count > len(members):
         raise Refused(f"{name} on {label}: {count} packages are behind but the list holds {len(members)}. "
                       "Rivet only runs what it can show; use the command instead.")
+    # 2026-12-27 e: what Rivet already failed to update at this version is not tried again
+    members = [p for p in members if not (isinstance(p, dict) and p.get("stuck"))]
+    if not members:
+        raise Refused(f"{name} on {label}: what is left could not be updated from here; it needs you at {label}.")
     if thing == "brew":
         formulae = _names(it, [p for p in members if isinstance(p, dict) and not p.get("cask")])
         casks = _names(it, [p for p in members if not isinstance(p, dict) or p.get("cask")])
@@ -439,12 +444,19 @@ def _but(ac: dict | None) -> str:
     return f", but {ac['problems'][0]}" + (f" (and {more} more, in the details)" if more else "")
 
 
-def _updated(em, it: dict, what: str, ac: dict, *, installed=None, summary: str | None = None) -> int:
+def _updated(em, it: dict, what: str, ac: dict, *, installed=None, summary: str | None = None,
+             still: dict | None = None) -> int:
     """`what`: "Updated 9 packages on MacBook" (no full stop). The line then says what was checked,
-    or what is off; the row ends `updated` either way and carries the verdict."""
+    or what is off; the row ends `updated` either way and carries the verdict. `still`: the row as
+    the machine describes it now, when packages Rivet did not try (stuck ones) are still behind:
+    the run is `updated`, the row stays in the list with them."""
     msg = what + (_but(ac) + "." if not ac["ok"] else ".")
     tail = check_line(ac)
     msg += (" " + tail) if tail else ""
+    if still is not None:
+        row = dict(still, after_check=ac,
+                   last_run={"at": now_iso(), "result": "updated", "note": msg if not ac["ok"] else None})
+        return _end(em, it, row, "updated", msg, after_check=ac)
     row = EA.updated_row(it, installed, result="updated", note=msg if not ac["ok"] else None)
     for k in ("can_update", "ask", "does"):
         row.pop(k, None)
@@ -510,6 +522,29 @@ def reasons(lines: list, names: list[str]) -> dict:
     return out
 
 
+DISABLED, PASSWORD = "Homebrew disabled it", "its installer asks for the Mac's password"
+
+
+def why_left(lines: list, name: str, thing: str) -> str:
+    """One short sentence for a package that is still behind after the run (2026-12-27 e). The
+    three cases of the first real run by name; else what the tool said; else that it said nothing."""
+    about = re.compile(rf"(?<![\w@.+-]){re.escape(name)}(?![\w@+-])")
+    mine = [ln for ln in lines if about.search(ln)]
+    if thing == "brew" and any("has been disabled" in ln for ln in mine):
+        return DISABLED
+    root = APT_SHOWN.split()[0]             # the word brew uses too when a cask's installer wants root
+    if thing == "brew" and any(root in ln and ("Running installer for" in ln or
+                                               ("Failure while executing" in ln and "installer" in ln))
+                               for ln in mine):
+        return PASSWORD
+    return reasons(lines, [name]).get(name) or ML.no_reason(thing)
+
+
+def _named_list(left: list, whys: dict, n: int = 6) -> str:
+    return ", ".join(x + ("" if "gave no reason" in whys[x] else f" ({whys[x]})") for x in left[:n]) \
+        + (f" and {len(left) - n} more" if len(left) > n else "")
+
+
 def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
     brew = p["thing"] == "brew"
     tool, script, cap = ("brew", BREW_SCRIPT, BREW_TIMEOUT_S) if brew else ("apt-get", APT_SCRIPT, APT_TIMEOUT_S)
@@ -518,7 +553,7 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
     em.emit(STEP, "start", 0, f"Updating {what} on {label}…", "\n".join(f"{m['host']} $ {d}" for d in p["does"]))
     em.emit(STEP, "progress", 2, f"Noting what runs on {label} now, to compare afterwards…", None)
     before = brew_before(ssh, m) if brew else _failed_units(ask(ssh, m, APT_CHECK_SCRIPT, [], POLL_TIMEOUT_S))
-    res, sent, said = None, False, []
+    res, sent, said, whole = None, False, [], True
     for kind, group in p["runs"]:
         if not group:
             continue
@@ -526,8 +561,10 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
         if not res["began"]:
             if not sent:
                 return _fail(em, it, not_sent(res, m, cap))
+            whole = False
             break
         sent = True
+        whole = whole and res["rc"] not in (124, 255)       # cut off or the link lost: not the package's fault
         said.extend(res["lines"])
         if NOSUDO in res["marks"]:
             return _fail(em, it, f"{label} asks for a password before it lets its user install packages, so Rivet "
@@ -537,21 +574,34 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
     ended = how_it_ended(tool, res, cap, label)
     em.emit(STEP, "progress", 90, f"Reading {label} again to see what it says now…", None)
     status, sec, why = reread(ssh, m)
-    rows, left = [], None
-    if status == "ok" and brew and "brew-outdated" in sec:
-        info = dict(line.split(" ", 1) for line in (sec.get("brew") or []) if " " in line)
-        rows = M.rows_brew(E, m, info, sec, time.time()) if info.get("bin") else []
-        if not any(r.get("status") != "ok" for r in rows):
-            behind = {q["name"] for r in rows for q in r.get("members") or []}
-            left = [x for x in names if x in behind]
-    elif status == "ok" and not brew and sec.get("apt") is not None and "noapt" not in [x.strip() for x in sec["apt"]]:
-        rows, _info = M.rows_debian(E, m, sec, now=time.time())
-        behind = {q["name"] for q in M.parse_apt(sec["apt"])}
-        left = [x for x in names if x in behind]
-    if left is None:
+
+    def read_rows() -> tuple[list, dict | None]:
+        """The second read as rows, and {package still behind: its newest version}."""
+        if status == "ok" and brew and "brew-outdated" in sec:
+            info = dict(line.split(" ", 1) for line in (sec.get("brew") or []) if " " in line)
+            got = M.rows_brew(E, m, info, sec, time.time()) if info.get("bin") else []
+            if not any(r.get("status") != "ok" for r in got):
+                return got, {q["name"]: q.get("latest") for r in got for q in r.get("members") or []}
+        elif status == "ok" and not brew and sec.get("apt") is not None and "noapt" not in [x.strip() for x in sec["apt"]]:
+            got, _info = M.rows_debian(E, m, sec, now=time.time())
+            return got, {q["name"]: q.get("latest") for q in M.parse_apt(sec["apt"])}
+        return [], None
+
+    rows, behind = read_rows()
+    if behind is None:
         return _fail(em, it, f"{ended}, but {label} did not give its list afterwards"
                      + (f" ({why})" if why else "") + ", so Rivet could not confirm what was updated. Check again")
+    left = [x for x in names if x in behind]
     done = [x for x in names if x not in left]
+    # 2026-12-27 e: remember what is still behind, so the row stops offering it (machines_left).
+    # Only after a run that ended by itself; and when NOTHING went in and the tool failed, only the
+    # packages it named for a reason that will not change (a locked Homebrew is not the package's fault).
+    whys = {x: why_left(said, x, p["thing"]) for x in left}
+    if whole:
+        keep = left if done or (res and res["rc"] == 0) else [x for x in left if whys[x] in (DISABLED, PASSWORD)]
+        ML.record(m["id"], p["thing"], {x: (behind.get(x), whys[x]) for x in keep}, done)
+        if keep:
+            rows, _ = read_rows()                           # the row as it is offered from now on
     if not done:
         said_why = reasons(said, names)
         first = next(iter(said_why.values()), None)
@@ -564,14 +614,14 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
     else:
         ac = apt_after(ssh, m, before, sec, rows)
     if not left:
+        # packages Rivet did not try (stuck at this version) may still be behind: then the row stays
+        still = next((r for r in rows if r.get("id") == it["id"] and r.get("status") == "ok"), None)
         return _updated(em, it, f"Updated {M.plural(n, 'package')} on {label}", ac,
-                        summary=f"{M.plural(n, 'package')} updated")
+                        summary=f"{M.plural(n, 'package')} updated",
+                        still=_fresh(it, rows, m) if still else None)
     # some went in, some did not: each one named, with what the tool said about it
-    said_why = reasons(said, left)
-    named = ", ".join(x + (f" ({said_why[x]})" if x in said_why else "") for x in left[:6]) \
-        + (f" and {len(left) - 6} more" if len(left) > 6 else "")
     note = (f"Updated {len(done)} of {M.plural(n, 'package')} on {label}{_but(ac)}. "
-            f"Not updated, needs you at {label}: {named}. {check_line(ac)}").strip()
+            f"Not updated, needs you at {label}: {_named_list(left, whys)}. {check_line(ac)}").strip()
     row = _fresh(it, rows, m)
     row["after_check"] = ac
     return _fail(em, it, note.rstrip("."), result="partial", row=row, left=left, updated=done, after_check=ac)

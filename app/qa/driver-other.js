@@ -20,7 +20,9 @@
  *                   confirmation with the exact remote commands, a Homebrew run macOS half refuses (amber,
  *                   "needs you at MacBook"), the NAS on hold while
  *                   this PC is unwell and, once that is fixed, an apt run that leaves a failed unit
- *                   ("Updated, but ...", yellow, nothing repaired).
+ *                   ("Updated, but ...", yellow, nothing repaired). 2026-12-27 e: the Homebrew run leaves the two
+ *                   packages of the first real run (one disabled, one whose installer wants the password); the
+ *                   row then has no Update, and Check now shows it still knows which and why.
  *   other-machines (2026-12-27) Other machines, read-only: one group per machine after the built-in
  *               ones, each with its status line; rows coloured by risk with a one-line reason; Homebrew
  *               as ONE row with its packages in the details; a machine that patches itself shows
@@ -53,7 +55,7 @@
   const btnText = (id) => txt('.ew-btn .btn', row(id));
   const SEV = { major: 0, minor: 1, patch: 2, unknown: 3 };
   let wait = 0, bad = 0, sel0 = -1, count0 = ''; const t0 = Date.now();
-  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-(tick|hacore|hacs|machines-apply)/.test(SC) ? 110000 : 55000;
+  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || SC === 'other-machines-apply' ? 150000 : /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
   const check = (cond, what) => { if (!cond) { bad++; log('CHECK FAILED: ' + what); } else log('ok: ' + what); };
   const steps = [];
   const then = (fn, w) => steps.push([fn, w || 3]);
@@ -598,16 +600,17 @@
     until(() => runOf(BREW) && !runOf(BREW).classList.contains('running'), 'the Homebrew run ends', () => {
       const r = runOf(BREW);
       log('brew run: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('needs'), 'macOS refused the app: the row ends amber, not red');
-      check(/Updated 8 of 9 packages on MacBook\. Not updated, needs you at MacBook: maccy \(.*Operation not permitted\)/.test(txt('.st', r)), '8 of 9 updated, the app named with what macOS said');
+      check(r.classList.contains('needs'), 'two packages could not go in: the row ends amber, not red');
+      check(/Updated 7 of 9 packages on MacBook\. Not updated, needs you at MacBook: openssl@3 \(Homebrew disabled it\), maccy \(its installer asks for the Mac's password\)\./.test(txt('.st', r)), '7 of 9 updated, the two left named with a short reason each');
       check(/Checked: 2 services still running, nothing missing, no broken links/.test(txt('.st', r)), 'the outcome says what was checked afterwards');
       check(!r.querySelector('.ew-fix'), 'no Fix it on a machine row');
-      check(txt('.ver', row(BREW)) === '1 package' && btnText(BREW) === 'Update', 'the row is read again: 1 package left, Update still there');
+      // 2026-12-27 e: what could not go in is remembered: the row is read again and no longer offers it
+      check(txt('.ver', row(BREW)) === '2 packages' && !upd(BREW) && !cb(BREW) && txt('.ew-manual', row(BREW)) === 'Needs you at MacBook', 'the row is read again: 2 packages left, no Update, no checkbox, "Needs you at MacBook"');
       scrollTo(row(BREW), 70);
     });
     both('machines-apply-partial');
     then(() => runOf(BREW).querySelector('[data-action="ew-dismiss"]').click(), 3);
-    then(() => check(!runOf(BREW) && /needs you at MacBook: maccy/.test(txt('.ew-hint', row(BREW))), 'dismissed: the row keeps saying what needs you'), 2);
+    then(() => check(!runOf(BREW) && /needs you at MacBook: openssl@3/.test(txt('.ew-hint', row(BREW))), 'dismissed: the row keeps saying what needs you'), 2);
     // this PC gets well again: the hold lifts
     then(() => { lister().scrollTop = 0; q('.health-banner [data-action="health-fix"]').click(); }, 1);
     until(() => !q('.health-banner') && row(APT) && upd(APT), 'the problem is fixed and the NAS row offers Update', () => {
@@ -634,6 +637,25 @@
     then(() => row(APT).click(), 3);                  // close the details: an open row shows no hint
     then(() => check(!runOf(APT) && /Updated, but the unit docker\.service failed after the update\./.test(txt('.ew-hint', row(APT))), 'dismissed: the row keeps "Updated, but ..." as its hint'), 2);
     then(() => check(!/undefined|null|NaN/.test(grp('laptop').innerText + grp('nas').innerText), 'no stray undefined / null in the machine groups'), 1);
+    // 2026-12-27 e: Check now builds every row again (last_run is gone); Rivet still knows what it could not update
+    then(() => { const b = q('[data-action="check-now"]'); check(!!b, 'there is a Check now'); if (b) b.click(); }, 5);
+    until(() => !row(APT) && row(BREW) && !st().ewRuns[BREW] && !(st().doc.elsewhere.items.find(i => i.id === BREW) || {}).last_run, 'the check is back (the NAS has nothing left, the Homebrew row is new)', () => {
+      const it = st().doc.elsewhere.items.find(i => i.id === BREW);
+      log('after the re-check: ' + JSON.stringify({ action: it.action, manual: it.manual, summary: it.summary, stuck_count: it.stuck_count, reason: it.reason }));
+      check(!upd(BREW) && !cb(BREW) && !row(BREW).querySelector('.ew-copy') && txt('.ew-manual', row(BREW)) === 'Needs you at MacBook', 'after the re-check: still no Update, Copy or checkbox, "Needs you at MacBook"');
+      check(txt('.ver', row(BREW)) === '2 packages' && !!row(BREW).querySelector('.badge.patch'), '2 packages, green: nothing left that Rivet would run');
+      check(/2 packages Rivet could not update from here: maccy \(its installer asks for the Mac's password\), openssl@3 \(Homebrew disabled it\)\./.test(txt('.ew-hint', row(BREW))), 'the row says which and why');
+      row(BREW).click();
+    });
+    then(() => {
+      const ex = q(`.ew-expand[data-id="${BREW}"]`), mem = ex ? [...ex.querySelectorAll('.ew-mem')] : [];
+      check(mem.length === 2 && mem.every(m => m.classList.contains('stuck')), 'the details list the 2 packages, both marked');
+      check(mem.length === 2 && txt('.t', mem[0]) === "needs you: its installer asks for the Mac's password" && txt('.t', mem[1]) === 'needs you: Homebrew disabled it', 'each with its sentence');
+      check(/Needs you at MacBook\. Rivet does not do this from here\./.test(ex ? ex.innerText : ''), 'WHAT TO DO: needs you at MacBook');
+      check(!/brew upgrade/.test(ex ? ex.innerText : ''), 'no command is shown for packages that cannot go in from here');
+      scrollTo(row(BREW), 70);
+    }, 3);
+    both('machines-apply-stuck');
   }
 
   if (SC === 'other-machines') {

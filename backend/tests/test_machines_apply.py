@@ -27,6 +27,7 @@ import elsewhere as E  # noqa: E402
 import elsewhere_apply as EA  # noqa: E402
 import machines as M  # noqa: E402
 import machines_apply as MA  # noqa: E402
+import machines_left as ML  # noqa: E402
 import other_fix  # noqa: E402
 from common import STATE_DIR, STATE_PATH  # noqa: E402
 
@@ -67,7 +68,7 @@ class Base(unittest.TestCase):
             os.environ.pop(k, None)
         os.environ.update(RIVET_SSH_BIN=FAKE, RIVET_MACHINES_FILE=str(self.cfg), FAKE_SSH_STATE=str(self.world),
                           FAKE_SSH_LOG=str(self.log), FAKE_SSH_UP="nas")
-        for f in ("health.json", "state.json"):
+        for f in ("health.json", "state.json", "machines-left.json"):
             (STATE_DIR / f).unlink(missing_ok=True)
         self.keep = MA.CHECK_TIMEOUT_S
 
@@ -210,6 +211,32 @@ class WhichRows(unittest.TestCase):
         self.assertTrue(MA.plan(self.row(risk="yellow", members=self.members("jq")))["ask"])
         p = MA.plan(self.row(members=self.members("maccy", cask=True)))
         self.assertEqual(p["does"], ["brew upgrade --cask -- maccy"])
+
+    def test_stuck_members_are_never_named(self):
+        ms = self.members("jq", "gh") + [dict(self.members("icu4c@77")[0], stuck="Homebrew disabled it")] \
+            + [dict(self.members("rar", cask=True)[0], stuck="Homebrew did not upgrade it and gave no reason")]
+        p = MA.plan(self.row(members=ms, count=4))
+        self.assertEqual((p["names"], p["does"]), (["jq", "gh"], ["brew upgrade -- jq gh"]))
+        with self.assertRaisesRegex(EA.Refused, r"what is left could not be updated from here; it needs you at Box"):
+            MA.plan(self.row(members=ms[2:], count=2))
+        core = [dict(self.members("libc6", core=True)[0], stuck="x")] + self.members("curl")
+        p = MA.plan(self.row("apt", members=core))
+        self.assertEqual((p["names"], p["ask"]), (["curl"], False))               # the stuck core package does not make it ask
+
+    def test_why_a_package_was_left_in_plain_words(self):
+        real = ["Error: icu4c@77 has been disabled because it is a versioned formula! It was disabled on 2026-10-30.",
+                "==> Running installer for session-manager-plugin with `sudo` (which may request your password)...",
+                "sudo: a terminal is required to read the password; either use the -S option to read from standard input",
+                "sudo: a password is required",
+                "Warning: Reverting upgrade for Cask session-manager-plugin",
+                "Error: session-manager-plugin: Failure while executing; `/usr/bin/sudo -u root -E -- /usr/sbin/installer -pkg x.pkg` exited with 1.",
+                "==> Upgrading node", "Error: node 25 did not build"]
+        self.assertEqual(MA.why_left(real, "icu4c@77", "brew"), "Homebrew disabled it")
+        self.assertEqual(MA.why_left(real, "session-manager-plugin", "brew"), "its installer asks for the Mac's password")
+        self.assertEqual(MA.why_left(real, "rar", "brew"), "Homebrew did not upgrade it and gave no reason")
+        self.assertEqual(MA.why_left(real, "node", "brew"), "node 25 did not build")
+        self.assertEqual(MA.why_left(real, "icu4c", "brew"), "Homebrew did not upgrade it and gave no reason")   # a whole name, not a prefix
+        self.assertEqual(MA.why_left([], "curl", "apt"), "apt did not upgrade it and gave no reason")
 
     def test_tailscale_is_never_planned(self):
         self.assertEqual(MA.THINGS, ("brew", "apt"))
@@ -423,9 +450,11 @@ class Homebrew(Base):
                                               r"ffmpeg \(ffmpeg 9\.1_1 did not build\)\. Checked: 2 services still running")
         self.assertEqual(len(self.writes()), 2)                          # the app was still tried after the failure
         row = self.row(BREW)                                              # the row is what the Mac says now
-        self.assertEqual((row["status"], row["action"], row["count"], [p["name"] for p in row["members"]]),
-                         ("ok", "update", 1, ["ffmpeg"]))
-        self.assertEqual(row["does"], ["brew upgrade -- ffmpeg"])
+        self.assertEqual((row["status"], row["count"], [p["name"] for p in row["members"]]), ("ok", 1, ["ffmpeg"]))
+        # 2026-12-27 e: and it is not offered again at this version
+        self.assertEqual((row["action"], row["manual"], row["members"][0]["stuck"]),
+                         (None, "Needs you at MacBook", "ffmpeg 9.1_1 did not build"))
+        self.assertNotIn("does", row)
         self.assertEqual(row["last_run"]["result"], "partial")
 
     def test_an_app_macos_will_not_let_ssh_replace(self):
@@ -434,7 +463,7 @@ class Homebrew(Base):
         rc, em = self.apply(BREW)
         self.assertEqual((rc, em.final["other"]["result"], em.final["other"]["left"]), (1, "partial", ["maccy"]))
         self.assertRegex(em.final["summary"], r"Updated 8 of 9 .* needs you at MacBook: maccy \(.*Operation not permitted\)")
-        self.assertEqual(self.row(BREW)["does"], ["brew upgrade --cask -- maccy"])
+        self.assertNotIn("does", self.row(BREW))                         # 2026-12-27 e: not offered again
 
     def test_git_cannot_read_its_config_over_ssh(self):
         os.environ["FAKE_SSH_BREW"] = "git"
@@ -536,6 +565,166 @@ class Homebrew(Base):
         ac = self.row(BREW)["after_check"]
         self.assertEqual(ac["not_checked"], ["services (they could not be read before the upgrade)"])
         self.assertFalse([c for c in ac["checked"] if "service" in c])
+
+
+class Stuck(Base):
+    """2026-12-27 e: what could not be updated is remembered (machines-left.json) and not offered again."""
+
+    def left(self) -> dict:
+        return json.loads(ML.PATH.read_text()) if ML.PATH.exists() else {}
+
+    def test_the_three_packages_of_the_first_real_run(self):
+        os.environ["FAKE_SSH_BREW"] = "disabled,sudo"
+        self.collect()
+        rc, em = self.apply(BREW)
+        o = em.final["other"]
+        self.assertEqual((rc, o["result"], sorted(o["left"]), len(o["updated"])), (1, "partial", ["maccy", "openssl@3"], 7))
+        said = em.said()
+        self.assertIn("Error: openssl@3 has been disabled because it is a versioned formula! It was disabled on 2026-10-30.", said)
+        self.assertIn("sudo: a password is required", said)
+        self.assertIn("Updated 7 of 9 packages on MacBook. Not updated, needs you at MacBook: openssl@3 (Homebrew disabled it), "
+                      "maccy (its installer asks for the Mac's password).", em.final["summary"])
+        mine = self.left()["laptop"]["brew"]
+        self.assertEqual({k: v["why"] for k, v in mine.items()},
+                         {"openssl@3": "Homebrew disabled it", "maccy": "its installer asks for the Mac's password"})
+        row = self.row(BREW)
+        self.assertEqual((row["status"], row["action"], row["manual"], row["command"], row["risk"], row["count"], row["stuck_count"]),
+                         ("ok", None, "Needs you at MacBook", None, "green", 2, 2))
+        self.assertEqual(row["reason"], "2 packages Rivet could not update from here: maccy (its installer asks for the "
+                                        "Mac's password), openssl@3 (Homebrew disabled it).")
+        for k in ("can_update", "does", "ask"):
+            self.assertNotIn(k, row)
+        # an hour later the collector builds the row again: it still knows
+        again = self.collect()[BREW]
+        self.assertEqual((again["action"], again["manual"], again["reason"]), (None, "Needs you at MacBook", row["reason"]))
+        self.assertEqual([p["stuck"] for p in again["members"]], ["its installer asks for the Mac's password", "Homebrew disabled it"])
+        self.refused(BREW, r"what is left could not be updated from here; it needs you at MacBook")
+
+    def test_a_cask_brew_says_nothing_about(self):
+        os.environ["FAKE_SSH_BREW"] = "silentcask"
+        self.collect()
+        rc, em = self.apply(BREW)
+        self.assertEqual((rc, em.final["other"]["result"], em.final["other"]["left"]), (1, "partial", ["maccy"]))
+        about = [e["log"] for e in em.events if e["log"] and "maccy" in e["log"]]
+        self.assertEqual(len(about), 1)                           # only the command Rivet shows; brew itself said nothing
+        self.assertIn("brew upgrade --cask -- maccy", about[0])
+        self.assertIn("Not updated, needs you at MacBook: maccy. Checked:", em.final["summary"])
+        self.assertEqual(self.left()["laptop"]["brew"]["maccy"]["why"], "Homebrew did not upgrade it and gave no reason")
+        row = self.row(BREW)
+        self.assertEqual((row["action"], row["reason"]), (None, "1 package Rivet could not update from here: maccy."))
+
+    def test_the_only_package_behind_is_silent_and_is_still_remembered(self):
+        os.environ["FAKE_SSH_BREW"] = "silentcask"
+        self.world.write_text(json.dumps({"brew_done": ["ffmpeg", "gh", "jq", "ripgrep", "aom", "x265", "libpng", "openssl@3"]}))
+        self.assertEqual(self.collect()[BREW]["count"], 1)
+        rc, em = self.apply(BREW)
+        self.assertEqual((rc, em.final["other"]["result"]), (1, "failed"))          # brew exited 0 and nothing went in
+        self.assertEqual(list(self.left()["laptop"]["brew"]), ["maccy"])
+        self.assertEqual(self.row(BREW)["action"], None)
+
+    def test_a_failure_that_is_not_the_packages_fault_is_not_remembered(self):
+        os.environ["FAKE_SSH_BREW"] = "fail"                                        # another brew holds the lock
+        self.collect()
+        rc, em = self.apply(BREW)
+        self.assertEqual((rc, em.final["other"]["result"]), (1, "failed"))
+        self.assertEqual(self.left(), {})
+        self.assertEqual((self.row(BREW)["action"], self.row(BREW)["count"]), ("update", 9))
+
+    def test_the_rest_is_still_offered_and_the_stuck_ones_are_not_tried_again(self):
+        os.environ["FAKE_SSH_BREW"] = "partial"                                     # ffmpeg 7 -> 9 does not build
+        self.collect()
+        self.apply(BREW)
+        self.world.unlink()                                                          # a new day: all nine behind again
+        os.environ["FAKE_SSH_BREW"] = "ok"
+        row = self.collect()[BREW]
+        self.assertEqual((row["action"], row["count"], row["stuck_count"], row["summary"]),
+                         ("update", 9, 1, "9 packages, 1 of them needs you at MacBook"))
+        self.assertEqual(row["does"], ["brew upgrade -- gh jq ripgrep aom x265 libpng openssl@3", "brew upgrade --cask -- maccy"])
+        self.assertEqual((row["members"][-1]["name"], row["members"][-1]["stuck"]), ("ffmpeg", "ffmpeg 9.1_1 did not build"))
+        # the major jump is among the stuck ones: it no longer makes the row yellow, or ask
+        self.assertEqual((row["risk"], row["confirm"]), ("green", False))
+        self.assertRegex(row["reason"], r"^8 behind: 3 you installed, 4 dependencies, 1 app\. "
+                                        r"1 more needs you at MacBook: ffmpeg \(ffmpeg 9\.1_1 did not build\)\.$")
+        rc, em = self.apply(BREW, confirmed=False)
+        self.assertEqual((rc, em.final["other"]["result"]), (0, "updated"), em.final)   # not partial: ffmpeg was not attempted
+        self.assertEqual(self.writes(), ["APPLY brew formula gh jq ripgrep aom x265 libpng openssl@3", "APPLY brew cask maccy"])
+        self.assertRegex(em.final["summary"], r"^Updated 8 packages on MacBook\. Checked:")
+        after = self.row(BREW)                                                       # the row stays, with what needs you
+        self.assertEqual((after["status"], after["action"], after["manual"], after["count"], after["last_run"]["result"]),
+                         ("ok", None, "Needs you at MacBook", 1, "updated"))
+        self.assertTrue(after["after_check"]["ok"])
+        self.assertEqual(list(self.left()["laptop"]["brew"]), ["ffmpeg"])
+
+    def test_a_new_version_a_month_or_being_done_is_a_new_chance(self):
+        row = self.collect()[BREW]
+        latest = {p["name"]: p["latest"] for p in row["members"]}
+        now = time.time()
+        iso = lambda t: M._dt.datetime.fromtimestamp(t).astimezone().isoformat()     # noqa: E731
+        ML.PATH.write_text(json.dumps({"laptop": {"brew": {
+            "maccy": {"latest": "0.0.1", "why": "an older version", "at": iso(now)},               # the version moved on
+            "gh": {"latest": latest["gh"], "why": "too long ago", "at": iso(now - 31 * 86400)},    # over a month
+            "jq": {"latest": latest["jq"], "why": "still true", "at": iso(now - 29 * 86400)},
+            "gone": {"latest": "1", "why": "no longer behind", "at": iso(now)}}},
+            "other-box": {"apt": {"curl": {"latest": "8", "why": "not this machine", "at": iso(now)}}}}))
+        row = self.collect()[BREW]
+        self.assertEqual({p["name"]: p["stuck"] for p in row["members"] if p.get("stuck")}, {"jq": "still true"})
+        self.assertEqual(self.left(), {"laptop": {"brew": {"jq": {"latest": latest["jq"], "why": "still true", "at": iso(now - 29 * 86400)}}},
+                                       "other-box": {"apt": {"curl": {"latest": "8", "why": "not this machine", "at": iso(now)}}}})
+        self.assertNotIn("jq", " ".join(row["does"]))
+        # the owner did it at the Mac: the entry goes when the package is no longer behind
+        self.world.write_text(json.dumps({"brew_done": ["jq"]}))
+        self.collect()
+        self.assertNotIn("laptop", self.left())
+
+    def test_a_missing_or_broken_file_is_no_file(self):
+        for junk in ("{not json", "[]", json.dumps({"laptop": "x"}), json.dumps({"laptop": {"brew": {"jq": "x", "gh": {"latest": 3}}}}),
+                     json.dumps({"laptop": {"dnf": {"jq": {"latest": "1", "why": "w", "at": "2026-12-27T10:00:00+00:00"}}}})):
+            ML.PATH.write_text(junk)
+            row = self.collect()[BREW]
+            self.assertEqual((row["action"], row["count"], row["stuck_count"]), ("update", 9, 0), junk)
+        ML.PATH.write_text("{not json")
+        os.environ["FAKE_SSH_BREW"] = "silentcask"
+        rc, em = self.apply(BREW)
+        self.assertEqual(em.final["other"]["result"], "partial")
+        self.assertEqual(list(self.left()["laptop"]["brew"]), ["maccy"])           # written over, well formed
+        ML.PATH.write_text(json.dumps({"laptop": {"brew": {"maccy": {"latest": "1", "why": "w", "at": "not a date"}}}}))
+        self.assertEqual(self.collect()[BREW]["stuck_count"], 0)
+
+    def test_the_file_cannot_add_a_package_or_turn_anything_on(self):
+        self.collect(apply=False)
+        ML.PATH.write_text(json.dumps({"laptop": {"brew": {"evil; reboot": {"latest": "1", "why": "w", "at": "2026-12-27T10:00:00+00:00"}}}}))
+        row = self.collect(apply=False)[BREW]
+        self.assertEqual((row["action"], row["stuck_count"], row["count"]), ("copy", 0, 9))
+        self.assertNotIn("evil", json.dumps(row))
+
+    def test_apt_remembers_the_package_dpkg_could_not_configure(self):
+        os.environ["FAKE_SSH_APT"] = "dpkg"
+        self.collect()
+        rc, em = self.apply(APT)
+        self.assertEqual((rc, em.final["other"]["result"], em.final["other"]["left"]), (1, "partial", ["docker-ce"]))
+        e = self.left()["nas"]["apt"]["docker-ce"]
+        self.assertRegex(e["why"], r"dpkg: error processing package docker-ce")
+        row = self.row(APT)
+        self.assertEqual((row["action"], row["manual"], row["command"], row["members"][0]["stuck"]),
+                         (None, "Needs you at NAS", None, e["why"]))
+        self.assertRegex(row["reason"], r"^1 package Rivet could not update from here: docker-ce \(dpkg: error processing")
+        self.assertEqual(self.collect()[APT]["action"], None)
+        self.refused(APT, r"what is left could not be updated from here; it needs you at NAS")
+
+    def test_apt_offers_the_rest_and_says_how_many_need_you(self):
+        os.environ["FAKE_SSH_APT"] = "dpkg"
+        self.collect()
+        self.apply(APT)
+        self.world.unlink()                                 # a new day: both behind again, same versions
+        os.environ["FAKE_SSH_APT"] = "ok"
+        row = self.collect()[APT]
+        self.assertEqual((row["action"], row["count"], row["stuck_count"], row["summary"]),
+                         ("update", 2, 1, "2 packages, 1 of them needs you at NAS"))
+        self.assertEqual(row["does"], ["sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y -- syncthing"])
+        self.assertRegex(row["reason"], r" 1 more needs you at NAS: docker-ce \(dpkg: error processing")
+        rc, em = self.apply(APT)
+        self.assertEqual((rc, em.final["other"]["result"], self.writes()), (0, "updated", ["APPLY apt syncthing"]))
+        self.assertEqual((self.row(APT)["status"], self.row(APT)["manual"]), ("ok", "Needs you at NAS"))
 
 
 class Apt(Base):

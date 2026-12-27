@@ -321,7 +321,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     # 2026-12-27 b: the same machines with "apply": true. Update runs the REAL rivet-apply
     # (machines_apply.py) through fake-apply.py with fixtures/fake_ssh.py as ssh; the NAS is
     # hold_when_unwell and fake-doctor's stale document portal makes this PC unwell until its fix.
-    DRIVER=$HERE/qa/driver-other.js; LIMIT=130; APPLY_SC=machines-apply; ENVX="RIVET_HEALTH_SCENARIO=portal-stale"
+    DRIVER=$HERE/qa/driver-other.js; LIMIT=170; APPLY_SC=machines-apply; ENVX="RIVET_HEALTH_SCENARIO=portal-stale"
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-apply \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
@@ -407,6 +407,8 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     # what the "machines" were actually sent: these three writes, in this order, nothing else
     got=$(grep '^APPLY ' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
     want='APPLY brew formula ffmpeg gh jq ripgrep aom x265 libpng openssl@3|APPLY brew cask maccy|APPLY apt docker-ce syncthing|'
+    # 2026-12-27 e: and what could not go in is remembered for the next check
+    if python3 -c "import json,sys; d=json.load(open(sys.argv[1]))['laptop']['brew']; print('$SC: remembered:', {k: v['why'] for k, v in d.items()}); sys.exit(sorted(d) != ['maccy', 'openssl@3'])" "$QAHOME/.local/state/rivet/machines-left.json"; then :; else EXTRA=bad; fi
     echo "$SC: writes the fake machines received: ${got:-none}"
     [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
   fi

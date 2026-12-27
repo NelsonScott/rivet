@@ -1260,8 +1260,9 @@
     if (it.as_of) h += `<p class="small">${esc(it.machine_label || 'This machine')} did not answer at the last check. This is what it had at ${esc(ewWhen(it.as_of))}.</p>`;
     const ms = Array.isArray(it.members) ? it.members : [];
     if (ms.length) {
-      const tag = (p) => [p.security ? 'security' : '', p.core ? 'restart' : '', p.cask ? 'app' : '', p.leaf && !p.cask ? 'you installed it' : ''].filter(Boolean).join(' · ');
-      h += `<div class="ew-members" role="list">${ms.map(p => `<div class="ew-mem${p.leaf || p.security ? ' lead' : ''}" role="listitem"><span class="n">${esc(p.name)}</span><span class="v mono">${esc(p.installed || '?')} → <span class="bump ${esc(p.severity || 'unknown')}">${esc(p.latest || '?')}</span></span><span class="t">${esc(tag(p))}</span></div>`).join('')}</div>`;
+      // 2026-12-27 e: a member Rivet could not update at this version says why, in place of its tags
+      const tag = (p) => p.stuck ? 'needs you: ' + p.stuck : [p.security ? 'security' : '', p.core ? 'restart' : '', p.cask ? 'app' : '', p.leaf && !p.cask ? 'you installed it' : ''].filter(Boolean).join(' · ');
+      h += `<div class="ew-members" role="list">${ms.map(p => `<div class="ew-mem${p.stuck ? ' stuck' : p.leaf || p.security ? ' lead' : ''}" role="listitem"${p.stuck ? ` title="${esc(p.stuck)}"` : ''}><span class="n">${esc(p.name)}</span><span class="v mono">${esc(p.installed || '?')} → <span class="bump ${esc(p.severity || 'unknown')}">${esc(p.latest || '?')}</span></span><span class="t">${esc(tag(p))}</span></div>`).join('')}</div>`;
       if (it.count > ms.length) h += `<p class="small">and ${it.count - ms.length} more.</p>`;
     }
     return h + '</div>';
