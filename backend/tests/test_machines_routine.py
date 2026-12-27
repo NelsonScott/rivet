@@ -427,6 +427,21 @@ class TheRecord(Base):
         EA.run(T.Em(), BREW, self.state(), remove=True, package="cask:rar", confirmed=True)
         self.assertEqual(self.entry()["changed"][0]["text"], "rar (Homebrew no longer offers it)")
 
+    def test_each_run_tells_only_its_own_work(self):
+        import other_fix
+        os.environ.update(FAKE_SSH_AFTER="service,unlinked", FAKE_SSH_FIX="stubborn", RIVET_CLAUDE_BIN="/nonexistent/claude")
+        self.addCleanup(os.environ.pop, "RIVET_CLAUDE_BIN", None)
+        self.collect()
+        self.apply(BREW)
+        os.environ["FAKE_SSH_FIX"] = ""
+        time.sleep(1.1)                                     # a second of its own
+        self.assertEqual(other_fix.run(T.Em(), BREW, self.state()), 0)
+        runs = {}
+        for c in self.entry()["changed"]:
+            if c["kind"] == "fixed":
+                runs.setdefault(c["at"], []).append(c["text"].split(" (")[0])
+        self.assertEqual(list(runs.values()), [["restarted postgresql@17"], ["linked gh"]])
+
     def test_today_and_the_last_run(self):
         now = time.time()
         old = [{"at": iso(3 * 86400), "kind": "updated", "text": "a"}, {"at": iso(3 * 86400 + 60), "kind": "updated", "text": "b"}]
