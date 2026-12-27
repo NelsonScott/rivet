@@ -13,6 +13,8 @@ RIVET_FAKE_SCENARIO=machines-apply (2026-12-27 b): the same machines with `"appl
 the Pi and the NAS (which answers, and is `hold_when_unwell`); this Mac's Tailscale is set to
 install its own updates (the read-only scenario's is not). The config and the fake machines'
 state live in the scratch state dir, where qa/fake-apply.py finds them for the REAL rivet-apply.
+RIVET_FAKE_SCENARIO=machines-tailscale (2026-12-27 f): the same, but this Mac's Tailscale does not
+update itself yet. From the third check on it has been behind for 15 days (machines-tailscale.json aged).
 """
 import json, os, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -38,9 +40,10 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "release":
     doc["flags"]["reboot_required"] = True
     doc["host"]["os"] = "Fedora Linux 44 (Workstation Edition)"
 
-if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply"):
+if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale"):
     import datetime, tempfile
-    applying = os.environ["RIVET_FAKE_SCENARIO"] == "machines-apply"
+    applying = os.environ["RIVET_FAKE_SCENARIO"] != "machines"
+    tailscale = os.environ["RIVET_FAKE_SCENARIO"] == "machines-tailscale"
     backend = os.path.join(here, "..", "..", "backend")
     sys.path.insert(0, backend)
     import elsewhere, machines
@@ -52,7 +55,12 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply"):
                             dict({"host": "nas", "label": "NAS", "kind": "debian"}, **on, **({"hold_when_unwell": True} if applying else {})),
                             {"host": "backup@vault", "label": "Backup box", "kind": "debian"}]}, open(cfg, "w"))
     if applying:                                         # what rivet-apply "upgraded" shows in the next read
-        os.environ["FAKE_SSH_TS_AUTO"] = "1"             # this Mac's Tailscale installs its own updates
+        os.environ["FAKE_SSH_TS_AUTO"] = "" if tailscale else "1"     # does this Mac's Tailscale install its own updates
+        memory = os.path.join(os.path.dirname(p), "machines-tailscale.json")
+        if tailscale and os.path.exists(memory) and len(open(os.path.join(os.path.dirname(p), "fake-collect.calls")).readlines()) >= 3:
+            aged = json.load(open(memory))
+            aged["laptop"]["since"] = (datetime.datetime.now().astimezone() - datetime.timedelta(days=15, hours=1)).isoformat()
+            json.dump(aged, open(memory, "w"))
         os.environ["FAKE_SSH_STATE"] = os.path.join(os.path.dirname(p), "fake-ssh-world.json")
 
     class Ctx(elsewhere.Ctx):

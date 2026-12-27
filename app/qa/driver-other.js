@@ -16,13 +16,16 @@
  *               and an Open in Home Assistant fallback, the second removes it and the row goes,
  *               also after the state.json push. qa-e2e.sh checks the bridge ran --other-remove.
  *   other-machines-apply (2026-12-27 b) the same machines with "apply": true, the REAL rivet-apply through
- *                   fixtures/fake_ssh.py: Update and a checkbox on the Mac's Homebrew row (Tailscale never: its Mac app has no update command), the
+ *                   fixtures/fake_ssh.py: Update and a checkbox on the Mac's Homebrew row (Tailscale updates itself there: no row), the
  *                   confirmation with the exact remote commands, a Homebrew run macOS half refuses (amber,
  *                   "needs you at MacBook"), the NAS on hold while
  *                   this PC is unwell and, once that is fixed, an apt run that leaves a failed unit
  *                   ("Updated, but ...", yellow, nothing repaired). 2026-12-27 e: the Homebrew run leaves the two
  *                   packages of the first real run (one disabled, one whose installer wants the password); the
  *                   row then has no Update, and Check now shows it still knows which and why.
+ *   other-machines-tailscale (2026-12-27 f) a Mac whose Tailscale does not update itself: the row's one
+ *               button turns that on, the row goes; still gone at the next check; behind for 15 days
+ *               it is back, yellow, and says so. Light + dark.
  *   other-machines (2026-12-27) Other machines, read-only: one group per machine after the built-in
  *               ones, each with its status line; rows coloured by risk with a one-line reason; Homebrew
  *               as ONE row with its packages in the details; a machine that patches itself shows
@@ -55,7 +58,7 @@
   const btnText = (id) => txt('.ew-btn .btn', row(id));
   const SEV = { major: 0, minor: 1, patch: 2, unknown: 3 };
   let wait = 0, bad = 0, sel0 = -1, count0 = ''; const t0 = Date.now();
-  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || SC === 'other-machines-apply' ? 150000 : /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
+  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-machines-(apply|tailscale)$/.test(SC) ? 150000 : /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
   const check = (cond, what) => { if (!cond) { bad++; log('CHECK FAILED: ' + what); } else log('ok: ' + what); };
   const steps = [];
   const then = (fn, w) => steps.push([fn, w || 3]);
@@ -554,10 +557,8 @@
       // the switch is on for the Mac: Update and a checkbox on what Rivet may run, nothing else
       check(btnText(BREW) === 'Update', 'MacBook has "apply": Homebrew says Update');
       check(!!cb(BREW) && !cb(BREW).classList.contains('on'), 'it can be ticked for Update now and does not start ticked');
-      // Tailscale (2026-12-27 c): the Mac app has no update command, so "apply" gives it nothing
-      check(!row(TS).querySelector('.ew-btn .btn') && !cb(TS) && !row(TS).querySelector('.ew-copy') && txt('.ew-manual', row(TS)) === 'Needs you at MacBook', 'Tailscale: no Update, no Copy, no checkbox: "Needs you at MacBook"');
-      check(txt('.ver', row(TS)) === '1.90.2 → 1.90.8' && !!row(TS).querySelector('.badge.patch'), 'Tailscale: a patch, green');
-      check(/Tailscale is set to install its own updates on MacBook and has not yet; opening its menu there starts it\./.test(txt('.ew-hint', row(TS))), 'this Mac installs Tailscale updates itself: the row says so');
+      // Tailscale (2026-12-27 f): this Mac installs its updates itself, so there is no row and nothing counts it
+      check(!row(TS) && /^MacBook3$/.test(txt('.ew-sub-t', grp('laptop'))), 'Tailscale updates itself: no row, MacBook counts 3');
       check(!/update --yes/.test(document.body.innerHTML), 'the command that does not exist on macOS is nowhere on the page');
       check(!row(MACOS).querySelector('.ew-btn .btn') && !cb(MACOS) && txt('.ew-manual', row(MACOS)) === 'Needs you at MacBook', 'macOS itself stays "Needs you at MacBook": no button, no checkbox');
       check(qa('.ew-group[data-group^="m:"] .ew-bulk').length === 0, 'no "Update the safe ones" on a machine');
@@ -656,6 +657,55 @@
       scrollTo(row(BREW), 70);
     }, 3);
     both('machines-apply-stuck');
+  }
+
+  if (SC === 'other-machines-tailscale') {
+    const TS = 'machine:laptop:tailscale', grp = () => q('.ew-group[data-group="m:laptop"]');
+    const count = () => txt('.ew-sub-t', grp());
+    const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => { scrollTo(grp(), 70); shot(name + '-' + theme()); }, 8); toggleTheme(); };
+    const recheck = (what, fn) => {
+      let at = '';
+      then(() => { at = (st().doc.elsewhere.items.find(i => i.id === 'machine:laptop:brew') || {}).checked_at; const b = q('[data-action="check-now"]'); check(!!b, 'there is a Check now'); if (b) b.click(); }, 5);
+      until(() => { const b = st().doc.elsewhere.items.find(i => i.id === 'machine:laptop:brew'); return b && b.checked_at !== at && grp(); }, what, fn);
+    };
+    then(() => {
+      dumpRows();
+      shapeChecks(st().doc);
+      const r = row(TS), b = r.querySelectorAll('.ew-btn .btn');
+      check(b.length === 1 && b[0].textContent === 'Turn on automatic updates', 'Tailscale has ONE button: Turn on automatic updates');
+      check(!r.querySelector('.cb') && r.dataset.safe === '0' && !r.querySelector('.ew-copy') && !r.querySelector('.ew-manual'), 'no checkbox, not in the safe set, no Copy, no "Needs you"');
+      check(txt('.ew-hint', r) === 'Tailscale on MacBook is not set to update itself. Turn that on once and Rivet leaves it alone.', 'the row says why');
+      check(b[0].getBoundingClientRect().right <= r.getBoundingClientRect().right && b[0].scrollWidth <= b[0].clientWidth + 1, 'the button fits');
+      check(/^MacBook4$/.test(count()), 'MacBook counts 4');
+      scrollTo(grp(), 70);
+    }, 4);
+    both('tailscale-off');
+    then(() => row(TS).click(), 3);
+    then(() => {
+      const ex = q(`.ew-expand[data-id="${TS}"]`);
+      check(/changes this one setting on MacBook over ssh, then reads it back:/.test(ex.innerText) && /laptop \$ defaults write io\.tailscale\.ipn\.macsys SUAutomaticallyUpdate -bool true/.test(ex.innerText), 'the details show the one command');
+      shot('tailscale-details-' + theme());
+    }, 8);
+    then(() => row(TS).click(), 3);
+    then(() => row(TS).querySelector('.ew-turn-on').click(), 1);
+    until(() => !row(TS), 'one click, no question: the row goes', () => {
+      check(txt('.toast').includes('Tailscale now updates itself on MacBook.'), 'the toast: "' + txt('.toast') + '"');
+      check(/^MacBook3$/.test(count()) && !runOf(TS), 'MacBook counts 3, nothing is left behind');
+      shot('tailscale-turned-on-' + theme());
+    });
+    then(() => {}, 8);
+    recheck('the next check is back', () => check(!row(TS) && /^MacBook3$/.test(count()), 'still behind, updates itself: no row, not counted'));
+    then(() => { scrollTo(grp(), 70); }, 3);
+    both('tailscale-quiet');
+    recheck('a check 15 days later is back', () => {
+      const r = row(TS);
+      check(!!r && !!r.querySelector('.badge.minor') && r.querySelector('.badge').dataset.risk === 'yellow', 'behind for 15 days: the row is back, yellow');
+      check(txt('.ew-hint', r) === 'MacBook is set to update Tailscale by itself and has not for 15 days. Its menu there has the update.', 'and says so plainly');
+      check(!r.querySelector('.ew-btn .btn') && !r.querySelector('.cb') && txt('.ew-manual', r) === 'Needs you at MacBook', 'nothing Rivet could run: Needs you at MacBook');
+      check(/^MacBook4$/.test(count()), 'MacBook counts 4 again');
+      scrollTo(grp(), 70);
+    });
+    both('tailscale-overdue');
   }
 
   if (SC === 'other-machines') {
