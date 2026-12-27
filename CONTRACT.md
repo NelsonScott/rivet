@@ -40,7 +40,13 @@
 >   field, "Used for this one run, not saved.", Cancel / Continue; a wrong password is one red line and
 >   the button reads "Try once more".
 > QA: `test_machines_words`, selftest "queued restart" and "other machines", e2e `other-machines*`,
-> `other-machines-page` (fixture data of the seam) and `newer`.
+> `other-machines-page` (the real bridge, every answer a click on the page) and `newer`.
+> After the rebase onto (k) and (s): `routine` is "off" for a machine without `apply`, so the page offers the
+> question and its way back only where `machines[].apply` is true, and asks only when that machine has
+> something Rivet could do. A `_host` row with `restarting` is one quiet line with a spinner (header
+> "<os>, restarting"); with `login` it is a row without a button. `elsewhere_apply.patch_state` runs
+> `machines_words.finish` on every machine row it writes; Keep it rewords the long text first
+> (`machines_words.whole_again`).
 
 > **Changed 2026-12-27 (s): routine work on another machine without a click, once its owner said yes; an
 > update puts right what it left off; "Keep it" (all additive; `backend/machines_routine.py`,
