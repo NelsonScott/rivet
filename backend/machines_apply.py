@@ -395,8 +395,10 @@ def brew_before(ssh: str, m: dict) -> dict:
 
 def brew_after(ssh: str, m: dict, before: dict, formulae: list[str], said: list | None = None) -> dict:
     """`said`: what brew printed during the upgrade (for the packages it installed but could not link)."""
+    import machines_fix
     sec = ask(ssh, m, BREW_CHECK_SCRIPT, ["after", *formulae], CHECK_TIMEOUT_S)
     checked, problems, skipped, notes = [], [], [], []
+    fix: dict = {"ran": [], "missing": before.get("missing") or []}      # by kind, for Fix it (machines_fix.py, 2026-12-27 i)
     late = "took too long" if sec is not None else f"{m['label']} did not answer"
     was, now = before.get("services"), _services(sec)
     if was is None:
@@ -406,6 +408,7 @@ def brew_after(ssh: str, m: dict, before: dict, formulae: list[str], said: list 
     else:
         ran = sorted(n for n, s in was.items() if s == "started")
         down = [n for n in ran if now.get(n) != "started"]
+        fix.update(ran=ran, old=[n for n in ran if n in formulae], restart=[n for n in ran if n in down or n in formulae])
         problems.extend(f"the Homebrew service {n} is not running any more (it says {now.get(n, 'gone')})" for n in down)
         if ran and not down:
             checked.append(f"{M.plural(len(ran), 'service')} still running")
@@ -421,12 +424,14 @@ def brew_after(ssh: str, m: dict, before: dict, formulae: list[str], said: list 
     else:
         new = [x for x in gone if x not in (gone_before or [])]
         problems.extend(f"Homebrew now reports a missing dependency ({x[:120]})" for x in new)
+        fix["install"] = machines_fix.deps_of(new)
         if not new:
             checked.append("nothing missing")
     if formulae:
         got = dict(x.rsplit(" ", 1) for x in (sec or {}).get("linkage") or [] if " " in x)
         broken = [f for f in formulae if got.get(f) not in (None, "0")]
         problems.extend(f"{f} has broken library links" for f in broken)
+        fix["linkage"] = broken
         todo = [f for f in formulae if f not in got]
         if todo:
             skipped.append(f"broken links of {M.names(todo)} ({late})" if got else f"broken links ({late})")
@@ -434,10 +439,14 @@ def brew_after(ssh: str, m: dict, before: dict, formulae: list[str], said: list 
             checked.append("no broken links")
     # also from the first real run: a file that is not Homebrew's sits where the new version's
     # command should go, so brew installs it and leaves it unlinked: the old command keeps running
+    fix["link"] = list(unlinked(said or [], formulae))
     for f, target in unlinked(said or [], formulae).items():
         problems.append(f"{f} was installed but is not in use: " + (f"{target} is in the way and is not Homebrew's"
                         if target else "Homebrew could not link it") + f" (brew link --overwrite {f})")
-    return verdict(checked, problems, skipped, notes)
+    ac = verdict(checked, problems, skipped, notes)
+    if any(fix.get(k) for k in machines_fix.KINDS):
+        ac["fix"] = {k: v for k, v in fix.items() if v or k in ("ran", "missing")}
+    return ac
 
 
 def _failed_units(sec: dict | None) -> set | None:
@@ -473,6 +482,8 @@ def apt_after(ssh: str, m: dict, before: set | None, sec: dict, rows: list) -> d
 # --------------------------------------------------------------------------- endings
 def _end(em, it: dict, row: dict, result: str, msg: str, **extra) -> int:
     ok = result == "updated"
+    import machines_fix
+    machines_fix.mark(row)                      # may Fix it be offered (2026-12-27 i)
     em.emit(STEP, "ok" if ok else "fail", 100, msg, None)
     EA.patch_state(row)
     em.done("ok" if ok else "fail", reboot_required=False, kmod_verified=None,

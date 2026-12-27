@@ -41,6 +41,7 @@ from pathlib import Path
 
 import elsewhere as E
 import elsewhere_apply as EA
+import machines_fix
 from common import LOG_DIR, STATE_PATH, now_iso
 
 STEP = "fix"
@@ -52,9 +53,10 @@ HA_LOG_LINES = 200
 APPLY_LINES = 120
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / "fixtures" / "fix-alexa.json"
+MACHINE_FIXTURE = HERE / "fixtures" / "fix-homebrew.json"      # 2026-12-27 i: another machine's Homebrew row
 SAFE_ID = re.compile(r"^[a-z-]+:[@A-Za-z0-9][@A-Za-z0-9._/:+-]{0,200}$")
 FAILED = ("failed", "fix_failed")     # update failures (a failed Remove keeps its HA link)
-MUTATING = ("retry", "restart", "reload")
+MUTATING = ("retry", "restart", "reload", "restart-services", "link", "install-missing")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 FIX_SCHEMA = {
@@ -102,7 +104,13 @@ def tool_cmd() -> str:
     return str(HERE / "rivet_apply.py")
 
 
+def is_machine(it: dict | None) -> bool:
+    return (it or {}).get("source") == "machine"           # 2026-12-27 i: machines_fix.py has its part
+
+
 def verbs_for(it: dict) -> list[str]:
+    if is_machine(it):
+        return machines_fix.verbs(it)
     if it.get("source") == "ha" and it.get("kind") == "integration":
         return ["state", "logs", "retry", "restart", "reload"]
     if it.get("source") == "ha" and it.get("kind") == "core":
@@ -124,9 +132,8 @@ def refusal(it: dict | None, item_id: str) -> str | None:
         return f"refusing an odd row id: {item_id!r}"
     if not it:
         return f"{item_id} is not in the current list (check again first)."
-    if it.get("source") == "machine":
-        # 2026-12-27 b: no Claude run against another machine, whatever its last run says
-        return f"{it.get('name') or item_id}: Fix it does not work on another machine."
+    if is_machine(it):
+        return machines_fix.refusal(it)
     if (it.get("last_run") or {}).get("result") not in FAILED:
         return f"{it.get('name') or item_id} has no failed run to fix."
     return None
@@ -194,6 +201,8 @@ def ha_log_lines(ctx: E.Ctx, base: str, auth: dict, it: dict, domain: str | None
 
 def live_facts(ctx: E.Ctx, it: dict) -> dict:
     """What is true right now, read-only."""
+    if is_machine(it):
+        return machines_fix.live(it)
     if it.get("source") != "ha":
         return {"installed_now": EA.installed_now(it), "row_latest": it.get("latest")}
     base, token, auth = EA.ha_conn(ctx)
@@ -234,6 +243,8 @@ def gather(it: dict, *, ctx: E.Ctx | None = None) -> dict:
     if canned is not None:
         return {"apply_log": canned.get("apply_log") or [], "ha_log": canned.get("ha_log") or [],
                 "live": canned.get("live") or {}, "canned": True}
+    if is_machine(it):
+        return {"apply_log": machines_fix.logs(it), "ha_log": [], "live": machines_fix.live(it), "canned": False}
     ctx = ctx or E.Ctx(env=os.environ)
     ev = {"apply_log": apply_excerpt(it["id"]), "ha_log": [], "live": {}, "canned": False}
     try:
@@ -258,22 +269,26 @@ def canned_doc() -> dict | None:
 
 # --------------------------------------------------------------------------- payload
 ROW_KEYS = ("id", "source", "name", "kind", "installed", "latest", "severity", "entity_id", "status",
-            "restart_pending", "where", "command", "last_run", "core_check")
+            "restart_pending", "where", "command", "last_run", "core_check", "summary", "after_check")
 
 
 def build_payload(it: dict, ev: dict) -> dict:
     """{prompt, cmds, allowed, verbs}: everything claude gets. Unit-tested and --dry-run-asserted."""
     cmds, allowed = budget(it)
     row = {k: it.get(k) for k in ROW_KEYS if it.get(k) is not None}
+    notes = {}
+    if is_machine(it):
+        notes = machines_fix.TOOL_NOTES
     tools = "\n".join(f"  {c}" + {"state": "   # live state again (read-only)",
                                    "logs": "    # the relevant log lines again (read-only)",
                                    "retry": "   # the same update ONCE more, through rivet-apply",
                                    "restart": " # restart Home Assistant core; refuses unless a restart is pending",
-                                   "reload": "  # reload this one integration's config entries"}[c.split(" --fix-tool ")[1].split()[0]]
+                                   "reload": "  # reload this one integration's config entries", **notes}[c.split(" --fix-tool ")[1].split()[0]]
                       for c in cmds)
     ha_log = ev.get("ha_log") or []
     prompt = (
-        f"Rivet could not update {it.get('name')} ({it.get('installed')} -> {it.get('latest')}). "
+        (f"Rivet updated {it.get('name')} on {it.get('machine_label')} and something is still not right. " if is_machine(it)
+         else f"Rivet could not update {it.get('name')} ({it.get('installed')} -> {it.get('latest')}). ") +
         "Find out why, fix it with the commands below if you can, and report.\n\n"
         f"## The row\n{json.dumps(row, indent=1)}\n\n"
         f"## What Rivet did (apply.log, the last run of this row)\n"
@@ -283,7 +298,8 @@ def build_payload(it: dict, ev: dict) -> dict:
         + f"## Live state right now\n{json.dumps(ev.get('live') or {}, indent=1)[:4000]}\n\n"
         f"## Your commands (run EXACTLY as written; nothing else is allowed)\n{tools}\n"
     )
-    return {"prompt": prompt, "cmds": cmds, "allowed": allowed, "verbs": verbs_for(it)}
+    return {"prompt": prompt, "cmds": cmds, "allowed": allowed, "verbs": verbs_for(it),
+            "system": machines_fix.SYSTEM if is_machine(it) else FIX_SYSTEM}
 
 
 GUARD = HERE / "fix_guard.py"
@@ -298,7 +314,7 @@ def guard_settings() -> str:
 
 
 def claude_kw(payload: dict) -> dict:
-    return {"schema": FIX_SCHEMA, "system": FIX_SYSTEM, "tool_names": "Bash", "allowed": payload["allowed"],
+    return {"schema": FIX_SCHEMA, "system": payload.get("system") or FIX_SYSTEM, "tool_names": "Bash", "allowed": payload["allowed"],
             "max_turns": MAX_TURNS, "extra": ["--strict-mcp-config", "--settings", guard_settings()],
             "fallback": FALLBACK}
 
@@ -341,7 +357,7 @@ def dry_checks(it: dict, ev: dict, payload: dict, argv: list[str], env: dict) ->
         "the guard allows a budget command and the JSON answer, denies cat, Read and a chained command")
     chk(not any(k in env for k in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_AUTH_TOKEN")),
         "no API key in claude's environment (subscription only)")
-    for k in ("name", "installed", "latest"):
+    for k in ("name", "machine_label") if is_machine(it) else ("name", "installed", "latest"):
         chk(str(it.get(k)) in p, f"the prompt names the row's {k} ({it.get(k)})")
     if it.get("kind"):
         chk(f'"kind": "{it["kind"]}"' in p, f"the prompt has the kind ({it['kind']})")
@@ -361,13 +377,21 @@ def run(em, item_id: str, state: dict, *, dry: bool = False, ctx: E.Ctx | None =
     it = items.get(item_id)
     if dry:
         if os.environ.get("RIVET_FIX_CANNED") is None:
-            os.environ["RIVET_FIX_CANNED"] = str(FIXTURE)
+            os.environ["RIVET_FIX_CANNED"] = str(MACHINE_FIXTURE if item_id.startswith("machine:") else FIXTURE)
         row = canned_doc().get("row") or {}
         if row.get("id") == item_id:
             it = row                      # the canned story, whatever the live row says now
     why = refusal(it, item_id)
     if not why and not dry and (it or {}).get("source") == "ha" and EA.core_running():
         why = f"{it.get('name')}: {EA.CORE_BUSY}."
+    if not why and not dry and is_machine(it):
+        # 2026-12-27 i: Rivet's own steps on the other machine first; Claude only for what they leave
+        try:
+            rc, it = machines_fix.run(em, it, state)
+            if rc is not None:
+                return rc
+        except EA.Refused as exc:
+            why = str(exc)
     if why:
         em.done("fail", reboot_required=False, kmod_verified=None, summary=why, cause=why,
                 other={"id": item_id, "result": "refused", "item": None})
@@ -383,6 +407,8 @@ def run(em, item_id: str, state: dict, *, dry: bool = False, ctx: E.Ctx | None =
         Path(session, "meta.json").write_text(json.dumps({"id": item_id, "verbs": payload["verbs"],
                                                           "cmds": payload["cmds"]}))
         env = session_env(session)
+        if is_machine(it):
+            env.update(machines_fix.env_for_tools())
         if dry:
             argv = D.claude_argv(payload["prompt"], MODEL, **claude_kw(payload))
             checks = dry_checks(it, ev, payload, argv, dict(D.clean_env(), **env))
@@ -403,6 +429,9 @@ def run(em, item_id: str, state: dict, *, dry: bool = False, ctx: E.Ctx | None =
                                env=env, **claude_kw(payload))
         except Exception as exc:  # noqa: BLE001 - no usage left, CLI missing, timed out
             ran = sorted(p.stem for p in Path(session).glob("*.done"))
+            if is_machine(it) and not ev.get("canned"):
+                return machines_fix.close(em, item_id, said=None, why=D.plain_claude_error(exc),
+                                          fix={"error": str(exc)[:300], "ran": ran})
             msg = (f"Not fixed: {D.plain_claude_error(exc)}" +
                    (f"; it had run {', '.join(ran)}, see apply.log." if ran else "; nothing was changed."))
             return _finish(em, item_id, it, fixed=False, result=msg, fix={"error": str(exc)[:300], "ran": ran})
@@ -413,6 +442,11 @@ def run(em, item_id: str, state: dict, *, dry: bool = False, ctx: E.Ctx | None =
     if not re.match(r"^(Fixed|Not fixed):", result):
         result = ("Fixed: " if fixed else "Not fixed: ") + (result or ans.get("cause") or "no reason given")
     verified = None
+    if is_machine(it) and not ev.get("canned"):
+        meta = ans.get("_meta") or {}
+        return machines_fix.close(em, item_id, said=result[:240], why=None, fix={
+            "claude_result": ans.get("result"), "cause": ans.get("cause"), "actions": ans.get("actions") or [],
+            "ran": ran, "model": meta.get("model"), "checks": meta.get("checks"), "denied": meta.get("denied")})
     if fixed and not ev.get("canned"):
         verified, why_not = verify(it, ctx=ctx)
         if not verified:
@@ -493,6 +527,8 @@ def tool_main(verb: str, item_id: str) -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"Refused: {exc}")
         return 2
+    if is_machine(it):
+        return machines_fix.tool(verb, it, json.loads(STATE_PATH.read_text()))
     ctx = E.Ctx(env=os.environ)
     if verb == "state":
         print(json.dumps(live_facts(ctx, it), indent=1))

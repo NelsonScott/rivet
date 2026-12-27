@@ -1,0 +1,79 @@
+{
+ "_about": "Canned evidence for `rivet-apply --other-fix machine:laptop:brew --dry-run` (2026-12-27 i): a Homebrew service that does not come back after an update on another machine. Invented, no real machine.",
+ "row": {
+  "id": "machine:laptop:brew",
+  "source": "machine",
+  "name": "Homebrew",
+  "machine": "laptop",
+  "machine_label": "MacBook",
+  "host": "laptop",
+  "installed": null,
+  "latest": null,
+  "severity": "unknown",
+  "status": "updated",
+  "summary": "9 packages updated",
+  "action": null,
+  "confirm": false,
+  "risk": "yellow",
+  "reason": "",
+  "members": [],
+  "count": 0,
+  "after_check": {
+   "ok": false,
+   "checked": [
+    "nothing missing",
+    "no broken links"
+   ],
+   "problems": [
+    "the Homebrew service postgresql@17 is not running any more (it says error)"
+   ],
+   "not_checked": [],
+   "notes": [],
+   "at": "2026-12-27T14:22:29-05:00",
+   "fix": {
+    "ran": [
+     "postgresql@17",
+     "syncthing"
+    ],
+    "missing": [],
+    "old": [],
+    "restart": [
+     "postgresql@17"
+    ]
+   }
+  },
+  "last_run": {
+   "at": "2026-12-27T14:22:29-05:00",
+   "result": "updated",
+   "note": "Updated 9 packages on MacBook, but the Homebrew service postgresql@17 is not running any more (it says error)."
+  },
+  "can_fix": "steps"
+ },
+ "apply_log": [
+  "{\"ts\": \"2026-12-27T14:22:29-05:00\", \"step\": \"other\", \"status\": \"start\", \"pct\": 0, \"msg\": \"Updating 9 Homebrew packages on MacBook\\u2026\", \"log\": \"laptop $ brew upgrade -- ffmpeg gh jq\"}",
+  "{\"ts\": \"2026-12-27T14:22:29-05:00\", \"step\": \"done\", \"status\": \"ok\", \"pct\": 100, \"msg\": \"Updated 9 packages on MacBook, but the Homebrew service postgresql@17 is not running any more (it says error).\", \"other\": {\"id\": \"machine:laptop:brew\", \"result\": \"updated\"}}",
+  "@@RIVET log /opt/homebrew/var/log/postgresql@17.log",
+  "FATAL:  database files are incompatible with server"
+ ],
+ "ha_log": [],
+ "live": {
+  "computer": "MacBook",
+  "still_wrong": [
+   "the Homebrew service postgresql@17 does not stay up after a restart (it says error)"
+  ],
+  "still_behind": {},
+  "services": {
+   "postgresql@17": "error",
+   "syncthing": "started"
+  },
+  "missing": [],
+  "rivet_already_did": []
+ },
+ "tools": {
+  "state": "{\"computer\": \"MacBook\", \"still_wrong\": [\"the Homebrew service postgresql@17 does not stay up after a restart (it says error)\"], \"still_behind\": {}, \"services\": {\"postgresql@17\": \"error\", \"syncthing\": \"started\"}, \"missing\": [], \"rivet_already_did\": []}",
+  "logs": "FATAL:  database files are incompatible with server",
+  "restart-services": "RESULT: still error",
+  "link": "Nothing to do: link has nothing open.",
+  "install-missing": "Nothing to do: install-missing has nothing open."
+ }
+}

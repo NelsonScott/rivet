@@ -390,13 +390,14 @@ class Refusals(Base):
         rc, em = self.apply(APT)
         self.assertEqual((rc, em.final["other"]["result"]), (0, "updated"))
 
-    def test_remove_and_fix_it_do_not_exist_for_a_machine(self):
+    def test_remove_does_not_exist_and_fix_it_only_for_homebrew(self):
         self.collect()
         em = Em()
         self.assertEqual(EA.run(em, BREW, self.state(), remove=True), 2)
         self.assertEqual(self.traffic(), [])
         self.tamper(BREW, last_run={"result": "failed", "note": "x"})
-        self.assertRegex(other_fix.refusal(self.row(BREW), BREW), "Fix it does not work on another machine")
+        self.assertIsNone(other_fix.refusal(self.row(BREW), BREW))
+        self.assertRegex(other_fix.refusal(self.row(APT), APT), "it needs you at NAS")
 
     def test_no_ssh_on_this_pc(self):
         self.collect()

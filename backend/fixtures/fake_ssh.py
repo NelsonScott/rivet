@@ -43,6 +43,12 @@ next read shows what a real machine would. The story per tool:
                     Homebrew's sits in bin/, so it is not linked) | oldservice (a service of jq,
                     which is being upgraded, runs before and after) | unit (a unit fails after
                     apt) | reboot (apt leaves a restart waiting)
+    FAKE_SSH_FIX    what Fix it meets (2026-12-27 i, backend/machines_fix.py), comma separated; without
+                    it every step works: stubborn (a restarted service says error again) | keg (the
+                    file in gh's way belongs to another package) | nolink (brew link fails, the
+                    file goes back) | noinstall (the dependency has no bottle) | password (the
+                    install wants the password) | root (postgresql@17 runs as root) | drop (the link
+                    is lost during the restart) | gone (nothing answers after the first step)
     FAKE_SSH_DOWN   hosts that do not answer right now, comma separated (connect timed out)
     FAKE_SSH_SLOW   seconds to sleep per output line (app QA: the run is visible)
 
@@ -259,6 +265,77 @@ def password_check() -> None:
     sys.exit(0 if how == "right" else 77)
 
 
+FIX = [x for x in os.environ.get("FAKE_SSH_FIX", "").split(",") if x]
+
+
+def fix_done(what: str) -> bool:
+    return what in (st.get("fixed") or [])
+
+
+def fixed(what: str) -> None:
+    st["fixed"] = sorted(set(st.get("fixed") or []) | {what})
+    save(st)
+
+
+def fix_look() -> None:
+    """machines_fix.LOOK_SCRIPT: what is still wrong. Read-only."""
+    up = bool(st.get("brew_done"))
+    off = lambda what, step: what in AFTER and up and not fix_done(step)          # noqa: E731
+    pg = "error" if off("service", "restart postgresql@17") else "started"
+    print("@@RIVET begin\n@@RIVET services")
+    print(json.dumps([{"name": "dnsmasq", "status": "none", "user": None},
+                      {"name": "postgresql@17", "status": pg, "user": "root" if "root" in FIX else "me"},
+                      {"name": "syncthing", "status": "started", "user": "me"}]
+                     + ([{"name": "jq", "status": "started", "user": "me"}] if "oldservice" in AFTER else [])))
+    print("@@RIVET missing")
+    if off("missing", "install x265"):
+        print("ffmpeg: x265")
+    print("@@RIVET missing-done\n@@RIVET formulae")
+    for n in ARGS:
+        print(n, "no" if n == "gh" and off("unlinked", "link gh") else "yes", 1 if n == "ffmpeg" and off("link", "") else 0)
+    print("@@RIVET end")
+
+
+def fix_step(what: str) -> None:
+    note(what)
+    if "gone" in FIX:
+        st["gone"] = True
+        save(st)
+    say("@@RIVET begin")
+    if what == "fix-install":
+        say(f"==> Fetching {ARGS[0]}")
+        if "noinstall" in FIX:
+            say(f"Error: {ARGS[0]}: no bottle available!")
+            sys.exit(1)
+        if "password" in FIX:
+            say("sudo: a password is required")
+            sys.exit(1)
+        for n in ARGS:
+            fixed(f"install {n}")
+    elif what == "fix-link":
+        f, path = ARGS[0], f"/opt/homebrew/bin/{ARGS[0]}"
+        if "keg" in FIX:
+            say(f"@@RIVET owned {path}=../Cellar/github-tools/1.0/bin/{f}")
+            sys.exit(3)
+        say(f"@@RIVET moved {path}=/Users/me/moved-by-rivet/2026-12-27-154205/bin/{f}")
+        if "nolink" in FIX:
+            say("Error: Could not symlink share/man/man1/gh.1")
+            say(f"@@RIVET back {path}")
+            sys.exit(1)
+        say(f"Linking /opt/homebrew/Cellar/{f}/2.83.1... 214 symlinks created.")
+        fixed(f"link {f}")
+    else:
+        for n in ARGS:
+            say(f"==> Successfully stopped `{n}` (label: sh.brew.{n})")
+            if "drop" in FIX:
+                sys.stderr.write("client_loop: send disconnect: Broken pipe\n")
+                sys.exit(255)
+            say(f"==> Successfully started `{n}` (label: sh.brew.{n})")
+            say(f"@@RIVET restarted {n}=0")
+            if "stubborn" not in FIX:
+                fixed(f"restart {n}")
+
+
 def brew_apply() -> None:
     kind, names = ARGS[0], ARGS[1:]
     assert kind in ("formula", "cask") and names, ARGS
@@ -442,7 +519,7 @@ def apt_apply() -> None:
     sys.exit(rc)
 
 
-if host in os.environ.get("FAKE_SSH_DOWN", "").split(",") or (st.get("away") and host == "laptop"):
+if host in os.environ.get("FAKE_SSH_DOWN", "").split(",") or st.get("gone") or (st.get("away") and host == "laptop"):
     sys.stderr.write(f"ssh: connect to host {host} port 22: Operation timed out\n")
     sys.exit(255)
 if "update --yes" in script or "Tailscale update" in script:
@@ -452,6 +529,19 @@ elif host == "laptop" and "defaults write" in script:
     tailscale_auto_on()
 elif "RIVET_PW" in script and "SUDO_ASKPASS" not in script:
     password_check()
+elif host == "laptop" and "@@RIVET formulae" in script:
+    fix_look()
+elif host == "laptop" and "services restart" in script:
+    fix_step("fix-restart")
+elif host == "laptop" and "install --formula" in script:
+    fix_step("fix-install")
+elif host == "laptop" and "link --overwrite --dry-run" in script:
+    fix_step("fix-link")
+elif host == "laptop" and "var/log/" in script:
+    print("@@RIVET begin")
+    for n in ARGS:
+        print(f"@@RIVET log /opt/homebrew/var/log/{n}.log\nFATAL:  database files are incompatible with server")
+    print("@@RIVET end")
 elif host == "laptop" and "upgrade --cask" in script:
     brew_apply()
 elif host == "laptop" and "uninstall --cask" in script:
