@@ -131,9 +131,8 @@ idle CPU 0. The real collector is not in it (dnf5, flatpak, the network; 2.2 s t
   sent); `test_machines_apply.WriteCommands` pins every write line. apt needs passwordless sudo on
   the other box (`needs_you` otherwise); nothing on this PC escalates (`test_abuse.Privilege`).
   Tailscale is never updated (2026-12-27 c): on macOS `Tailscale update` answers "not supported on
-  this platform" and exits 0, so that path was removed, `plan()` refuses the row, and the read-only
-  row has no command: `manual` "Needs you at <label>", `self_installs` from one `defaults read`,
-  green unless a major version. After every update a
+  this platform" and exits 0, so that path was removed; `self_installs` comes from one
+  `defaults read` and decides whether there is a row at all (next note). After every update a
   read-only check (`after_check`: services still started, nothing missing, no broken links /
   dpkg consistent, no newly failed unit): a problem makes the row "Updated, but
   ..." in yellow and nothing is repaired or rolled back. `"hold_when_unwell": true` refuses while
@@ -141,6 +140,12 @@ idle CPU 0. The real collector is not in it (dnf5, flatpak, the network; 2.2 s t
   (after the local rows, before HA core) and are never in the safe set; Fix it is not offered.
   QA: `fake_ssh.py` stories (`FAKE_SSH_BREW` / `_APT` / `_AFTER`), selftest "other machines",
   e2e `other-machines-apply`.
+- Tailscale on a Mac (2026-12-27 f, `backend/machines_tailscale.py`): no row while the app updates
+  itself (`self_installs`), until it has been behind 14 days (`machines-tailscale.json`, advice like
+  machines-left.json); off + `"apply": true` = one button, `action: "turn_on"` (a setting, so never
+  ticked, batched or safe): one constant `defaults write`, judged by reading it back. NOT proven on a
+  real Mac: that the updater then installs by itself, which is what the 14 days are for.
+  QA: `fake_ssh.py` `FAKE_SSH_TS`, e2e `other-machines-tailscale`.
 - What could not be updated on another machine (2026-12-27 e, `backend/machines_left.py`): after a
   Homebrew / apt run rivet-apply writes `machines-left.json` (machine, thing, package: the version
   tried, one plain reason, when) from what the second read says is still behind. The collector marks

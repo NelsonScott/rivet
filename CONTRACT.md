@@ -1,5 +1,14 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-27 (f): a Mac's Tailscale is left alone while it updates itself, and one button
+> makes it do so (all additive; `backend/machines_tailscale.py`).** Why: Rivet cannot update the Mac
+> app, so its row was a "Needs you at <label>" nobody needed. With the app's own automatic updates on
+> there is no row until it has been behind for 14 days; then it is back, yellow, and says so
+> (`behind_days`). With them off, a machine with `"apply": true` offers one button (`action:
+> "turn_on"`, `button`): one constant `defaults write` as the user, read back; result `turned_on`, the
+> row goes. With apply off the row is as in (c). New file `STATE_DIR/machines-tailscale.json`. See
+> "Tailscale on a Mac" under Other machines.
+
 > **Changed 2026-12-27 (e): Rivet remembers what it could not update on another machine and stops
 > offering it (all additive; `backend/machines_left.py`).** The first real run (a Mac, 174 Homebrew
 > packages, 171 went in) left three that can never go in from here: a formula Homebrew disabled, a
@@ -1064,7 +1073,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   apply `badge` (`restart | security`), `summary` (the text shown where a version would be, e.g.
   "174 packages"), `count`, `members` (`[{name, installed, latest, severity, leaf?, cask?, security?,
   core?, suite?, stuck?}]`, 400 at most), `stuck_count`, `manual` (words shown where a button would be), `as_of`,
-  `self_handled`, `restart`, `via_tailscale`, `self_installs`, `list_at`. `what` / `used_by` are written by machines.py
+  `self_handled`, `restart`, `via_tailscale`, `self_installs`, `behind_days`, `button`, `list_at`. `what` / `used_by` are written by machines.py
   and never asked of the model (`know.needs_ai` is false for the source). `action` is `copy` (a
   command to run yourself, e.g. `ssh laptop /opt/homebrew/bin/brew upgrade`) or null; `update` only
   on a machine whose config entry says `"apply": true` (see "Applying" below), and even then no row
@@ -1077,8 +1086,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
 - **Rows and colours, Mac.** `tailscale` (standalone app older than the feed's `MacZipsVersion`):
   green on a patch or minor, yellow on a major version. Since 2026-12-27 c the row has no `command`
   and no button (`action: null`, `manual: "Needs you at <label>"`): the Mac app has no update
-  command. `self_installs: true` when the read said `auto=1` (reason: "Tailscale is set to install
-  its own updates on <label> and has not yet; opening its menu there starts it."), else false
+  command. `self_installs: true` when the read said `auto=1` (since (f) that is no row at all for
+  14 days, see "Tailscale on a Mac"), else false
   (`auto=0`, empty or no such line; reason: "The Mac app has no update command. At <label>: the
   Tailscale icon in the menu bar, Settings, turn on Automatically install updates, or pick the
   update there."). `via_tailscale` (`ssh -G <host>` resolves to a tailnet address or a `.ts.net`
@@ -1133,7 +1142,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       member is among them.
     A member name that does not match `^[A-Za-z0-9][A-Za-z0-9._+@/:-]{0,127}$` (no leading dash, no
     shell character), or a row with more packages than `members` lists, keeps `copy`.
-  - **Never.** `tailscale` (2026-12-27 c: "<name>: the Mac app has no update command; it updates
+  - **Never.** An update of `tailscale` (its one setting is (f), below; 2026-12-27 c: "<name>: the Mac app has no update command; it updates
     from its own menu at <label>."), `su-*` rows (macOS, Command Line Tools: "Needs you at <label>"),
     `softwareupdate`, `restart`, `self-update`, `dpkg`, `_host`, `_config`. No code path restarts or shuts down another
     machine. `rivet-apply` ends these `refused`, exit 2, having started nothing.
@@ -1224,6 +1233,32 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       (Homebrew disabled it)." (no brackets when no reason was given). `rivet-apply` on such a row
       is `refused`. A Debian box that installs its packages itself keeps "Installs itself
       tonight".
+  - **Tailscale on a Mac (2026-12-27 f, `machines_tailscale.py`).** The Mac app updates through its
+    own updater, so a row is shown only when somebody can do something about it.
+    - *Updates itself (`auto=1`) and behind:* no row, so nothing counts it (the group's number,
+      `counts`, `sources[].stale`, `machines[].rows`), for the first 14 days. Since when is kept in
+      `STATE_DIR/machines-tailscale.json`: `{"<machine id>": {"since": "<iso>", "installed":
+      "<version>"}}`. The clock starts at the first check that finds the app behind AND set to update
+      itself; a newer version appearing does not restart it; being current or automatic updates being
+      off clears it; an installed version that moved on starts a new one (the updater works). A feed
+      that cannot be read leaves it alone (and is a failed row, as before). A missing, broken or
+      future-dated memory means "since now".
+    - *Still behind after 14 days:* the row is back, yellow, `behind_days: N`, `manual: "Needs you at
+      <label>"`, reason "<label> is set to update Tailscale by itself and has not for N days. Its menu
+      there has the update."
+    - *Does not update itself:* with apply off, the row of (c). With apply on: `action: "turn_on"`,
+      `button: "Turn on automatic updates"`, `does` the one command, no `manual`, no confirmation.
+      `rivet-apply --other-update machine:<id>:tailscale` runs `machines_tailscale.AUTO_ON_SCRIPT`:
+      `defaults write io.tailscale.ipn.macsys SUAutomaticallyUpdate -bool true` as the user, then
+      `defaults read` of the same key in the same session. Only a `1` read back is success: result
+      `turned_on` (exit 0, "Tailscale now updates itself on <label>."), `item: null`, `removed: true`,
+      the row leaves state.json. Anything else is `failed` and the button stays. Refused (exit 2,
+      nothing sent) for every other row, a machine that is not a Mac, apply off, a kept row, a held
+      machine.
+    - `turn_on` is not `update`: no checkbox, never in a ticked batch, never in the safe set.
+    - *App Store build:* no row; the App Store updates it.
+    - While the Mac does not answer, a kept row has no button; a kept row that says the app updates
+      itself and carries no `behind_days` (written before this change) is dropped.
   - **Hold while this PC is unwell.** A machine entry may carry `"hold_when_unwell": true` (bool
     only; `elsewhere.machines[].hold_when_unwell`): for the box that watches this PC. Its Update is
     then refused, and the page shows no Update button or checkbox and this sentence as the row's
@@ -1240,7 +1275,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     machine row: no Claude run against another machine.
   - **Privilege.** Nothing escalates on this PC. The word `sudo` exists only inside `APT_SCRIPT`'s
     text (`test_abuse.Privilege`); `test_machines_apply.WriteCommands` pins the complete list of
-    write commands the six scripts may start (five lines) and that the three check scripts start
+    write commands the scripts may start and that the check scripts start
     none, and `test_machines.ReadOnly` still covers the two read scripts.
   - **UI.** **Update** on those rows (title = the commands). A row with `confirm` opens
     `.ew-confirm.ew-machine-confirm` first: what and where, the reason line, `.cmd` with the exact
@@ -1260,7 +1295,9 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   after-check and what it says when it could not run, the write-command pin), selftest "other
   machines", e2e `other-machines-apply` (apply on for the fake laptop: Update buttons and
   checkboxes, the confirmation, a Homebrew run with an app macOS refuses, a held machine, an apt
-  run that leaves a failed unit; Tailscale with no Update, no Copy and no checkbox).
+  run that leaves a failed unit; no Tailscale row, it updates itself).
+  `backend/tests/test_machines_tailscale.py` and e2e `other-machines-tailscale` (2026-12-27 f: the button, the
+  row gone, still gone at the next check, back in yellow after 15 days).
 
 **Shell extension.** Unchanged and must stay so: it reads `groups`/`summary`, and `elsewhere` is
 neither, so Other software can never inflate the top-bar badge. (There is no flag for counting it; one
