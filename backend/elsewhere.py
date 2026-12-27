@@ -92,8 +92,9 @@ class Ctx:
     """What a collector may touch: subprocesses, HTTP, the environment. Tests swap it."""
 
     def __init__(self, *, deadline: float | None = None, env: dict | None = None,
-                 ha_env_file: Path | None | bool = True):
+                 ha_env_file: Path | None | bool = True, prev: dict | None = None):
         self.deadline = deadline
+        self.prev = prev              # the previous `elsewhere` object (machines.py carries rows)
         self.env = os.environ if env is None else env
         self.desc: dict = {}          # name -> registry description, filled by the lookups
         # ~/.config/rivet/ha.env is read only for the real environment: a test's env dict
@@ -1243,6 +1244,13 @@ def collect_appimage(ctx: Ctx, app_dir: Path | None = None) -> dict:
     return result("cant_check", checked=len(files), items=items)
 
 
+# --------------------------------------------------------------------------- other machines
+def collect_machines(ctx: Ctx) -> dict:
+    """The other boxes in ~/.config/rivet/machines.json, read over ssh (2026-12-27, machines.py)."""
+    import machines
+    return machines.collect(ctx)
+
+
 # --------------------------------------------------------------------------- registry
 # (id, title, function, timeout s, min interval s: reuse the previous result when it is
 # younger than this, e.g. container registries rate-limit anonymous manifest reads)
@@ -1255,6 +1263,8 @@ REGISTRY = [
     ("podman", "Containers", collect_podman, DEFAULT_TIMEOUT, 6 * 3600),
     ("gnome-ext", "GNOME extensions", collect_gnome_ext, DEFAULT_TIMEOUT, 0),
     ("appimage", "AppImages", collect_appimage, DEFAULT_TIMEOUT, 0),
+    # softwareupdate on a Mac asks Apple and takes its time; the thread never holds up dnf
+    ("machine", "Other machines", collect_machines, 45.0, 0),
 ]
 TITLES = {r[0]: r[1] for r in REGISTRY}
 
@@ -1282,12 +1292,12 @@ def _reuse(prev: dict | None, sid: str, min_interval: float) -> tuple[dict, list
     return src, [i for i in prev.get("items") or [] if i.get("source") == sid]
 
 
-def run_one(sid: str, fn, timeout: float, env=None) -> tuple[dict, float]:
+def run_one(sid: str, fn, timeout: float, env=None, prev: dict | None = None) -> tuple[dict, float]:
     """Run one collector on a daemon thread with a hard deadline: a hung network call
     never holds up the others or the process exit."""
     box: dict = {}
     t0 = time.monotonic()
-    ctx = Ctx(deadline=t0 + timeout, env=env)
+    ctx = Ctx(deadline=t0 + timeout, env=env, prev=prev)
 
     def target():
         try:
@@ -1335,12 +1345,12 @@ def collect(prev: dict | None = None, *, only: list[str] | None = None, env=None
         if hit:
             reused[sid] = hit
             return
-        results[sid] = run_one(sid, fn, timeout, env)
+        results[sid] = run_one(sid, fn, timeout, env, prev)
 
     with ThreadPoolExecutor(max_workers=len(reg) or 1) as ex:
         list(ex.map(one, reg))
 
-    sources, items = [], []
+    sources, items, machines = [], [], None
     for sid, title, *_ in reg:
         if sid in reused:
             src, rows = reused[sid]
@@ -1349,6 +1359,8 @@ def collect(prev: dict | None = None, *, only: list[str] | None = None, env=None
             continue
         r, dt = results[sid]
         rows = list(r.get("items") or [])
+        if isinstance(r.get("machines"), list):
+            machines = r["machines"]
         if r["status"] == "failed" or (r["status"] == "cant_check" and not rows):
             rows.insert(0, _source_row(sid, title, r))
         sources.append({
@@ -1370,6 +1382,7 @@ def collect(prev: dict | None = None, *, only: list[str] | None = None, env=None
         decide_action(i)
     items.sort(key=sort_key)
     return {
+        **({"machines": machines} if machines is not None else {}),
         "checked_at": now_iso(),
         "duration_ms": int((time.monotonic() - t0) * 1000),
         "counts": {

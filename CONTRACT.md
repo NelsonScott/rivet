@@ -1,5 +1,13 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-27: Other machines, read-only (all additive; `backend/machines.py`).** Other
+> software gains a source `machine`: the boxes listed in `~/.config/rivet/machines.json` are read over
+> ssh on every check (one fixed script per machine, key-based login only, no root, nothing installed).
+> New rows `source: "machine"` with `machine`, `risk`, `reason`, and for Homebrew / apt ONE row with
+> `members`; new top-level `elsewhere.machines` (one entry per machine: reachable or not, its system,
+> one status line). The UI shows one group per machine. No bridge command, no rivet-apply path: a
+> machine row's `action` is `copy` or null. See "Other machines" under Other software.
+
 > **Changed 2026-12-24: the list never waits for the model (no format change).** With `ai_triage` on,
 > `rivet-collect` writes state.json (`status: "ok"`) as soon as the sources answered; rows the model has
 > not rated yet carry the deterministic colour and line. When it answers, those rows' `verdict`,
@@ -958,6 +966,108 @@ supervisor and device firmware stay Open only (done by hand in Home Assistant).
 - **Demo / mock.** `--demo` and the page's mock play a canned core install (config check, backup,
   the expected restart, back on the new version). `app/ui/sample-state.json` carries a core row whose
   `core_check` was produced by the real ha_core.py on the canned notes (red: MQTT).
+
+**Other machines** (2026-12-27, `backend/machines.py`; read-only). Why: the owner's laptop ran an
+old VPN client for weeks and nothing said so; the boxes next to the PC age like the software on it.
+
+- **Config.** `~/.config/rivet/machines.json` (`RIVET_MACHINES_FILE` overrides):
+  `{"machines": [{"host": "laptop", "label": "MacBook", "kind": "mac"}, {"host":
+  "pi@raspberrypi.local", "label": "Pi", "kind": "debian"}]}` (a bare list works too; optional `id`).
+  `host` is what `ssh` takes (an alias from `~/.ssh/config`, or `user@host`; it must match
+  `^[A-Za-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9][A-Za-z0-9._-]*)?$`, so it can never be read as an option),
+  `kind` is `mac` or `debian`, 12 machines at most. No file: the source is `absent`, nothing shown.
+  An entry Rivet cannot use is skipped and named in one failed row `machine:_config`; a file that
+  does not parse fails the source (`machine:_source`). Nothing about any machine is in the repo.
+- **Reading.** Registry entry `("machine", "Other machines", …, 45 s, 0)`: every machine in parallel,
+  each ONE `ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o
+  ServerAliveCountMax=2 -o ClearAllForwardings=yes -o PermitLocalCommand=no -- <host> 'sh -c <script>'`
+  (`RIVET_SSH_BIN` replaces `ssh`), deadline 40 s for a Mac (softwareupdate asks Apple), 20 s for
+  Debian. The script is a constant per kind (`machines.MAC_SCRIPT`, `DEBIAN_SCRIPT`): it prints
+  `@@RIVET <section>` markers, fast sections first, so a run cut off at the deadline still yields the
+  sections it finished (the missing ones become `cant_check` rows). Nothing a machine says is ever put
+  on a command line. **It changes nothing there**: no sudo, no `apt update`, no `brew update`
+  (`HOMEBREW_NO_AUTO_UPDATE=1`), no install; `test_machines.ReadOnly` reads both scripts with a small
+  shell parser and allows only a fixed list of programs and first arguments. On this PC it starts
+  `ssh` and one GET of `https://pkgs.tailscale.com/stable/?mode=json`; nothing else.
+  - `mac`: `sw_vers`; the three automatic-update keys of
+    `/Library/Preferences/com.apple.SoftwareUpdate`; `/Applications/Tailscale.app` version and whether
+    it is the standalone build (no `_MASReceipt`); `brew` (PATH, else `/opt/homebrew/bin`,
+    `/usr/local/bin`): `brew leaves`, `brew outdated --json=v2`, and the age of its own package list
+    (newest of its API cache and `FETCH_HEAD`); `softwareupdate -l`, last.
+  - `debian`: `/etc/os-release`, `uname -r`, the device-tree model; `apt list --upgradable`; the
+    stamps in `/var/lib/apt/periodic`; `/var/run/reboot-required`; `/lib/modules`; `apt-config dump`
+    (periodic + Unattended-Upgrade origins and reboot settings); whether `apt-daily-upgrade.timer` is
+    enabled; the last 60 INFO/WARNING/ERROR lines of `unattended-upgrades.log`; `dpkg --audit`.
+- **Reachable or not.** ssh's own words decide: timed out / no route / refused / name not found (or
+  no answer by the deadline) = `unreachable`, which is normal for a laptop: ONE row
+  `machine:<id>:_host`, `status: "cant_check"`, `unreachable: true` ("did not answer over ssh (…):
+  asleep, lid closed or off the network. Last reached …"), and the machine's rows from the last time
+  it answered are kept with `as_of` (that time) for 7 days, so a closed lid does not empty its list.
+  `Permission denied` or an unknown / changed host key = `failed` (CHECK FAILED) with the one command
+  that fixes it (`ssh-copy-id <host>`, or `ssh <host>` once). Rivet never answers a host-key or
+  password question. One machine failing never affects another.
+- **state.json.** Rows are ordinary `elsewhere.items` rows with `source: "machine"`, `id`
+  `machine:<machine id>:<thing>`, plus `machine`, `machine_label`, `host`, **`risk`** (`green |
+  yellow | red`) and **`reason`** (one line, always present on a `status: "ok"` row), and where they
+  apply `badge` (`restart | security`), `summary` (the text shown where a version would be, e.g.
+  "174 packages"), `count`, `members` (`[{name, installed, latest, severity, leaf?, cask?, security?,
+  core?, suite?}]`, 400 at most), `manual` (words shown where a button would be), `as_of`,
+  `self_handled`, `restart`, `via_tailscale`, `list_at`. `what` / `used_by` are written by machines.py
+  and never asked of the model (`know.needs_ai` is false for the source). `action` is `copy` (a
+  command to run yourself, e.g. `ssh laptop /opt/homebrew/bin/brew upgrade`) or null; never `update`,
+  so no row is tickable, safe or runnable. New top-level
+  `elsewhere.machines: [{id, label, kind, host, status: "ok | unreachable | failed", os, model, note,
+  error, checked_at, reached_at, self_updating: {enabled, origins, reboot, reboot_time, last_run,
+  last_result} | {enabled, what}, rows, duration_ms}]`, in config order; absent when the source did
+  not run. `counts.stale` counts machine rows like any other; nothing reaches `summary`, `flags`, the
+  notification or the top-bar badge.
+- **Rows and colours, Mac.** `tailscale` (standalone app older than the feed's `MacZipsVersion`):
+  yellow when `ssh -G <host>` resolves to a tailnet address or a `.ts.net` name ("Rivet reaches it
+  through Tailscale: if this update goes wrong, it is out of reach until someone is at it"), or on a
+  major version; else green. The App Store build, or a current one: no row; the feed unreadable: a
+  failed row. `su-<name>` per `softwareupdate -l` entry: red + `badge: security` when the title says
+  Security (a Rapid Security Response), yellow + `badge: restart` when its action is restart, else
+  green; always `manual: "Needs you at <label>"` (it asks for that machine's password; never
+  installed remotely), and for macOS itself the reason says when macOS is set to install it by itself.
+  `brew`: ONE row, `summary` "N packages", members sorted yours first (`brew leaves` and casks), pinned
+  formulae left out; yellow when one you installed jumps a major version or when Homebrew's own list
+  is 14 days old or more (said first), else green; the reason gives the split ("174 behind: 38 you
+  installed, 130 dependencies, 6 apps.") and the list's age from 2 days.
+- **Rows and colours, Debian.** A box that patches itself and has nothing waiting has NO rows; its
+  entry's `note` says so ("Patches itself nightly (Debian, Debian security, Raspberry Pi), last run
+  today 06:55; restarts itself at 04:30 when an update asks"). `apt`: ONE row, members = the
+  upgradable packages. With unattended-upgrades on and the package lists newer than its last run:
+  green, "installs these itself at its next nightly run", `self_handled: true`, `manual: "Installs
+  itself tonight"`, no command (yellow when a kernel / firmware / libc / systemd / openssl package is
+  among them). Still waiting after a run that came after the lists: yellow, "the nightly run left
+  these" (a source it does not cover, or held back). A security-suite package left behind, or waiting
+  on a box that does not patch itself: red. `self-update`: red when unattended-upgrades is on but its
+  last real run (a `--dry-run` block in the log is ignored) ended with an ERROR or is more than 3
+  days old. `dpkg`: red when `dpkg --audit` reports anything. `restart`: yellow when
+  `/var/run/reboot-required` exists or `/lib/modules` holds a newer kernel of the running flavour
+  (shown as `installed → latest`); says whether the box restarts itself and when. Package lists
+  older than 3 days with nothing listed: `cant_check`, never "current".
+- **UI.** After This PC / Home Assistant / Containers, one `.ew-group.machine[data-group="m:<id>"]
+  [data-status]` per `elsewhere.machines` entry, in that order, shown even with no rows (`.ew-mempty`
+  "Nothing waiting."): its `.ew-sub-t` is the label and the count of `status: "ok"` rows, then
+  `.ew-mnote` = `os · note` (`.bad` when failed). Rows are ordinary `.ew-row`s sorted the unreachable
+  row first, then red, yellow, green: the badge's colour is the risk (`data-risk`), its word RESTART /
+  SECURITY / UPDATES (a counted row) / MAJOR / MINOR / PATCH / NEW VERSION / NEEDS A LOOK, or grey
+  UNREACHABLE; the hint line is `reason`; `.ew-asof` "as of 13:02" follows the version of a kept row;
+  where a button would be: **Copy**, or the `manual` words (`.ew-manual`). Never a checkbox, Update or
+  "Update the safe ones". The details add the colour and reason, the kept-since note and `.ew-members`
+  (one `.ew-mem` per package, yours bold with "you installed it", "app", "security", "restart"). The
+  filter also matches a member's name. A machine row whose machine is not in `elsewhere.machines`
+  lands in a group "Other machines" (`m:`).
+- **Not yet.** Applying anything on another machine (`brew upgrade`, `tailscale update`, `apt-get
+  install --only-upgrade`) is a later, separate change with its own contract entry; macOS itself and
+  anything that restarts a machine will stay with the person at it.
+- QA: `backend/tests/test_machines.py` (config, the read-only audit of both scripts, the ssh command
+  line, every row and colour above on canned answers, unreachable / carried rows / a week later /
+  refused key / host key, one machine blowing up, and the real subprocess path through
+  `backend/fixtures/fake_ssh.py`), `test_abuse.Privilege` (no escalation), e2e `other-machines`
+  (fake-collect runs the real machines.py through fake_ssh.py; groups, status lines, colours, the
+  Homebrew details, the filter, the strip, no Update anywhere, light + dark).
 
 **Shell extension.** Unchanged and must stay so: it reads `groups`/`summary`, and `elsewhere` is
 neither, so Other software can never inflate the top-bar badge. (There is no flag for counting it; one

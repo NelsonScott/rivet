@@ -15,6 +15,11 @@
  *               nothing, the first Remove fails (fake-apply's live re-check says no) with the reason
  *               and an Open in Home Assistant fallback, the second removes it and the row goes,
  *               also after the state.json push. qa-e2e.sh checks the bridge ran --other-remove.
+ *   other-machines (2026-12-27) Other machines, read-only: one group per machine after the built-in
+ *               ones, each with its status line; rows coloured by risk with a one-line reason; Homebrew
+ *               as ONE row with its packages in the details; a machine that patches itself shows
+ *               "Nothing waiting."; one that is off keeps its last rows ("as of"); a refused key is a
+ *               failed check. No row there has Update, Install or a checkbox. Light + dark.
  *   other-real  look only: THIS box's real state.json, never presses a button.
  *   other-fix   (2026-11-01) containers OFF (the default): no Containers section, no podman row,
  *               the Preferences toggle; then Alexa Media Player fails the way it did on 2026-11-01,
@@ -59,8 +64,17 @@
     const items = ((doc.elsewhere && doc.elsewhere.items) || []).filter(i => st().settings.show_containers || i.source !== 'podman');
     const groups = qa('.ew-group').map(g => g.dataset.group);
     check(st().settings.show_containers || (!groups.includes('containers') && !q('.ew-row[data-id^="podman:"]')), 'containers off: no Containers section, no podman row');
-    check(groups.join(',') === ['pc', 'ha', 'containers'].filter(g => groups.includes(g)).join(','), 'groups in the order This PC, Home Assistant, Containers (' + groups + ')');
-    check(qa('.ew-sub-t').every(h => /^(This PC|Home Assistant|Containers)\d+$/.test(txt('.ew-sub-t', h.parentNode))), 'each group has its sub-heading with a count');
+    // Other machines (2026-12-27): one group per machine, after the built-in ones, in config order
+    const builtin = groups.filter(g => !/^m:/.test(g)), mach = groups.filter(g => /^m:/.test(g));
+    check(builtin.join(',') === ['pc', 'ha', 'containers'].filter(g => groups.includes(g)).join(','), 'groups in the order This PC, Home Assistant, Containers (' + groups + ')');
+    check(groups.join(',') === builtin.concat(mach).join(','), 'machine groups come after the built-in ones');
+    const ms = (doc.elsewhere && doc.elsewhere.machines) || [];
+    check(mach.filter(g => g !== 'm:').join(',') === ms.map(m => 'm:' + m.id).join(','), 'one group per machine, in the order of machines.json (' + mach + ')');
+    check(qa('.ew-group:not(.machine) .ew-sub-t').filter(h => h.closest('.ew-group').dataset.group !== 'm:').every(h => /^(This PC|Home Assistant|Containers)\d+$/.test(txt('.ew-sub-t', h.parentNode))), 'each group has its sub-heading with a count');
+    check(qa('.ew-group.machine').every(g => /\d+$/.test(txt('.ew-sub-t', g)) && !!g.querySelector('.ew-mnote')), 'each machine has its name, a count and a status line');
+    // read-only (2026-12-27): nothing in a machine group can be run from Rivet
+    check(qa('.ew-group[data-group^="m:"] .ew-row').every(r => !r.querySelector('.cb') && !r.querySelector('[data-action="ew-update"]') && !/^(update|ha_install)$/.test(r.dataset.act)), 'no machine row has Update, Install or a checkbox');
+    check(qa('.ew-group[data-group^="m:"] .ew-bulk').length === 0, 'no "Update the safe ones" on a machine');
     check(qa('.ew-row').length === items.length, 'one row per elsewhere item (' + qa('.ew-row').length + '/' + items.length + ')');
     check(qa('.ew-row .risk').length === 0, 'no severity dot on any Other-software row');
     check(qa('.ew-row').every(r => r.querySelectorAll('.badge').length === (r.dataset.status === 'rebuilt' ? 0 : 1)), 'every row carries exactly one badge (a rebuilt image none)');
@@ -72,6 +86,7 @@
     check(qa('.ew-row').every(r => !r.querySelector('.ew-what, .ew-used')), 'what it is / used by are not in the collapsed rows');
     check(qa('.ew-row').every(r => r.querySelectorAll('.ew-hint').length <= 1 && (!r.querySelector('.ew-hint') || r.querySelector('.ew-hint').scrollHeight <= 22)), 'at most one hint per row, one line high');
     for (const g of qa('.ew-group')) {
+      if (/^m:/.test(g.dataset.group)) continue;      // a machine's rows are in risk order (red, yellow, green)
       const ranks = [...g.querySelectorAll('.ew-row')].filter(r => r.dataset.status === 'ok').map(r => SEV[r.dataset.severity]);
       check(ranks.every((x, i) => !i || ranks[i - 1] <= x), g.dataset.group + ': stale rows sorted major, minor, patch, unknown (' + ranks + ')');
     }
@@ -514,6 +529,75 @@
     until(() => !q('.toast'), 'the toast clears');
   }
 
+  if (SC === 'other-machines') {
+    const grp = (id) => q(`.ew-group[data-group="m:${id}"]`);
+    const BREW = 'machine:laptop:brew', TS = 'machine:laptop:tailscale', MACOS = 'machine:laptop:su-macos', CLT = 'machine:laptop:su-command-line-tools-for-xcode';
+    const body = () => {
+      dumpRows();
+      shapeChecks(st().doc);
+      qa('.ew-group.machine').forEach(g => log('  machine: ' + txt('.ew-sub-t', g) + ' | ' + txt('.ew-mnote', g)));
+      // the Mac
+      check(/^MacBook4$/.test(txt('.ew-sub-t', grp('laptop'))), 'MacBook: 4 things waiting');
+      check(/^macOS 27\.2\.1 · macOS installs its own updates overnight$/.test(txt('.ew-mnote', grp('laptop'))), 'MacBook status line: its system and who updates it');
+      check(txt('.ver', row(TS)) === '1.90.2 → 1.90.8' && txt('.badge', row(TS)) === 'PATCH' && row(TS).querySelector('.badge.minor'), 'Tailscale: a patch, but yellow');
+      check(/reaches MacBook through Tailscale/.test(txt('.ew-hint', row(TS))), 'Tailscale says why it is yellow (ssh rides on it)');
+      check(btnText(TS) === 'Copy' && row(TS).querySelector('.ew-copy').dataset.text === 'ssh laptop /Applications/Tailscale.app/Contents/MacOS/Tailscale update --yes', 'Tailscale: Copy the command, nothing runs');
+      check(txt('.ver', row(MACOS)) === '27.2.1 → 27.3.1' && txt('.badge', row(MACOS)) === 'RESTART' && row(MACOS).querySelector('.badge.minor'), 'macOS: RESTART, yellow');
+      check(txt('.ew-manual', row(MACOS)) === 'Needs you at MacBook' && !row(MACOS).querySelector('.ew-btn .btn'), 'macOS has no button: "Needs you at MacBook"');
+      check(txt('.ver', row(CLT)) === '27.3' && row(CLT).querySelector('.badge.patch') && /No restart/.test(txt('.ew-hint', row(CLT))), 'Command Line Tools: green, no restart');
+      check(txt('.name', row(BREW)) === 'Homebrew' && txt('.ver', row(BREW)) === '9 packages' && txt('.badge', row(BREW)) === 'UPDATES', 'Homebrew is ONE row: "9 packages"');
+      check(/1 major jump among the ones you installed \(ffmpeg 7 → 9\)\. 9 behind: 4 you installed, 4 dependencies, 1 app\./.test(txt('.ew-hint', row(BREW))), 'Homebrew reason: the major jump, then the split');
+      const order = [...grp('laptop').querySelectorAll('.ew-row')].map(r => (r.querySelector('.badge') || {}).dataset.risk);
+      check(order.join(',') === 'yellow,yellow,yellow,green', 'MacBook rows in risk order (' + order + ')');
+      // the Pi looks after itself
+      check(/^Pi0$/.test(txt('.ew-sub-t', grp('pi'))) && txt('.ew-mempty', grp('pi')) === 'Nothing waiting.' && !grp('pi').querySelector('.ew-row'), 'Pi: no rows, "Nothing waiting."');
+      check(/^Debian 13 · Patches itself nightly \(Debian, Debian security, Raspberry Pi\), last run today \d\d:\d\d; restarts itself at 04:30 when an update asks$/.test(txt('.ew-mnote', grp('pi'))), 'Pi status line: patches itself, last run, restart rule');
+      // the NAS is off: grey row first, what it had an hour ago stays, marked
+      const nas = [...grp('nas').querySelectorAll('.ew-row')];
+      check(nas.length === 2 && txt('.badge', nas[0]) === 'UNREACHABLE' && nas[0].querySelector('.badge.grey'), 'NAS: a grey UNREACHABLE row first');
+      check(/did not answer over ssh \(connect to host nas port 22: No route to host\).*Last reached today/.test(txt('.ew-hint', nas[0])), 'the unreachable row says what ssh said and when it last answered');
+      check(/^2 packagesas of \d\d:\d\d$/.test(txt('.ver', nas[1])) && !!nas[1].querySelector('.ew-asof'), 'its apt row from an hour ago stays, marked "as of"');
+      check(/^Debian 13 · Not reachable \(asleep or off the network\), last reached today/.test(txt('.ew-mnote', grp('nas'))), 'NAS status line says it is not reachable');
+      // a refused key is a failure, with the fix
+      const bk = grp('backup-vault').querySelector('.ew-row');
+      check(txt('.badge', bk) === 'CHECK FAILED' && /ssh-copy-id backup@vault/.test(txt('.ew-hint', bk)) && grp('backup-vault').querySelector('.ew-mnote.bad'), 'Backup box: CHECK FAILED with the command that fixes it');
+      // the rest of Rivet does not count machines as system updates
+      check(st().doc.summary.total === (st().doc.groups || []).filter(g => g.id !== 'held').reduce((n, g) => n + g.items.length, 0), 'summary.total is still dnf + Flatpak + firmware only');
+      check(!/elsewhere|undefined|null|NaN/.test(grp('laptop').innerText + grp('pi').innerText + grp('nas').innerText), 'no stray undefined / null in the machine groups');
+      scrollTo(grp('laptop'), 70);
+    };
+    then(body, 4);
+    then(() => shot('machines-' + theme()), 8);
+    then(() => { row(BREW).click(); }, 4);
+    then(() => {
+      const ex = q(`.ew-expand[data-id="${BREW}"]`);
+      check(!!ex, 'the Homebrew row opens');
+      const mem = [...ex.querySelectorAll('.ew-mem')];
+      check(mem.length === 9 && txt('.n', mem[0]) === 'ffmpeg' && mem[0].classList.contains('lead') && /you installed it/.test(txt('.t', mem[0])), 'its details list the 9 packages, the ones you installed first');
+      check(/app/.test(mem.map(m => txt('.t', m)).join(' ')) && mem.filter(m => !m.classList.contains('lead')).length === 4, '4 dependencies are listed, quieter; the app is tagged');
+      check(/Rivet only reads other machines for now/.test(ex.innerText) && /ssh laptop \/opt\/homebrew\/bin\/brew upgrade/.test(ex.innerText), 'WHAT TO DO: read-only for now, with the command to run yourself');
+      check(/Yellow/.test(txt('.ew-mach .lbl', ex)), 'the details name the colour and the reason');
+      scrollTo(row(BREW), 70);
+    }, 4);
+    then(() => shot('machines-brew-' + theme()), 8);
+    then(() => { row(BREW).click(); }, 3);
+    // the filter finds a package inside the Homebrew row
+    then(() => { const i = q('#search') || q('input[type="search"]') || q('.search input'); if (i) { i.value = 'ripgrep'; i.dispatchEvent(new Event('input', { bubbles: true })); } else log('no search box on this screen'); }, 4);
+    then(() => { const i = q('#search') || q('input[type="search"]') || q('.search input'); if (i) { check(!!row(BREW) && !row(MACOS), 'filter "ripgrep": the Homebrew row stays, macOS goes'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); } }, 4);
+    toggleTheme();
+    then(() => { scrollTo(grp('laptop'), 70); }, 3);
+    then(() => shot('machines-' + theme()), 8);
+    // nothing pending in dnf / Flatpak: the strip counts the machine rows with the rest
+    then(() => { push(nothingPending); if (lister()) lister().scrollTop = 0; }, 3);
+    then(() => {
+      log('strip: "' + txt('.st-line') + '"');
+      const stale = st().doc.elsewhere.items.filter(i => i.status === 'ok' && (st().settings.show_containers || i.source !== 'podman')).length;
+      check(new RegExp(stale + ' other updates').test(txt('.st-line')), 'the strip counts machine rows among the other updates (' + stale + ')');
+      check(!!grp('pi'), 'the machine groups are on the nothing-pending screen too');
+      shot('machines-strip-' + theme());
+    }, 8);
+  }
+
   if (SC === 'other-real') {
     // the real state.json of this box: look only, never press a button
     then(() => {
@@ -528,7 +612,12 @@
     then(() => shot('real-other-' + theme()), 8);
     then(() => { const l = lister(); if (l) l.scrollTop += 560; }, 3);
     then(() => shot('real-other-more-' + theme()), 8);
+    // Other machines on this box (2026-12-27), when machines.json lists any
+    then(() => { const g = q('.ew-group.machine'); if (g) { qa('.ew-group.machine').forEach(x => log('  machine: ' + txt('.ew-sub-t', x) + ' | ' + txt('.ew-mnote', x))); scrollTo(g, 70); } }, 3);
+    then(() => { if (q('.ew-group.machine')) shot('real-machines-' + theme()); }, 8);
     toggleTheme();
+    then(() => { const g = q('.ew-group.machine'); if (g) scrollTo(g, 70); }, 3);
+    then(() => { if (q('.ew-group.machine')) shot('real-machines-' + theme()); }, 8);
     then(() => { if (lister()) lister().scrollTop = 0; }, 3);
     then(() => shot('real-' + theme()), 8);
     then(() => { scrollTo(q('.ew-h'), 10); }, 3);
