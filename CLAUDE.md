@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 550 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 574 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -186,6 +186,11 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   has Update, always with the Mac's password; one label, one quoted argument. `softwareupdate` exits 0
   for things it did not do, so its `--history` and its list decide. NOT proven on a real Mac.
   QA: `FAKE_SSH_SU` stories, `test_machines_apple`, e2e `other-machines-apple`.
+- macOS itself on a Mac (2026-12-27 k, `backend/machines_macos.py`): `action: "restart_update"`, the only
+  thing that restarts another machine; always confirmed, never ticked. The run ends `restarting` and
+  `machines-restart.json` lets the next checks say restarting / at its login screen / back on X. The owner's
+  password goes to `--stdinpass` WITHOUT a newline. No "tonight" (it would keep the password for hours).
+  NOT proven on a real Mac. QA: `FAKE_SSH_MACOS`, `test_machines_macos`, e2e `other-machines-apple`.
 - Homebrew packages that can only be removed (2026-12-27 g, `backend/machines_remove.py`): a leftover
   (behind or disabled, installed as a dependency, unused) goes with the row's Update, alone it is
   "Clean up"; a package of yours Homebrew disabled gets Remove (`--other-remove machine:<id>:brew

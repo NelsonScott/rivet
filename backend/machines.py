@@ -68,6 +68,8 @@ s auto
 for k in AutomaticDownload AutomaticallyInstallMacOSUpdates CriticalUpdateInstall; do
   printf "%s=" $k; defaults read /Library/Preferences/com.apple.SoftwareUpdate $k 2>/dev/null || echo
 done
+s power
+pmset -g batt 2>/dev/null | head -n 1; sysctl -n kern.boottime 2>/dev/null; stat -f %Su /dev/console 2>/dev/null
 s tailscale
 T=/Applications/Tailscale.app/Contents
 if [ -x "$T/MacOS/Tailscale" ]; then
@@ -378,6 +380,7 @@ def mac_auto(lines: list) -> dict:
 
 
 def rows_mac(E, ctx, m: dict, sec: dict, *, tailnet: bool, now: float) -> tuple[list, dict]:
+    import machines_macos
     import machines_tailscale
     os_l = sec.get("os") or []
     osver = os_l[0].strip() if os_l else None
@@ -430,6 +433,7 @@ def rows_mac(E, ctx, m: dict, sec: dict, *, tailnet: bool, now: float) -> tuple[
                                    f"softwareupdate gave no list ({said[:120] or 'no output'}).")))
         for u in ups or []:
             r = row_softwareupdate(E, m, u, osver, auto)
+            r["apple"].update(auto=auto["install"], battery=machines_macos.power(sec)["battery"])
             if any(x["id"] == r["id"] for x in rows):       # two versions on offer: one row each (2026-12-27 k)
                 r["id"] += "-" + slug(u["version"] or u["label"])
             rows.append(r)
@@ -843,6 +847,7 @@ def carried(prev_rows: list, m: dict, now: float) -> list:
 
 def check_one(E, ctx, ssh: str, m: dict, prev: dict | None, now: float | None = None) -> tuple[list, dict]:
     """One machine -> (rows, its entry in elsewhere.machines). Never raises."""
+    import machines_macos
     now = time.time() if now is None else now
     t0 = time.monotonic()
     deadline = min(DEADLINE_S[m["kind"]], ctx.left(DEADLINE_S[m["kind"]]))
@@ -856,11 +861,14 @@ def check_one(E, ctx, ssh: str, m: dict, prev: dict | None, now: float | None = 
         cp = ctx.run(ssh_argv(ssh, m["host"], script_for(m["kind"], ctx.env)), timeout=deadline)
         sec = split_sections(cp.stdout or "")
         status, why = classify(cp.returncode, cp.stderr or "", sec, m["host"], deadline)
+        away = machines_macos.away(m, status, why, now)         # 2026-12-27 k: it restarts because Rivet asked it to
+        status = "unreachable" if away else status
         if status == "ok":
             if m["kind"] == "mac":
                 rows, info = rows_mac(E, ctx, m, sec, tailnet=via_tailscale(ctx, ssh, m["host"]), now=now)
             else:
                 rows, info = rows_debian(E, m, sec, now=now)
+            machines_macos.back(E, m, rows, info, sec, now)
             entry.update(info, reached_at=now_iso())
             if m.get("apply") is True:
                 import machines_apply
@@ -878,6 +886,8 @@ def check_one(E, ctx, ssh: str, m: dict, prev: dict | None, now: float | None = 
                                 reason="", unreachable=True, what=None,
                                 hint=f"{m['label']} did not answer over ssh ({why}): asleep, lid closed or "
                                      f"off the network.{last}"))
+            if away:
+                machines_macos.say_away(rows, entry, away)
         else:
             rows = [mrow(E, m, "_host", m["label"], None, None, status="failed", risk="yellow", reason="",
                          what=None, ssh_said=ssh_said(cp.stderr) or None,

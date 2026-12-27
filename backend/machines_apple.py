@@ -4,6 +4,7 @@ Added 2026-12-27 (k); see CONTRACT.md "Other machines", "Apple's updates on a Ma
 "apply": true, one update at a time, by the label `softwareupdate -l` gave at the last check:
 
     no restart (Command Line Tools, Safari)   `softwareupdate --install <label>` as root there
+    macOS itself                              machines_macos.py
 
 How softwareupdate asks for permission (its man page on macOS 27, and the sources in the contract): every
 command but --list wants root. macOS itself wants, on Apple silicon, an owner's password as well; the
@@ -64,8 +65,11 @@ def shown(label: str) -> str:
 
 def plan(it: dict, *, password: bool = False) -> dict:
     """machines_apply.plan() for a `su-` row: the same answer, or Refused."""
+    import machines_macos as MM
     name, label = it.get("name") or it.get("id"), it.get("machine_label") or "that machine"
     a = it.get("apple") if isinstance(it.get("apple"), dict) else None
+    if a is not None and MM.wants(it):                      # macOS itself: installs AND restarts, asks first
+        return MM.plan(it, password=password)
     if a is None or a.get("restart") is not False:          # unknown counts as "it restarts"
         raise Refused(f"{name}: Apple's updates are installed at {label}, never from Rivet, when they restart it.")
     if it.get("status") != "ok":
@@ -89,7 +93,7 @@ def offered(it: dict) -> None:
 
 def old_news(it: dict, m: dict) -> None:
     """A row kept from the last time the machine answered: no button, and it says what it waits for."""
-    if isinstance(it.get("apple"), dict) and not it.get("manual"):
+    if isinstance(it.get("apple"), dict) and not str(it.get("manual") or "").startswith("Needs you"):
         it["manual"] = f"Waits for {m['label']}"
 
 
@@ -132,7 +136,7 @@ def install(em, it: dict, m: dict, ssh: str) -> int:
     import machines_apply as MA
     a, name, label = it["apple"], it["name"], m["label"]
     what = f"{name} {it.get('latest') or ''}".strip()
-    em.emit(MA.STEP, "start", 0, f"Installing {what} on {label}. This takes a few minutes…", f"{m['host']} $ {shown(a['label'])}")
+    em.emit(MA.STEP, "start", 0, f"Installing {what} on {label}. This takes a few minutes…", f"{label} $ {shown(a['label'])}")
     res = MA.remote(Steps(em, name), ssh, m["host"], INSTALL_SCRIPT, [a["label"]], INSTALL_TIMEOUT_S)
     if not res["began"]:
         return MA._fail(em, it, MA.not_sent(res, m, INSTALL_TIMEOUT_S))

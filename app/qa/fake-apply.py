@@ -198,7 +198,7 @@ if _mrow and _mrow[0].startswith("machine:"):
     if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-password":    # 2026-12-27 h: the right one is FAKE_SSH_PASSWORD
         env.update(FAKE_SSH_AFTER="", FAKE_SSH_APT="nosudo")
     if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-apple":        # 2026-12-27 k
-        env.update(FAKE_SSH_AFTER="", FAKE_SSH_BREW="ok")
+        env.update(FAKE_SSH_AFTER="", FAKE_SSH_BREW="ok", FAKE_SSH_MACOS="nologin")
     if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-remove":       # 2026-12-27 g; the app asks for the password (h)
         env.update(FAKE_SSH_OLD="leftover,rar,only", FAKE_SSH_REMOVE="caskpassword")
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)

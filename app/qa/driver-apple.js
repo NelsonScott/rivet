@@ -1,5 +1,6 @@
 /* Driver for qa-e2e.sh other-machines-apple (2026-12-27 k): Apple's own updates on a Mac.
  * Command Line Tools (no restart): Update, the password box, the run in the row, updated.
+ * macOS itself: Install and restart, the confirmation, the run, RESTARTING, away at the next check, back.
  * The REAL rivet-apply with fixtures/fake_ssh.py; qa-e2e.sh checks what the "Mac" saw and that the
  * password is in no file. Light + dark. */
 (function () {
@@ -44,10 +45,53 @@
     check(!btn(CLT), 'no button any more');
   });
   both(shot, 'apple-clt-done');
+
+  // --- macOS itself: one confirmation, the password, the run, the restart; then the next checks
+  const ask = () => q('.ew-restart-update-confirm'), go = () => ask() && ask().querySelector('[data-action="ew-go"]');
+  const checkedAt = () => ((st().doc.elsewhere.machines || []).find(m => m.id === 'laptop') || {}).checked_at;
+  const refresh = () => { was = checkedAt(); q('[data-action="check-now"]').click(); };
+  const checked = () => checkedAt() !== was;
+  let was = null;
+  then(() => {
+    check(btn(MACOS) && btn(MACOS).textContent === 'Install and restart' && !row(MACOS).querySelector('.cb[data-action]'), 'macOS: Install and restart, and no checkbox');
+    btn(MACOS).click();
+  });
+  then(() => {
+    log('confirm: ' + txt('.ew-restart-update-confirm'));
+    check(go() && !runOf(MACOS), 'it asks first, nothing runs');
+    check([/Save your work there first/, /about 10 minutes/, /login screen/].every(r => r.test(txt('.ew-restart-update-confirm'))), 'it says: restarts, how long, the login screen');
+    show(MACOS);
+  }, 4);
+  both(shot, 'apple-macos-confirm');
+  then(() => go().click());
+  then(() => { check(/Waiting for the password of MacBook/.test(txt('.st', runOf(MACOS) || document)), 'then the password box'); type('qa-c4nary-pw', 'ok'); }, 4);
+  until(() => /Preparing macOS 27\.3\.1: \d+%/.test(txt('.st', runOf(MACOS) || document)), 'it says when it prepares', () => log('run: ' + txt('.st', runOf(MACOS))));
+  shot('apple-macos-running');
+  until(() => runOf(MACOS) && !runOf(MACOS).classList.contains('running'), 'the run ends', () => {
+    log('run: [' + runOf(MACOS).className + '] ' + txt('.st', runOf(MACOS)));
+    check(runOf(MACOS).classList.contains('skipped') && /MacBook is restarting to install macOS 27\.3\.1\. It is usually back in about 10 minutes/.test(txt('.st', runOf(MACOS))), 'restarting, not failed and not updated');
+    check(txt('.badge', row(MACOS)) === 'RESTARTING' && !btn(MACOS), 'badge RESTARTING, no button');
+  });
+  both(shot, 'apple-macos-restarting');
+  then(() => { const d = runOf(MACOS).querySelector('[data-action="ew-dismiss"]'); if (d) d.click(); refresh(); });
+  const HOST = 'machine:laptop:_host';
+  until(() => checked() && row(HOST), 'the next check: it does not answer', () => {
+    log('away: [' + txt('.badge', row(HOST)) + '] ' + txt('.ew-hint', row(HOST)));
+    check(txt('.badge', row(HOST)) === 'RESTARTING' && /is restarting to install macOS 27\.3\.1/.test(txt('.ew-hint', row(HOST))), 'still restarting, not UNREACHABLE');
+    show(HOST);
+  });
+  both(shot, 'apple-macos-away');
+  then(refresh);
+  until(() => checked() && row(MACOS) && txt('.badge', row(MACOS)) === 'UPDATED', 'the check after that: it is back', () => {
+    log('back: ' + txt('.ver', row(MACOS)) + ' | ' + txt('.ew-hint', row(MACOS)));
+    check(/27\.3\.1/.test(txt('.ver', row(MACOS))) && /nobody is logged in at MacBook yet/.test(txt('.ew-hint', row(MACOS))), 'on the new version, and nobody is logged in there yet');
+    show(MACOS);
+  });
+  both(shot, 'apple-macos-back');
   then(() => check(!/c4nary/.test(document.documentElement.outerHTML + JSON.stringify([st().ewRuns, st().doc])), 'the page never saw the password'));
 
   const timer = setInterval(() => {
-    if (Date.now() - t0 > 120000) { clearInterval(timer); log('DRIVER TIMEOUT at: ' + ((steps[0] || [])[2] || 'a step')); return; }
+    if (Date.now() - t0 > 170000) { clearInterval(timer); log('DRIVER TIMEOUT at: ' + ((steps[0] || [])[2] || 'a step')); return; }
     if (wait-- > 0) return;
     const s = steps.shift();
     if (!s) { clearInterval(timer); log(bad ? 'DRIVER FAILED (' + bad + ')' : 'DRIVER DONE'); return; }

@@ -355,7 +355,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   fi
   if [ "$SC" = other-machines-apple ]; then
     # 2026-12-27 k: Apple's own updates on a Mac, through the REAL rivet-apply (machines_apple.py) and fake_ssh.py
-    DRIVER=$HERE/qa/driver-apple.js; LIMIT=130; APPLY_SC=machines-apple; ENVX="FAKE_SSH_PASSWORD=qa-c4nary-pw"
+    DRIVER=$HERE/qa/driver-apple.js; LIMIT=180; APPLY_SC=machines-apple; ENVX="FAKE_SSH_PASSWORD=qa-c4nary-pw"
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-apple \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
@@ -505,7 +505,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   fi
   if [ "$SC" = other-machines-apple ]; then
     got=$(grep -E '^(APPLY|PASSWORD) ' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
-    want='PASSWORD check right|PASSWORD check right|APPLY softwareupdate Command Line Tools for Xcode 27.3-27.3|'
+    want='PASSWORD check right|PASSWORD check right|APPLY softwareupdate Command Line Tools for Xcode 27.3-27.3|PASSWORD check right|PASSWORD check right|APPLY macos-restart macOS 27.3.1-26C91|'
     echo "$SC: the fake Mac saw: ${got:-nothing}"
     [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
     if grep -rlE 'c4nary-pw' "$QAHOME" "$LOG"; then echo "$SC: the password is in the files above"; EXTRA=bad

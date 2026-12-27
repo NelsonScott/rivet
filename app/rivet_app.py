@@ -1638,7 +1638,7 @@ class Bridge:
     @staticmethod
     def _password_need(it):
         """{"names": [...], "only": bool} when Update on this row needs its machine's password."""
-        p = it.get("password") if it and it.get("source") == "machine" and it.get("action") == "update" else None
+        p = it.get("password") if it and it.get("source") == "machine" and it.get("action") in ("update", "restart_update") else None
         return p if isinstance(p, dict) and isinstance(p.get("names"), list) and p["names"] else None
 
     def _ask(self, rid, spec, done):

@@ -41,6 +41,7 @@ import elsewhere as E
 import elsewhere_apply as EA
 import machines as M
 import machines_apple as MAP
+import machines_macos as MM
 import machines_left as ML
 import machines_password as MP
 import machines_remove as MR
@@ -148,7 +149,7 @@ def plan(it: dict, *, password: bool = False) -> dict:
     if thing == "softwareupdate":
         raise Refused(f"{name}: Apple's updates are installed at {label}, never from Rivet.")
     if thing == "restart":
-        raise Refused(f"Rivet never restarts another machine: restart {label} yourself.")
+        raise Refused(f"Rivet does not restart {label}: restart it yourself.")
     if thing in ("self-update", "dpkg"):
         raise Refused(f"{name}: a repair on {label} is done at the machine, never from Rivet.")
     if thing == "tailscale" and not MT.can_turn_on(it):
@@ -220,6 +221,7 @@ def offer(rows: list, m: dict) -> None:
         try:
             p = plan(it, password=True)
         except Refused:
+            MM.not_offered(it)
             continue
         if (p["thing"] == "apt") != (m.get("kind") == "debian"):
             continue
@@ -227,8 +229,8 @@ def offer(rows: list, m: dict) -> None:
         if p["thing"] == "tailscale":
             MT.offered(it)
             continue                    # never asks for a password: it writes one setting as the user
-        if p["thing"] == "apple":
-            MAP.offered(it)
+        if p["thing"] in ("apple", "macos"):
+            (MAP if p["thing"] == "apple" else MM).offered(it)
             continue
         asks = [q["name"] for q in it["members"] if q.get("password") and q["name"] in p["names"]]
         if asks:                    # 2026-12-27 h: the app asks for the password before it runs this row
@@ -790,7 +792,7 @@ def run(em, it: dict, state: dict | None, *, confirmed: bool = False) -> int:
     m = machine_for(it)
     if (p["thing"] == "apt") != (m["kind"] == "debian"):
         raise Refused(f"{name}: {m['label']} is a {m['kind']} machine in machines.json. Check again first.")
-    if it.get("action") != ("turn_on" if p["thing"] == "tailscale" else "update"):
+    if it.get("action") != {"tailscale": "turn_on", "macos": "restart_update"}.get(p["thing"], "update"):
         raise Refused(f"{name} on {label} has no Update button (check again first).")
     if m.get("hold_when_unwell") is True and unwell(state):
         raise Refused(held_sentence(m["label"]) + ".")
@@ -804,7 +806,9 @@ def run(em, it: dict, state: dict | None, *, confirmed: bool = False) -> int:
     stopped = password_stop(em, it, m, ssh)
     if stopped is not None:
         return stopped
-    return MAP.install(em, it, m, ssh) if p["thing"] == "apple" else run_packages(em, it, m, p, ssh)
+    if p["thing"] in ("apple", "macos"):
+        return (MAP if p["thing"] == "apple" else MM).install(em, it, m, ssh)
+    return run_packages(em, it, m, p, ssh)
 
 
 def run_check_password(em, item_id: str, state: dict | None) -> int:

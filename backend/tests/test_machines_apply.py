@@ -27,6 +27,7 @@ import elsewhere as E  # noqa: E402
 import elsewhere_apply as EA  # noqa: E402
 import machines as M  # noqa: E402
 import machines_apple as MAP  # noqa: E402
+import machines_macos as MM  # noqa: E402
 import machines_apply as MA  # noqa: E402
 import machines_left as ML  # noqa: E402
 import machines_remove as MR  # noqa: E402
@@ -162,7 +163,7 @@ class TheSwitch(Base):
     def test_on_two_rows_get_update_and_nothing_else(self):
         rows = self.collect()
         self.assertEqual({k: r["action"] for k, r in rows.items()},
-                         {BREW: "update", TS: "turn_on", MACOS: None,          # TS (f): a setting, test_machines_tailscale
+                         {BREW: "update", TS: "turn_on", MACOS: "restart_update",          # TS (f): a setting, test_machines_tailscale
                           "machine:laptop:su-command-line-tools-for-xcode": "update", APT: "update"})      # k
         b = rows[BREW]
         self.assertTrue(b["confirm"])                       # yellow: ffmpeg 7 -> 9
@@ -171,7 +172,7 @@ class TheSwitch(Base):
         self.assertFalse(rows[APT]["confirm"])              # no kernel, libc or the like among them
         self.assertEqual(rows[APT]["does"], ["sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install "
                                              "--only-upgrade -y -- docker-ce syncthing"])
-        self.assertEqual(rows[MACOS]["manual"], "Needs you at MacBook")
+        self.assertEqual((rows[MACOS]["manual"], rows[MACOS]["confirm"]), (None, True))
         ms = {m["id"]: m for m in self.state()["elsewhere"]["machines"]}
         self.assertTrue(ms["laptop"]["apply"])
 
@@ -272,7 +273,7 @@ class WhichRows(unittest.TestCase):
 
     def test_never(self):
         for thing, words in (("su-macos", "Apple's updates"), ("su-command-line-tools-for-xcode", "Apple's updates"),
-                             ("softwareupdate", "Apple's updates"), ("restart", "never restarts another machine"),
+                             ("softwareupdate", "Apple's updates"), ("restart", "does not restart"),
                              ("self-update", "a repair"), ("dpkg", "a repair"), ("_host", "nothing here"),
                              ("_config", "nothing here"), ("anything-else", "nothing here")):
             with self.assertRaisesRegex(EA.Refused, words, msg=thing):
@@ -307,14 +308,14 @@ class Refusals(Base):
 
     def test_rows_that_stay_with_the_person_at_the_machine(self):
         self.collect()
-        self.refused(MACOS, r"Apple's updates are installed at MacBook, never from Rivet")
+        self.refused(MACOS, r"needs the password of MacBook; press Install and restart in Rivet's window")
         self.refused("machine:laptop:su-command-line-tools-for-xcode", r"needs the password of MacBook")      # 2026-12-27 k
         # 2026-12-27 c: also when a tampered state.json gives the Tailscale row an Update button
         self.tamper(TS, action="update", can_update=True, does=["x"], command="ssh laptop Tailscale update --yes")
         self.refused(TS, r"has no Update button", confirmed=True)
         self.tamper(TS, self_installs=True)
         self.refused(TS, r"^Tailscale: the Mac app has no update command; it updates from its own menu at MacBook\.$")
-        for thing, words in (("restart", "never restarts another machine"), ("self-update", "repair"),
+        for thing, words in (("restart", "does not restart"), ("self-update", "repair"),
                              ("dpkg", "repair"), ("_host", "nothing here")):
             self.refused(self.add_row(thing, members=[{"name": "x"}], command="ssh laptop sudo reboot"), words)
 
@@ -809,12 +810,18 @@ class WriteCommands(unittest.TestCase):
         'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y -- "$@" 2>&1 </dev/null',
         # machines_apple (2026-12-27 k): one update, by its label
         'sudo -n softwareupdate --install "$1" --agree-to-license 2>&1 </dev/null',
+        # machines_macos (k, part 2): macOS itself, the one thing here that restarts another machine
+        'sudo -n softwareupdate --install "$1" --restart --agree-to-license --user "SUB" --stdinpass 2>&1',
+        'sudo -n softwareupdate --install "$1" --restart --agree-to-license 2>&1 </dev/null',
+        'caffeinate -is -w $$ >/dev/null 2>&1 </dev/null',          # keeps it awake while this runs
         # 2026-12-27 f: the one setting, as the user
         'defaults write io.tailscale.ipn.macsys SUAutomaticallyUpdate -bool true 2>&1 </dev/null',
     }
     # programs that change nothing, and for the ones that could, the only first arguments allowed
     READS = {"export": None, "printf": None, "echo": None, "[": None, "exit": None, "shift": None, "head": None,
              "tail": None, "command": ("-v",), "systemctl": ("--failed",), "defaults": ("read",), "softwareupdate": ("--history",),
+             "pmset": ("-g",), "ps": ("-axo",), "sysctl": ("-n",), "uname": ("-m",), "id": ("-un",), "grep": None,
+             '"$SUDO_ASKPASS"': None,
              '"$B"': ("services", "missing", "linkage", "info")}
     READ_ONLY = ("brew-check", "apt-check", "brew-look", "history")
     KEYWORDS = ("if", "then", "else", "fi", "do", "done", "!")
@@ -836,7 +843,7 @@ class WriteCommands(unittest.TestCase):
 
     def test_the_complete_list_of_write_commands(self):
         seen = set()
-        for key, script in {**MA.SCRIPTS, **MR.SCRIPTS, **MAP.SCRIPTS}.items():
+        for key, script in {**MA.SCRIPTS, **MR.SCRIPTS, **MAP.SCRIPTS, **MM.SCRIPTS}.items():
             self.assertNotIn("'", script, key)                       # travels as ONE single-quoted argument
             self.assertTrue(script.lstrip().startswith(('printf "@@RIVET begin', "export LC_ALL=C")), key)
             self.assertIn('printf "@@RIVET begin\\n"', script, key)
@@ -851,6 +858,7 @@ class WriteCommands(unittest.TestCase):
         self.assertEqual(sorted(MA.SCRIPTS), ["apt", "apt-check", "brew", "brew-check", "tailscale-auto"])
         self.assertEqual(sorted(MR.SCRIPTS), ["brew-look", "brew-remove"])
         self.assertEqual(sorted(MAP.SCRIPTS), ["history", "install"])
+        self.assertEqual(sorted(MM.SCRIPTS), ["restart"])
 
     def test_nothing_can_restart_or_shut_down_or_remove(self):
         for key, script in MA.SCRIPTS.items():

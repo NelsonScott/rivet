@@ -528,7 +528,7 @@ input{font-family:var(--font)}
 .ew-remove{flex:none;color:var(--fg-2)}
 .ew-remove:hover{color:var(--fg)}
 .ew-manual{font-size:12px;color:var(--fg-2);white-space:nowrap;padding-left:12px}
-.ew-btn:has(.ew-manual){width:auto;min-width:112px}
+.ew-btn:has(.ew-manual),.ew-btn:has(.ew-restart-update){width:auto;min-width:112px}
 .ew-row.open .chev{transform:rotate(180deg)}
 /* the panels under a row line up with its name: 18 px in, 112 px where the source tag sits */
 .ew-card{--ew-in:18px}

@@ -1175,7 +1175,9 @@ def run():
              "severity": "patch", "action": "update", "confirm": True, "warning": None}
     mapt = dict(mbrew, id="machine:nas:apt", name="apt packages", machine="nas", confirm=False)
     mcopy = dict(mbrew, id="machine:off:brew", action="copy", confirm=False)          # apply is off for that machine
-    mmac = dict(mbrew, id="machine:laptop:su-macos", name="macOS", action=None, confirm=False)
+    mmac = dict(mbrew, id="machine:laptop:su-macos", name="macOS", action="restart_update", confirm=True,        # 2026-12-27 k
+                password={"names": ["macOS 27.3.1"], "only": True})
+    check(U.Bridge._password_need(mmac) == mmac["password"], "macOS's Install and restart asks for that Mac's password")
     mts = dict(mbrew, id="machine:laptop:tailscale", name="Tailscale", action="turn_on", confirm=False)   # 2026-12-27 f
     check(not U.Bridge.other_tickable(mts) and not U.Bridge.other_safe(mts),
           "Tailscale's \"Turn on\" is a setting: never ticked, never in the safe set")
@@ -1183,7 +1185,7 @@ def run():
     check(not any(U.Bridge.other_safe(r) for r in (mbrew, mapt, mcopy, mmac)),
           "no machine row is ever in the safe set, not even a patch that needs no confirmation")
     check(not U.Bridge.other_tickable(mcopy) and not U.Bridge.other_tickable(mmac),
-          "apply off (Copy) and macOS (no button): not tickable")
+          "apply off (Copy) and macOS (it restarts that Mac): not tickable")
     U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0},
                                        "elsewhere": {"items": rows + [core, mbrew, mapt, mcopy, mmac, mts]}})
     out.clear()
