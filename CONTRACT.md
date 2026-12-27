@@ -21,6 +21,18 @@
 > row goes. With apply off the row is as in (c). New file `STATE_DIR/machines-tailscale.json`. See
 > "Tailscale on a Mac" under Other machines.
 
+> **Changed 2026-12-27 (g): Homebrew packages that can only be removed (all additive;
+> `backend/machines_remove.py`).** The row said "needs you at <label>" for packages nobody can
+> update, there or here. The read script now also asks Homebrew what is unused and what it has
+> disabled. A *leftover* (behind or disabled, installed as a dependency, used by nothing) is removed
+> by the row's Update, which reads "Clean up" (`button`) when nothing else is in it. A package of
+> yours that Homebrew no longer offers gets **Remove** (`members[].remove`): `otherRemove {id,
+> package, confirmed}` -> `rivet-apply --other-remove machine:<id>:brew --package cask:<name>
+> --confirmed`. New member fields `disabled`, `leftover`, `remove`; new row field `button`, new
+> `badge` values `cleanup`, `retired`, `done`. "Needs you at <label>" is now said only where being
+> there helps. A removal that stops on that machine's password ends `needs_you` with `needs_password:
+> true` in `done.other` and `last_run`, and can be run again with the password (h). See "What can only be removed" under Other machines.
+
 > **Changed 2026-12-27 (e): Rivet remembers what it could not update on another machine and stops
 > offering it (all additive; `backend/machines_left.py`).** The first real run (a Mac, 174 Homebrew
 > packages, 171 went in) left three that can never go in from here: a formula Homebrew disabled, a
@@ -1299,12 +1311,14 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       was changed". rivet-apply checks once more itself before the step, so a run started any other
       way cannot skip it. Nothing loops.
     - *sudo is for that step only.* The scripts are those of "Applying" with `sudo -n` read as `sudo
-      -A`; formulae run without the password, and so do the reads before and after.
+      -A`; formula upgrades run without the password, and so do the reads before and after. A removal
+      (g) gets it when the run holds one.
     - *Link lost after the password was sent:* `failed`, "the connection to <label> was lost while
       brew ran (it may still be running there)"; nothing is remembered from such a run.
     - *The seam.* Any machine run whose done event has `needs_password: true` (at the top, in
       `other`, or in `other.item.last_run`) gets the button "Update / Remove / Fix it with the
-      password of <label>" in its outcome, unless the row's own Update already asks. It sends
+      password of <label>" (or the row's own `button`: "Clean up with ...") in its outcome, unless the
+      row's own Update already asks; a Remove always gets it. It sends
       `otherPassword {id}`: the same rivet-apply command again, plus `--password-stdin`. A write
       script that goes through `machines_apply.remote()` needs nothing else: `remote` checks the
       password and wraps the script when one is held.
@@ -1316,6 +1330,48 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       setting. A password handed over with it is not used, and `--check-password` on that row is
       `failed`, exit 2, nothing sent.
     - macOS itself, a restart and everything else in "Never" stay refused, password or not.
+  - **What can only be removed (2026-12-27 g, `machines_remove.py`).**
+    - *Read.* Three more read-only sections: `brew leaves -p` (`brew-unused`) and `brew info
+      --json=v2` of the outdated and unused packages (`brew-info`, `brew-info-casks`; the names reach
+      brew through `xargs` on that machine, never through Rivet). A missing or unreadable section
+      tags nothing. `disabled` on a member is Homebrew's reason in plain words ("it does not pass
+      the macOS Gatekeeper check"). `leftover: true` needs all of: listed by `brew leaves -p`, every
+      installed version says `installed_on_request: false`, not pinned, and behind or disabled (a
+      disabled one that is not behind is added to `members`, `latest` = `installed`). `leaf` is
+      false for a formula nobody asked for.
+    - *The row.* Neither kind counts in `count`, `stuck_count`, the colour or `confirm`. `summary`
+      "1 package, 2 leftovers, 1 no longer offered"; `reason` names them. Order: to update,
+      leftovers, stuck, no longer offered. Only leftovers: `button: "Clean up"`, `badge: "cleanup"`,
+      one click. Only dropped packages: `badge: "retired"`, `action: null`, the button is Remove.
+      A row that would hold only things Rivet offers nothing for (apply off, or a disabled formula
+      something still uses) is not shown.
+    - *Clean up*, after the upgrades of the same run: each leftover is looked at again (still
+      installed, still a dependency nobody asked for, not a running Homebrew service; no answer =
+      not touched), then `brew uninstall --formula -- <name>`, one session each. Never `--force` or
+      `--ignore-dependencies`: Homebrew refuses when something uses it. `HOMEBREW_NO_AUTOREMOVE=1`
+      in every script that writes, because `brew uninstall` (and the monthly cleanup an upgrade can
+      start) otherwise removes every other unneeded formula as well.
+    - *Remove*, for a member with `remove` (disabled, not a leftover, and a cask or a formula you
+      installed): one package, `--confirmed` required, and it must still be disabled right before.
+      Refused (exit 2, nothing sent) for anything else, with apply off, on hold, or on an old list.
+      Never in a ticked batch or the safe set. Result `removed` with the row as it is now in `item`
+      (the page keeps the row; without `item`, as for an add-on, it goes).
+    - *Judged* by `brew info` afterwards, then the usual after-check (services, `brew missing`).
+      Results: `updated` / `removed`; `partial` when Homebrew kept everything because it is in use;
+      `needs_you` + `needs_password: true` (and `package` for a Remove) when it wants the password;
+      `failed` otherwise, also when the link was lost and nothing could be confirmed. A leftover
+      Homebrew refuses for a lasting reason is kept in machines-left.json under `brew-remove` and
+      not offered again at that version.
+    - *With the password (h).* A Remove or Clean up that ended `needs_password: true` is run again with
+      `--password-stdin`: the same package and `--confirmed`, checked once before anything is sent.
+      A wrong one ends `needs_you`, "Wrong password for <label>; nothing was changed", with
+      `needs_password` and `package` again. For a Remove the box names only that package ("Removing
+      rar") and has no **Update the rest**. When the right password was given and the removal still
+      fails, that is a failure with Homebrew's own words, not a new question. A row whose apps want
+      the password and that also holds leftovers has `password.only: false`: without a password
+      the leftovers still go.
+    - *Words.* `machines_left.at_machine(why, thing)`: "needs you at <label>" only for a password or
+      a macOS permission (and for apt). Other stuck Homebrew packages say "could not be updated".
   - **Hold while this PC is unwell.** A machine entry may carry `"hold_when_unwell": true` (bool
     only; `elsewhere.machines[].hold_when_unwell`): for the box that watches this PC. Its Update is
     then refused, and the page shows no Update button or checkbox and this sentence as the row's
@@ -1332,8 +1388,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     machine row: no Claude run against another machine.
   - **Privilege.** Nothing escalates on this PC. The word `sudo` exists only inside `APT_SCRIPT`'s
     text (`test_abuse.Privilege`); `test_machines_apply.WriteCommands` pins the complete list of
-    write commands the scripts may start and that the check scripts start
-    none, and `test_machines.ReadOnly` still covers the two read scripts. 2026-12-27 h:
+    write commands the scripts may start (`machines_remove.py`'s two included) and that the check
+    scripts start none, and `test_machines.ReadOnly` still covers the two read scripts. 2026-12-27 h:
     `machines_password.py` holds two more texts with that word (the check, the helper);
     `test_machines_password.Pins` pins every line of both.
   - **UI.** **Update** on those rows (title = the commands). A row with `confirm` opens
@@ -1685,7 +1741,8 @@ rows ticked for Update now: the row-updatable rule instead of the safe set, a bo
 bridge, `refresh` deferred until it ends, HA core moved last (after the one HA restart) and run with
 `--confirmed`; see Other software, "Ticked for Update now" and "Home Assistant core, investigated"), `otherStop {}` (drops the
 rest of the queue; the row that is running finishes), `otherRemove {id}` (2026-11-01: one
-`rivet-apply --other-remove ID` through `otherUpdate`'s exact plumbing and events; also refused
+`rivet-apply --other-remove ID` through `otherUpdate`'s exact plumbing and events; 2026-12-27 g: a machine
+row needs `package: "cask:<name>"` and `confirmed: true`; also refused
 during a bulk run; `--demo` plays a canned removal; see Other software, "Remove an unused add-on"),
 `otherFix {id}` / `haRestart {}` (2026-11-01 c: see "Fix it on a failed row" and "HA core
 restart"; both through `otherUpdate`'s plumbing, refused during a bulk run),

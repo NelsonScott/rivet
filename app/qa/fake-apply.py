@@ -29,7 +29,7 @@ RIVET_FAKE_SCENARIO picks the story:
               canned uninstall. The FIRST remove in a state dir fails ("2 Matter entities now",
               the live re-check saying no); the next one succeeds and drops the row from
               state.json with the real patch_state (2026-11-01). Nothing reaches HA.
-  (any)       --other-update machine:... (2026-12-27 b): the REAL backend/rivet_apply.py with
+  (any)       --other-update / --other-remove machine:... (2026-12-27 b, g): the REAL backend/rivet_apply.py with
               backend/fixtures/fake_ssh.py as ssh (scenario other-machines-apply).
   (any)       --other-update of a HACS integration ends `restart_pending` (2026-11-01), so the
               bridge follows with --ha-restart: a canned restart that clears it in the scratch
@@ -68,7 +68,7 @@ if any(a.endswith("-held") for a in sys.argv[1:]):
     env = dict(w.env, RIVET_HELD_POLL_S="0.25")
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
 
-if "--other-remove" in sys.argv:
+if "--other-remove" in sys.argv and not any(a.startswith("machine:") for a in sys.argv):
     sys.path.insert(0, os.path.join(HERE, "..", "..", "backend"))
     import elsewhere_apply as EA
     rid = sys.argv[sys.argv.index("--other-remove") + 1]
@@ -167,7 +167,8 @@ if "--other-update" in sys.argv and sys.argv[sys.argv.index("--other-update") + 
     srv.stop()
     sys.exit(rc)
 
-if any(f in sys.argv and sys.argv[sys.argv.index(f) + 1].startswith("machine:") for f in ("--other-update", "--check-password")):
+_mrow = [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a in ("--other-update", "--other-remove", "--check-password")]
+if _mrow and _mrow[0].startswith("machine:"):
     # Another machine (2026-12-27 b): the REAL rivet-apply (machines_apply.py) with
     # backend/fixtures/fake_ssh.py as ssh; the config and the fake machines' state are the ones
     # qa/fake-collect.py (machines-apply) left in the scratch state dir. Stories (2026-12-27 e, the
@@ -181,6 +182,8 @@ if any(f in sys.argv and sys.argv[sys.argv.index(f) + 1].startswith("machine:") 
                FAKE_SSH_UP="nas", FAKE_SSH_SLOW="0.3", FAKE_SSH_BREW="disabled,sudo", FAKE_SSH_AFTER="unit")
     if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-password":    # 2026-12-27 h: the right one is FAKE_SSH_PASSWORD
         env.update(FAKE_SSH_AFTER="", FAKE_SSH_APT="nosudo")
+    if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-remove":       # 2026-12-27 g; the app asks for the password (h)
+        env.update(FAKE_SSH_OLD="leftover,rar,only", FAKE_SSH_REMOVE="caskpassword")
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
 
 if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "other-hacs" \

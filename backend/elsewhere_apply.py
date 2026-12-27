@@ -902,11 +902,15 @@ def _remove_fail(em, it: dict, why: str) -> int:
     return 1
 
 
-def run(em, item_id: str, state: dict, *, remove: bool = False, confirmed: bool = False) -> int:
+def run(em, item_id: str, state: dict, *, remove: bool = False, confirmed: bool = False,
+        package: str | None = None) -> int:
     try:
         it = find_item(state, item_id)
         if it.get("source") == "ha" and core_running():
             raise Refused(f"{it.get('name')}: {CORE_BUSY}.")
+        if remove and it.get("source") == "machine":
+            import machines_remove           # 2026-12-27 g: a package Homebrew dropped, over ssh
+            return machines_remove.run(em, it, state, package, confirmed=confirmed)
         if remove:
             return run_remove(em, it)
         if it.get("source") == "machine":

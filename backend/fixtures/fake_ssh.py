@@ -25,6 +25,16 @@ next read shows what a real machine would. The story per tool:
                     | sudo (the app's installer wants the password: "sudo: a password is required").
                     The last three are the lines of the first real run; several stories may be
                     given, comma separated.
+    FAKE_SSH_OLD    packages that can only be removed (2026-12-27 g), comma separated; none by default:
+                    leftover (icu4c@77 behind and icu4c@76 current, both disabled, installed as
+                    dependencies, unused) | rar (a disabled app) | formula (youtube-dl: disabled, you
+                    installed it) | needed (python@3.9: disabled, and ffmpeg uses it) | only (nothing
+                    but these is behind) | noinfo (brew info gives no answer)
+    FAKE_SSH_REMOVE how `brew uninstall` goes: ok (default) | used (Homebrew refuses icu4c@77: ffmpeg
+                    needs it after all) | password (it wants root) | caskpassword (only an app does) | error | drop (the link is lost
+                    while brew runs and the machine stays away; the package is gone) | asked (by the
+                    time it runs, somebody installed icu4c@77 on purpose and rar is offered again) |
+                    service (icu4c@77 runs as a Homebrew service)
     FAKE_SSH_APT    ok (default) | nosudo (sudo wants a password) | dpkg (docker-ce fails to configure)
     FAKE_SSH_AFTER  what is off AFTER an upgrade, comma separated: service (a Homebrew service that
                     ran before now says error) | link (ffmpeg has broken links) | missing (a
@@ -136,6 +146,50 @@ BREW = {"formulae": [
     {"name": "openssl@3", "installed_versions": ["3.5.0"], "current_version": "3.5.4", "pinned": False},
     {"name": "x265", "installed_versions": ["4.1"], "current_version": "4.2", "pinned": False}],
     "casks": [{"name": "maccy", "installed_versions": ["2.1.0"], "current_version": "2.8.0", "pinned": False}]}
+OLD = [x for x in os.environ.get("FAKE_SSH_OLD", "").split(",") if x]
+REMOVE = os.environ.get("FAKE_SSH_REMOVE", "ok")
+# name: (cask, installed, offered, Homebrew's reason code, on request, listed by `brew leaves`)
+DEAD = {n: v for story, d in {
+    "leftover": {"icu4c@77": (False, "77.1", "77.1_1", "versioned_formula", False, True),
+                 "icu4c@76": (False, "76.1_2", "76.1_2", "versioned_formula", False, True)},
+    "rar": {"rar": (True, "6.12", "7.23", "fails_gatekeeper_check", True, False)},
+    "formula": {"youtube-dl": (False, "2021.12.17", "2021.12.17_1", "unmaintained", True, True)},
+    "needed": {"python@3.9": (False, "3.9.1", "3.9.25", "deprecated_upstream", False, False)}}.items()
+    if story in OLD for n, v in d.items()}
+if "only" in OLD:
+    BREW = {"formulae": [], "casks": []}
+
+
+def gone(name: str) -> bool:
+    return name in (st.get("removed") or [])
+
+
+for _n, (_cask, _inst, _new, *_rest) in DEAD.items():
+    if _inst != _new and not gone(_n):
+        BREW["casks" if _cask else "formulae"].append(
+            {"name": _n, "installed_versions": [_inst], "current_version": _new, "pinned": False})
+
+
+def brew_info(cask: bool, names: list, asked: bool = False) -> str:
+    """`brew info --json=v2`, the keys Rivet reads, in the shape of the real thing."""
+    if "noinfo" in OLD:
+        return ""
+    known = {p["name"]: p for p in BREW["casks" if cask else "formulae"]}
+    out = []
+    for n in names:
+        d = DEAD.get(n)
+        inst = d[1] if d else (known.get(n) or {}).get("installed_versions", [None])[0]
+        inst = None if gone(n) else inst
+        off = bool(d) and not (asked and cask)
+        e = {"disabled": off, "disable_reason": d[3] if off else None, "pinned": False}
+        if cask:
+            e.update(token=n, installed=inst)
+        else:
+            e.update(name=n, installed=[{"version": inst, "installed_on_request": bool(asked or not d or d[4])}] if inst else [])
+        out.append(e)
+    return json.dumps({"formulae": [] if cask else out, "casks": out if cask else []}, indent=2)
+
+
 UU_CFG = ('APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n'
           'Unattended-Upgrade::Origins-Pattern:: "origin=Debian,codename=${distro_codename},label=Debian";\n'
           'Unattended-Upgrade::Origins-Pattern:: "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";\n')
@@ -160,6 +214,7 @@ def brew_check() -> None:
     when, names = ARGS[0], ARGS[1:]
     assert when in ("before", "after") and "upgrade" not in script, ARGS
     upgraded = bool(st.get("brew_done"))
+    upgraded = upgraded or bool(st.get("removed"))
     off = lambda what: what in AFTER and upgraded                      # noqa: E731
     print("@@RIVET begin\n@@RIVET services")
     if "noservices" not in AFTER:
@@ -169,7 +224,9 @@ def brew_check() -> None:
                           {"name": "syncthing", "status": "started", "user": "me", "exit_code": 0}]
                          # oldservice: a service of a formula that is being upgraded (it keeps running)
                          + ([{"name": "jq", "status": "started", "user": "me", "exit_code": 0}]
-                            if "oldservice" in AFTER else [])))
+                            if "oldservice" in AFTER else [])
+                         + ([{"name": "icu4c@77", "status": "started", "user": "me", "exit_code": 0}]
+                            if REMOVE == "service" else [])))
     print("@@RIVET missing")
     if off("missing"):
         print("ffmpeg: x265")
@@ -309,6 +366,55 @@ def tailscale_auto_on() -> None:
     say(f"@@RIVET auto={ts_auto() or ('0' if 'nostick' in TS else '')}")
 
 
+def brew_look() -> None:
+    """machines_remove.LOOK_SCRIPT. Read-only."""
+    assert ARGS[0] in ("formula", "cask") and ARGS[1:] and "uninstall" not in script, ARGS
+    emit({"begin": "", "info": brew_info(ARGS[0] == "cask", ARGS[1:], REMOVE == "asked")})
+
+
+def brew_remove() -> None:
+    kind, name = ARGS                            # one package per session
+    assert kind in ("formula", "cask") and "--force" not in script and "HOMEBREW_NO_AUTOREMOVE=1" in script, script
+    note("uninstall")
+    say("@@RIVET begin")
+    if name not in DEAD or DEAD[name][0] != (kind == "cask") or gone(name):
+        say(f"Error: No such keg: /opt/homebrew/Cellar/{name}")
+        sys.exit(1)
+    if REMOVE == "used" and name == "icu4c@77":
+        for ln in (f"Error: Refusing to uninstall /opt/homebrew/Cellar/{name}/77.1",
+                   "because it is required by ffmpeg, which is currently installed.",
+                   "You can override this and force removal with:", f"  brew uninstall --ignore-dependencies {name}"):
+            say(ln)
+        sys.exit(1)
+    say(f"==> Uninstalling Cask {name}" if kind == "cask" else f"Uninstalling /opt/homebrew/Cellar/{name}... (277 files, 85.2MB)")
+    wants = REMOVE == "password" or (REMOVE == "caskpassword" and kind == "cask")
+    if wants and ROOT:
+        if SUDO == "lost":
+            lost()
+        if SUDO == "echo":
+            say(f"rm: debug: got {PW} from the helper")
+        if SUDO == "installer":                      # root is there and it fails for its own reason
+            say(f"Error: Failure while executing; `/usr/bin/sudo -A -E -- /bin/rm -r -f -- /opt/homebrew/{name}` exited with 1.")
+            sys.exit(1)
+    elif wants:
+        say("sudo: a terminal is required to read the password; either use the -S option to read from "
+            "standard input or configure an askpass helper")
+        say("sudo: a password is required")
+        say(f"Error: Failure while executing; `/usr/bin/sudo -E -- /bin/rm -r -f -- /opt/homebrew/{name}` exited with 1.")
+        sys.exit(1)
+    if REMOVE == "error":
+        say(f"Error: Directory not empty @ dir_s_rmdir - /opt/homebrew/{name}")
+        sys.exit(1)
+    if kind == "cask":
+        say(f"==> Purging files for version {DEAD[name][1]} of Cask {name}")
+    st["removed"] = sorted(set(st.get("removed") or []) | {name})
+    st["away"] = REMOVE == "drop"
+    save(st)
+    if REMOVE == "drop":
+        sys.stderr.write(f"Connection to {host} closed by remote host.\n")
+        sys.exit(255)
+
+
 def apt_apply() -> None:
     assert ARGS and ("sudo -A true" if PW is not None else "sudo -n true") in script, ARGS
     note("apt")
@@ -336,7 +442,7 @@ def apt_apply() -> None:
     sys.exit(rc)
 
 
-if host in os.environ.get("FAKE_SSH_DOWN", "").split(","):
+if host in os.environ.get("FAKE_SSH_DOWN", "").split(",") or (st.get("away") and host == "laptop"):
     sys.stderr.write(f"ssh: connect to host {host} port 22: Operation timed out\n")
     sys.exit(255)
 if "update --yes" in script or "Tailscale update" in script:
@@ -348,17 +454,25 @@ elif "RIVET_PW" in script and "SUDO_ASKPASS" not in script:
     password_check()
 elif host == "laptop" and "upgrade --cask" in script:
     brew_apply()
+elif host == "laptop" and "uninstall --cask" in script:
+    brew_remove()
+elif host == "laptop" and "@@RIVET info" in script:
+    brew_look()
 elif host == "laptop" and "services list --json" in script:
     brew_check()
 elif host == "laptop":
     assert "softwareupdate -l" in command
     behind = {k: [p for p in v if p["name"] not in (st.get("brew_done") or [])] for k, v in BREW.items()}
+    unused = [n for n, v in DEAD.items() if v[5] and not v[4] and not gone(n)]
     emit({"os": f"27.2.1\n26C80\narm64\n{now}",
           "auto": "AutomaticDownload=1\nAutomaticallyInstallMacOSUpdates=1\nCriticalUpdateInstall=1",
           "tailscale": f"{'1.90.8' if 'current' in TS else TS_OLD}\n{'mas' if 'mas' in TS else 'standalone'}\nauto={ts_auto()}",
           "brew": f"bin /opt/homebrew/bin/brew\nrefreshed 1\nstamp {now - 600}",
-          "brew-leaves": "ffmpeg\ngh\njq\nripgrep",
+          "brew-leaves": "\n".join(["ffmpeg", "gh", "jq", "ripgrep"] + [n for n, v in DEAD.items() if v[5] and not gone(n)]),
           "brew-outdated": json.dumps(behind),
+          "brew-unused": "\n".join(unused),
+          "brew-info": brew_info(False, sorted({p["name"] for p in behind["formulae"]} | set(unused))),
+          "brew-info-casks": brew_info(True, [p["name"] for p in behind["casks"]]),
           "softwareupdate": "Software Update Tool\n\nFinding available software\n"
                             "Software Update found the following new or updated software:\n"
                             "* Label: Command Line Tools for Xcode 27.3-27.3\n"

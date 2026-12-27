@@ -49,7 +49,8 @@
   const qa = (s) => [...document.querySelectorAll(s)];
   const click = (s) => { const e = q(s); if (e) e.click(); return !!e; };
   const txt = (s, root) => (((root || document).querySelector(s) || {}).textContent || '').replace(/\s+/g, ' ').trim();
-  const shot = (name) => window.webkit.messageHandlers.rivet.postMessage(JSON.stringify({ cmd: 'qaShot', name }));
+  const post = (m) => window.webkit.messageHandlers.rivet.postMessage(JSON.stringify(m));
+  const shot = (name) => post({ cmd: 'qaShot', name });
   const theme = () => document.documentElement.getAttribute('data-theme');
   const st = () => window.rivet.state;
   const row = (id) => q(`.ew-row[data-id="${id}"]`);
@@ -59,7 +60,7 @@
   const btnText = (id) => txt('.ew-btn .btn', row(id));
   const SEV = { major: 0, minor: 1, patch: 2, unknown: 3 };
   let wait = 0, bad = 0, sel0 = -1, count0 = ''; const t0 = Date.now();
-  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-machines-(apply|tailscale)$/.test(SC) ? 150000 : /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
+  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-machines-(apply|tailscale|remove)$/.test(SC) ? 150000 : /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
   const check = (cond, what) => { if (!cond) { bad++; log('CHECK FAILED: ' + what); } else log('ok: ' + what); };
   const steps = [];
   const then = (fn, w) => steps.push([fn, w || 3]);
@@ -603,17 +604,17 @@
       const r = runOf(BREW);
       log('brew run: [' + r.className + '] ' + txt('.st', r));
       check(r.classList.contains('needs'), 'two packages could not go in: the row ends amber, not red');
-      check(/Updated 7 of 9 packages on MacBook\. Not updated, needs you at MacBook: openssl@3 \(Homebrew disabled it\)\. Not updated, needs the password of MacBook: maccy\./.test(txt('.st', r)), '7 of 9 updated, the two left named: one needs you there, one only the password');
+      check(/Updated 7 of 9 packages on MacBook\. Not updated: openssl@3 \(Homebrew no longer offers it\)\. Not updated, needs the password of MacBook: maccy\./.test(txt('.st', r)), '7 of 9 updated, the two left named: one Homebrew dropped, one only wants the password');
       check(!r.querySelector('.ew-password'), '2026-12-27 h: no second button in the outcome: the row has Update, which asks');
       check(/Checked: 2 services still running, nothing missing, no broken links/.test(txt('.st', r)), 'the outcome says what was checked afterwards');
       check(!r.querySelector('.ew-fix'), 'no Fix it on a machine row');
       // 2026-12-27 e: what could not go in is remembered; h: what only wants the password keeps its Update
-      check(txt('.ver', row(BREW)) === '2 packages, 1 of them needs you at MacBook' && !!upd(BREW) && !!cb(BREW), 'the row is read again: 2 packages left, Update for the one that needs the password');
+      check(txt('.ver', row(BREW)) === '2 packages, 1 could not be updated' && !!upd(BREW) && !!cb(BREW), 'the row is read again: 2 packages left, Update for the one that needs the password');
       scrollTo(row(BREW), 70);
     });
     both('machines-apply-partial');
     then(() => runOf(BREW).querySelector('[data-action="ew-dismiss"]').click(), 3);
-    then(() => check(!runOf(BREW) && /needs you at MacBook: openssl@3/.test(txt('.ew-hint', row(BREW))), 'dismissed: the row keeps saying what needs you'), 2);
+    then(() => check(!runOf(BREW) && /needs the password of MacBook: maccy/.test(txt('.ew-hint', row(BREW))), 'dismissed: the row keeps saying what asks for the password'), 2);
     // this PC gets well again: the hold lifts
     then(() => { lister().scrollTop = 0; q('.health-banner [data-action="health-fix"]').click(); }, 1);
     until(() => !q('.health-banner') && row(APT) && upd(APT), 'the problem is fixed and the NAS row offers Update', () => {
@@ -646,14 +647,14 @@
       const it = st().doc.elsewhere.items.find(i => i.id === BREW);
       log('after the re-check: ' + JSON.stringify({ action: it.action, manual: it.manual, summary: it.summary, stuck_count: it.stuck_count, reason: it.reason }));
       check(!!upd(BREW) && !!cb(BREW) && /^Asks for the password of MacBook first\./.test(upd(BREW).title), 'after the re-check: still Update, and its title says it asks for the password');
-      check(txt('.ver', row(BREW)) === '2 packages, 1 of them needs you at MacBook' && !!row(BREW).querySelector('.badge.patch'), '2 packages, green');
-      check(/1 more needs you at MacBook: openssl@3 \(Homebrew disabled it\)\. maccy needs the password of MacBook; Rivet asks for it\./.test(txt('.ew-hint', row(BREW))), 'the row says which and why');
+      check(txt('.ver', row(BREW)) === '2 packages, 1 could not be updated' && !!row(BREW).querySelector('.badge.patch'), '2 packages, green');
+      check(/1 more could not be updated: openssl@3 \(Homebrew no longer offers it\)\. maccy needs the password of MacBook; Rivet asks for it\./.test(txt('.ew-hint', row(BREW))), 'the row says which and why');
       row(BREW).click();
     });
     then(() => {
       const ex = q(`.ew-expand[data-id="${BREW}"]`), mem = ex ? [...ex.querySelectorAll('.ew-mem')] : [];
       check(mem.length === 2 && !mem[0].classList.contains('stuck') && mem[1].classList.contains('stuck'), 'the details list the 2 packages, only the disabled one marked');
-      check(mem.length === 2 && /^asks for the password/.test(txt('.t', mem[0])) && txt('.t', mem[1]) === 'needs you: Homebrew disabled it', 'each with its sentence');
+      check(mem.length === 2 && /^asks for the password/.test(txt('.t', mem[0])) && txt('.t', mem[1]) === 'not updated: Homebrew no longer offers it', 'each with its sentence');
       check(/Update asks for the password of MacBook, then runs this on MacBook over ssh/.test(ex ? ex.innerText : ''), 'WHAT TO DO: Update asks for the password first');
       check(/brew upgrade --cask -- maccy/.test(ex ? ex.innerText : '') && !/brew upgrade[^\n]*openssl@3/.test(ex ? ex.innerText : ''), 'the command names only the package that can go in');
       scrollTo(row(BREW), 70);
@@ -708,6 +709,83 @@
       scrollTo(grp(), 70);
     });
     both('tailscale-overdue');
+  }
+
+  if (SC === 'other-machines-remove') {
+    const BREW = 'machine:laptop:brew';
+    const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => shot(name + '-' + theme()), 8); toggleTheme(); };
+    const pkgBtn = (root) => root && root.querySelector('.ew-pkg-remove');
+    until(() => row(BREW), 'the Homebrew row is there');
+    then(() => {
+      dumpRows();
+      shapeChecks(st().doc);
+      check(txt('.ver', row(BREW)) === '2 leftovers, 1 no longer offered' && txt('.badge', row(BREW)) === 'CLEAN UP' && !!row(BREW).querySelector('.badge.patch'), 'the row: 2 leftovers, 1 no longer offered; CLEAN UP in green');
+      check(btnText(BREW) === 'Clean up' && txt('.ew-pkg-remove', row(BREW)) === 'Remove rar', 'its buttons: Clean up, and Remove rar');
+      check(!/needs you/i.test(row(BREW).innerText), 'nothing says "needs you": going there would not help');
+      check(row(BREW).dataset.safe === '0', 'not in the safe set');
+      scrollTo(row(BREW), 70);
+    }, 4);
+    both('machines-remove-row');
+    then(() => row(BREW).click(), 3);
+    then(() => {
+      const ex = q(`.ew-expand[data-id="${BREW}"]`), mem = [...ex.querySelectorAll('.ew-mem')];
+      check(mem.map(m => txt('.n', m) + ':' + txt('.t', m)).join('|') === 'icu4c@76:leftover, nothing uses it|icu4c@77:leftover, nothing uses it|rar:Homebrew no longer offers this', 'the details name each for what it is');
+      check(mem.filter(pkgBtn).length === 1 && !!pkgBtn(mem[2]), 'Remove only on the app Homebrew dropped');
+      check(/brew uninstall --formula -- icu4c@76\n.*brew uninstall --formula -- icu4c@77/.test(txt('.notes', ex).replace(/\s*laptop \$/g, '\nlaptop $')) || /icu4c@76[\s\S]*icu4c@77/.test(ex.querySelector('.notes').textContent), 'the exact commands are shown');
+      scrollTo(row(BREW), 70);
+    }, 3);
+    both('machines-remove-details');
+    then(() => row(BREW).click(), 3);
+    then(() => row(BREW).querySelector('[data-action="ew-update"]').click(), 1);
+    until(() => runOf(BREW) && !runOf(BREW).classList.contains('running'), 'Clean up ran on one click', () => {
+      const r = runOf(BREW);
+      log('clean up: [' + r.className + '] ' + txt('.st', r));
+      check(r.classList.contains('ok') && /Removed 2 leftovers from MacBook: icu4c@76, icu4c@77\. Checked: 2 services still running, nothing missing\./.test(txt('.st', r)), 'both gone, and what was checked');
+      check(txt('.ver', row(BREW)) === '1 no longer offered' && txt('.badge', row(BREW)) === 'RETIRED' && txt('.ew-btn .btn', row(BREW)) === 'Remove rar', 'what is left: rar, RETIRED, its one button is Remove rar');
+      check(!row(BREW).querySelector('.cb'), 'and it cannot be ticked for Update now');
+      scrollTo(row(BREW), 70);
+    });
+    both('machines-remove-cleaned');
+    then(() => runOf(BREW).querySelector('[data-action="ew-dismiss"]').click(), 3);
+    then(() => pkgBtn(row(BREW)).click(), 3);
+    then(() => {
+      const m = q('.ew-remove-modal');
+      check(!!m && !runOf(BREW), 'Remove asks first, nothing runs yet');
+      log('confirm: ' + m.innerText.replace(/\n+/g, ' | '));
+      check(/Remove rar from MacBook\?/.test(m.innerText) && /Homebrew no longer offers it: it does not pass the macOS Gatekeeper check/.test(m.innerText), 'what, where, and the reason Homebrew gives');
+      check(/It cannot be installed again from Homebrew\./.test(m.innerText) && txt('.cmd', m) === 'laptop $ brew uninstall --cask -- rar', 'it says it cannot come back, and the exact command');
+    }, 3);
+    both('machines-remove-confirm');
+    then(() => q('.ew-remove-modal .confirm-actions [data-action="ew-remove-cancel"]').click(), 3);
+    then(() => { check(!q('.ew-remove-modal') && !runOf(BREW), 'Cancel: nothing ran'); pkgBtn(row(BREW)).click(); }, 3);
+    then(() => q('[data-action="ew-remove-go"]').click(), 1);
+    // 2026-12-27 h: removing it wants the Mac's password; Rivet's own box takes it (a wrong one first)
+    const type = (text, press) => post({ cmd: 'qaPassword', text, press });
+    const win = (name) => { then(() => post({ cmd: 'qaWindow', name: name + '-' + theme() }), 6); toggleTheme(); then(() => post({ cmd: 'qaWindow', name: name + '-' + theme() }), 6); toggleTheme(); };
+    until(() => runOf(BREW) && !runOf(BREW).classList.contains('running'), 'Remove stopped', () => {
+      const r = runOf(BREW);
+      log('remove: [' + r.className + '] ' + txt('.st', r));
+      check(r.classList.contains('needs') && /Not removed: rar \(removing it asks for the Mac's password\)/.test(txt('.st', r)), 'it says that the Mac asks for its password');
+      check(txt('.ew-password', r) === 'Remove with the password of MacBook', 'one button: Remove with the password of MacBook');
+      scrollTo(row(BREW), 70);
+    });
+    both('machines-remove-asks');
+    then(() => runOf(BREW).querySelector('.ew-password').click(), 8);
+    win('machines-remove-box');
+    then(() => type('not-the-one', 'ok'), 30);
+    win('machines-remove-wrong');
+    then(() => { check(runOf(BREW) && runOf(BREW).classList.contains('running'), 'a wrong one: nothing ran, the box takes one more'); type('qa-c4nary-pw', 'ok'); }, 3);
+    until(() => runOf(BREW) && !runOf(BREW).classList.contains('running'), 'Remove ran', () => {
+      const r = runOf(BREW);
+      log('remove: [' + r.className + '] ' + txt('.st', r));
+      check(r.classList.contains('ok') && /Removed rar from MacBook\. Checked:/.test(txt('.st', r)), 'removed, and checked');
+      check(txt('.ver', row(BREW)) === 'rar removed' && txt('.badge', row(BREW)) === 'DONE' && !row(BREW).querySelector('.ew-btn .btn'), 'the row: rar removed, DONE, no button');
+      check(!/undefined|null|NaN/.test(row(BREW).innerText + r.innerText), 'no stray undefined / null');
+      scrollTo(row(BREW), 70);
+    });
+    both('machines-remove-done');
+    then(() => { const b = q('[data-action="check-now"]'); check(!!b, 'there is a Check now'); if (b) b.click(); }, 5);
+    until(() => !row(BREW), 'after the next check the row is gone: nothing left to do', () => check(!/c4nary|not-the-one/.test(document.documentElement.outerHTML + JSON.stringify([st().ewRuns, st().doc])), 'the page never saw the password'));
   }
 
   if (SC === 'other-machines') {

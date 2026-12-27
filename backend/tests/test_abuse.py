@@ -858,6 +858,12 @@ class Privilege(unittest.TestCase):
         for call in starts:
             self.assertRegex(call, r"^(ssh_argv\(ssh,|M\.ssh_argv\(ssh,)", call)
 
+    def test_removing_from_another_machine_never_escalates(self):
+        """machines_remove.py (2026-12-27 g): no root anywhere, and all it starts is ssh, through machines_apply."""
+        code = (BACKEND / "machines_remove.py").read_text()
+        self.assertNotRegex(code, r"\bsudo\b|\bpkexec\b|\bdoas\b|root_prefix|\bsu -")
+        self.assertNotRegex(code, r"LineStream|sh_run|subprocess|os\.system|Popen")
+
     def test_dnf_asks_through_the_daemon_without_config_overrides(self):
         src = (BACKEND / "dnf5daemon.py").read_text()
         # a session config override would be a second, stranger polkit action

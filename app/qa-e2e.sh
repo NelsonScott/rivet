@@ -56,10 +56,10 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale other-machines-password looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill "$1" 2>/dev/null; }
 
@@ -339,6 +339,14 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-password \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
+  if [ "$SC" = other-machines-remove ]; then
+    # 2026-12-27 g: the Mac has only old packages left: two leftovers and an app Homebrew dropped.
+    # Clean up and Remove run the REAL rivet-apply (machines_remove.py) through fake-apply.py. Removing the app
+    # stops on the Mac's password, so the driver gives it in Rivet's box: a wrong one first, then the right one.
+    DRIVER=$HERE/qa/driver-other.js; LIMIT=140; APPLY_SC=machines-remove; ENVX="FAKE_SSH_PASSWORD=qa-c4nary-pw"
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-remove \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
+  fi
   if [ "$SC" = held ]; then
     DRIVER=$HERE/qa/driver-held.js; LIMIT=110
     # the trial reads state.json from disk, so the fake collector runs once before the app
@@ -436,6 +444,14 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     got=$(grep -E '^(APPLY|PASSWORD) ' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
     want='PASSWORD check wrong|PASSWORD check right|PASSWORD check right|APPLY brew cask maccy|PASSWORD check right|PASSWORD check right|APPLY apt docker-ce syncthing|'
     echo "$SC: the fake machines saw: ${got:-nothing}"
+    [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
+    if grep -rlE 'c4nary-pw|not-the-one' "$QAHOME" "$LOG"; then echo "$SC: the password is in the files above"; EXTRA=bad
+    else echo "$SC: the password is in no file of the scratch HOME and not in the app's log"; fi
+  fi
+  if [ "$SC" = other-machines-remove ]; then
+    got=$(grep -E '^(APPLY|PASSWORD) ' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
+    want='APPLY uninstall formula icu4c@76|APPLY uninstall formula icu4c@77|APPLY uninstall cask rar|PASSWORD check wrong|PASSWORD check right|PASSWORD check right|APPLY uninstall cask rar|'
+    echo "$SC: the fake machine saw: ${got:-none}"
     [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
     if grep -rlE 'c4nary-pw|not-the-one' "$QAHOME" "$LOG"; then echo "$SC: the password is in the files above"; EXTRA=bad
     else echo "$SC: the password is in no file of the scratch HOME and not in the app's log"; fi

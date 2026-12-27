@@ -164,8 +164,16 @@ Optional parts, shown only when present:
   repairs nothing. It never installs macOS itself, never restarts or shuts down
   another machine, and never puts these rows in "Update the safe ones".
   `"hold_when_unwell": true` leaves that machine alone while this PC reports a problem.
-  A package Rivet could not update (Homebrew disabled it, for example) is remembered and not offered again until a newer version appears or a
-  month has passed; the row says which ones need you at the machine, and why.
+  A package Rivet could not update (it did not build, for example) is remembered and not offered
+  again until a newer version appears or a month has passed; the row says why, and which ones
+  need you at the machine.
+
+  Old Homebrew packages are cleaned up too: one that was only installed for something
+  else, that nothing uses any more, and that is behind or dropped by Homebrew is removed
+  as part of Update ("Clean up" when that is all there is). A package of yours that
+  Homebrew no longer offers gets its own Remove, which asks first: it cannot be
+  installed again from Homebrew. Homebrew itself refuses to remove anything in use. When the
+  machine wants its password for a removal, Rivet asks for it the same way as for an update.
 
   Tailscale on a Mac has no update command; the app updates itself. When it is set to,
   Rivet shows nothing unless it has stayed behind for two weeks. When it is not, one
