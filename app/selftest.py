@@ -149,7 +149,7 @@ def machine_password(rows, core, mapt):
           "checked once, then the run gets it on stdin, never as an argument (%s)" % calls())
     check(Box.made[0].spec["label"] == "MacBook" and Box.made[0].spec["names"] == ["maccy"] and Box.made[0].closed == 1 and not b._asking,
           "the box knew what it asks for and is closed")
-    check(canary not in repr(vars(b)) and b._pw is None, "the bridge keeps nothing of it after the run")
+    check(canary not in repr(vars(b)), "the bridge keeps nothing of it after the run")
     everything += out
 
     # 2026-12-27 k: a macOS install runs for half an hour or more; closing the app would cut it off
@@ -235,45 +235,21 @@ def machine_password(rows, core, mapt):
           "wrong twice: the Remove is not started again (%s)" % calls())
     everything += out
 
-    # Update now: asked once per machine, up front; Skip leaves out only what needs it
+    # 2026-12-27 r: machine rows left "Update now". A ticked batch never asks, never opens an ssh session
     local = next(r for r in rows if r["id"] == "npm:a")
-    second = dict(mpw, id="machine:laptop:other")
-    b, out = fresh([RIGHT, ("cancel", None)], [local, core, mpw, second, mixed])
-    ids = [local["id"], mpw["id"], second["id"], mixed["id"]]
-    b.handle(json.dumps({"cmd": "machinePassword", "ids": ids}))
-    wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
-    check([x.spec["label"] for x in Box.made] == ["MacBook", "NAS"] and all(x.spec["batch"] for x in Box.made)
-          and Box.made[0].spec["names"] == ["maccy", "maccy"], "one box per machine, before anything runs")
-    check([m for m in out if m.get("type") == "password"] == [{"type": "password", "ids": ids}], "the page only hears that the asking is over")
-    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": ids}))
-    wait_for(lambda: any(m["event"].get("step") == "batch" for m in out if m.get("type") == "other") and not b.applying, 8000)
-    check(calls()[1:] == ["--other-update npm:a", "--other-update machine:laptop:brew --password-stdin right",
-                          "--other-update machine:laptop:other --password-stdin right", "--other-update machine:nas:apt"],
-          "the local row, both MacBook rows with the password, the NAS row without it: no second question (%s)" % calls())
-    check(len(Box.made) == 2 and b._pw is None and canary not in repr(vars(b)), "forgotten when the run is over")
-    everything += out
-    b, out = fresh([("cancel", None)], [local, mpw])
-    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [mpw["id"], local["id"]]}))
+    b, out = fresh([RIGHT], [local, mpw, mixed])
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [mpw["id"], local["id"], mixed["id"]]}))
     wait_for(lambda: any(m["event"].get("step") == "batch" for m in out if m.get("type") == "other") and not b.applying, 8000)
     bt = next(m["event"]["batch"] for m in out if m.get("type") == "other" and m["event"].get("step") == "batch")
-    check(calls() == ["--other-update npm:a"] and bt["skipped"] == [mpw["id"]] and bt["ran"] == [local["id"]],
-          "skipped: only that row is left out, the rest runs (%s)" % bt)
+    check(Box.made == [] and calls() == ["--other-update npm:a"] and bt["refused"] == [mpw["id"], mixed["id"]],
+          "ticked for Update now: the local row runs, machine rows are refused and nobody is asked (%s)" % bt)
+    b.handle(json.dumps({"cmd": "machinePassword", "ids": [mpw["id"]]}))
+    check(Box.made == [] and not hasattr(b, "cmd_machinePassword") and not hasattr(b, "_pw"),
+          "the command that asked before Update now is gone, and nothing typed is kept anywhere")
     b, out = fresh([RIGHT], [local, mpw])
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [mpw["id"], local["id"]]}))
     wait_for(lambda: any(m["event"].get("step") == "batch" for m in out if m.get("type") == "other") and not b.applying, 8000)
     check(Box.made == [] and calls() == ["--other-update npm:a"], "\"Update the safe ones\" never asks and never runs it")
-    b, out = fresh([RIGHT], [mpw])
-    b.handle(json.dumps({"cmd": "machinePassword", "ids": [mpw["id"]]}))
-    wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
-    b.on_restart_app = lambda: restarts.append(1)
-    b.handle(json.dumps({"cmd": "restartApp"}))
-    wait_for(lambda: restarts, 150)
-    check(not b._asking and not b.busy and refused(out) == HELD and restarts == [],
-          "Restart Rivet is refused while a typed password waits for its run (%s)" % refused(out))
-    check(b._pw == {"laptop": canary} and b._pw_tick() is False and b._pw is None, "typed, and then no run came: forgotten by the clock")
-    b.handle(json.dumps({"cmd": "restartApp"}))
-    wait_for(lambda: restarts, 1000)
-    check(restarts == [1], "and then Rivet can restart")
 
     # the password is in nothing the bridge said or wrote
     found = [f for d, _s, fs in os.walk(TMP) for f in fs if canary in open(os.path.join(d, f), errors="replace").read()]
@@ -1250,7 +1226,7 @@ def run():
           "the row's confirmation becomes --confirmed, nothing else does (%s)" % calls)
 
     # ------------------------------------- Other machines (2026-12-27 b)
-    print("\nother machines: tickable, never in the safe set, after the local rows and before HA core:")
+    print("\nother machines: never ticked, never in the safe set (2026-12-27 r: each row has its own button):")
     mbrew = {"id": "machine:laptop:brew", "source": "machine", "name": "Homebrew", "machine": "laptop", "status": "ok",
              "severity": "patch", "action": "update", "confirm": True, "warning": None}
     mapt = dict(mbrew, id="machine:nas:apt", name="apt packages", machine="nas", confirm=False)
@@ -1261,7 +1237,7 @@ def run():
     mts = dict(mbrew, id="machine:laptop:tailscale", name="Tailscale", action="turn_on", confirm=False)   # 2026-12-27 f
     check(not U.Bridge.other_tickable(mts) and not U.Bridge.other_safe(mts),
           "Tailscale's \"Turn on\" is a setting: never ticked, never in the safe set")
-    check(U.Bridge.other_tickable(mbrew) and U.Bridge.other_tickable(mapt), "a machine row with Update can be ticked")
+    check(not U.Bridge.other_tickable(mbrew) and not U.Bridge.other_tickable(mapt), "a machine row with Update cannot be ticked")
     check(not any(U.Bridge.other_safe(r) for r in (mbrew, mapt, mcopy, mmac)),
           "no machine row is ever in the safe set, not even a patch that needs no confirmation")
     check(not U.Bridge.other_tickable(mcopy) and not U.Bridge.other_tickable(mmac),
@@ -1274,11 +1250,10 @@ def run():
                          "ids": [core["id"], mbrew["id"], "npm:a", mapt["id"], mcopy["id"], mmac["id"], mts["id"]]}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
-    check(calls == ["--other-update npm:a", "--other-update machine:laptop:brew --confirmed",
-                    "--other-update machine:nas:apt", "--other-update %s --confirmed" % core["id"]],
-          "ticked: the local row, then the machines one at a time (the one that asks with --confirmed), core last (%s)" % calls)
+    check(calls == ["--other-update npm:a", "--other-update %s --confirmed" % core["id"]],
+          "ticked: the local row, then core last; nothing on another machine (%s)" % calls)
     refused = [e["other_id"] for e in oevs() if e.get("step") == "done" and e["other"]["result"] == "refused"]
-    check(refused == [mcopy["id"], mmac["id"], mts["id"]], "a Copy row, macOS and the Tailscale setting are refused, never run (%s)" % refused)
+    check(refused == [mbrew["id"], mapt["id"], mcopy["id"], mmac["id"], mts["id"]], "every machine row in a ticked batch is refused, never run (%s)" % refused)
     out.clear()
     open(os.path.join(TMP, "other-calls.log"), "w").close()
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [mapt["id"], mbrew["id"], "npm:a"]}))
@@ -1701,7 +1676,7 @@ def run():
         b.handle(json.dumps({"cmd": "ready"}))
         wait_for(lambda: b._health is None, 8000)
         v = versions(out)[-1]["version"]
-        check(v == {"text": "0.2.0.1 (aaaaaaa)", "started_at": U.STARTED_AT, "disk": None}, "same code on disk: %s" % v)
+        check(v == {"text": "0.2.0.1 (aaaaaaa)", "started_at": U.STARTED_AT, "disk": None, "queued": False}, "same code on disk: %s" % v)
         out.clear()
         b.check_version()
         check(out == [], "a focus with nothing new says nothing")
@@ -1735,6 +1710,49 @@ def run():
         b.handle(json.dumps({"cmd": "restartApp"}))
         wait_for(lambda: restarts, 1000)
         check(restarts == [1], "idle: the window is asked to restart, once")
+        # 2026-12-27 r: the button is never dead. While something runs, `when_done` queues the restart
+        U.Bridge.RESTART_POLL_MS = 20
+        del restarts[:]
+        out.clear()
+        b._other = {"id": "x"}
+        b.handle(json.dumps({"cmd": "restartApp", "when_done": True}))
+        wait_for(lambda: restarts, 300)
+        check(versions(out)[-1]["version"]["queued"] is True and "refused" not in versions(out)[-1] and not restarts,
+              "Restart when it is done: queued, not refused, and nothing restarts while the run is on")
+        b._other = None
+        wait_for(lambda: restarts, 2000)
+        check(restarts == [1] and b._restart_queued is False, "the run ended: the window restarts by itself, once")
+        del restarts[:]
+        b._applying = True
+        b.handle(json.dumps({"cmd": "restartApp", "when_done": True}))
+        b.handle(json.dumps({"cmd": "restartApp", "when_done": True}))        # a second click queues nothing more
+        out.clear()
+        b.handle(json.dumps({"cmd": "restartCancel"}))
+        check(versions(out)[-1]["version"]["queued"] is False, "Do not restart: the page hears it is off")
+        b._applying = False
+        wait_for(lambda: restarts, 400)
+        check(restarts == [], "and the window stays when the run ends")
+        b._applying = True
+        b.handle(json.dumps({"cmd": "restartApp", "when_done": True}))
+        b._applying, b._collect_proc = False, object()                         # the check that follows an update
+        wait_for(lambda: restarts, 300)
+        check(restarts == [], "a check that starts right after the update still holds the restart")
+        b._collect_proc = None
+        b._applying = True
+        wait_for(lambda: restarts, 100)
+        b._applying = False
+        wait_for(lambda: restarts, 2000)
+        check(restarts == [1], "something new that started in between is waited for too, then it restarts")
+        del restarts[:]
+        b._applying = True
+        b.handle(json.dumps({"cmd": "restartApp", "when_done": True}))
+        on_disk[0] = ident("a")
+        b.check_version()
+        b._applying = False
+        wait_for(lambda: restarts, 400)
+        check(restarts == [] and b._restart_queued is False, "the code on disk is this window's again: the queued restart is dropped")
+        on_disk[0] = ident("c")
+        b.check_version()
         out.clear()
         on_disk[0] = ident("a")
         b.check_version()
