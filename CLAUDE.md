@@ -74,12 +74,31 @@ scripts/test.sh list     # what is in each tier, with counts
 
 ## Speed
 
-`scripts/perf.sh` (about 2 min, fixtures only, one nested headless shell) prints start-up, page
-work on a 300-update day, memory, idle CPU and the backend on a fixture; `--compare baseline`
+`scripts/perf.sh` (about 3 min, fixtures only, nested headless shells) prints start-up, page
+work on a 300-update day, scrolling, memory, idle CPU and the backend on a fixture; `--compare baseline`
 shows the change against `docs/perf/baseline.json`, `--save NAME` writes a new one. Baseline
-2026-12-24: list on screen 535 ms after launch, a 300-update render 10 ms, a click 21 ms, 178 MB,
-idle CPU 0. The real collector is not in it (dnf5, flatpak, the network; 2.2 s typical in
-`collect.log`, 15 s when new updates go to the model).
+2026-12-27: list on screen 614 ms after launch, a 300-update render 10 ms, a click 23 ms, 216 MB,
+idle CPU 0, scrolling 60 frames a second. The real collector is not in it (dnf5, flatpak, the
+network; 2.2 s typical in `collect.log`, 15 s when new updates go to the model).
+
+Scrolling (`scroll_*`) turns a real wheel in the nested shell and reads when the compositor showed
+each frame. The default run (software, 1280x860) only guards the page. What GTK does with WebKit's
+frames shows on the graphics card alone, so after touching the launcher, or a GTK / WebKitGTK / driver
+update, run (30 s, some graphics memory):
+
+```sh
+RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu   # 4K at 125%
+```
+
+- 2026-12-27: with NVIDIA, GTK's Vulkan renderer cannot import WebKit's buffers and copied every
+  frame through main memory: 24 frames a second, 48 ms to the first frame, 2 cores busy. The launcher
+  now picks GTK's GL renderer there (59, 18 ms, 4 %). `GDK_DEBUG=dmabuf` shows it: "Used
+  GskGLRenderer for downloading" on every frame is the bad case.
+- That also moved the software baseline on an NVIDIA machine (list on screen 535 to 614 ms, 178 to
+  216 MB): GL on llvmpipe instead of Vulkan on lavapipe. On the card itself start-up and memory did
+  not change (measured old against new, twice).
+- `scroll_first_ms` and `scroll_web_ticks` move first; frames a second stay at 60 until much later.
+  `RIVET_PERF_SLOW=60` (a wheel handler that blocks 60 ms) takes the first frame from 18 to 76 ms.
 
 ## QA rules ("it compiles" is not "it works")
 

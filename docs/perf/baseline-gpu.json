@@ -1,0 +1,29 @@
+{
+ "schema": 1,
+ "commit": "2676cb4",
+ "starts": 0,
+ "renderer": "gpu",
+ "cpus": 32,
+ "metrics": {
+  "start_page_ms": null,
+  "start_page_first_ms": null,
+  "start_list_ms": null,
+  "start_list_first_ms": null,
+  "page_list_ms": null,
+  "render300_ms": null,
+  "accordion300_ms": null,
+  "click300_ms": null,
+  "filter300_ms": null,
+  "rss_mb": null,
+  "idle_ticks": null,
+  "after_run_ticks": null,
+  "collect_fixture_ms": null,
+  "steam_check_ms": null,
+  "scroll_fps": 58.9,
+  "scroll_gap_ms": 16.8,
+  "scroll_first_ms": 17.6,
+  "scroll_app_ticks": 4.3,
+  "scroll_web_ticks": 8.3,
+  "ui_bytes": 255958
+ }
+}
