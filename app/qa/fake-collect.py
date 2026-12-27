@@ -6,6 +6,9 @@ flatpak world (backend/fixtures/fake_held.py), so the row follows what try / kee
 did. Once 3.16.30 has been marked bad, "Flathub" publishes 3.16.31.
 RIVET_FAKE_SCENARIO=release (2026-11-03): the sample plus the newer-Fedora row, built by the
 REAL backend/release.py + rules from a canned check (Fedora 45 out, one repo without it).
+RIVET_FAKE_SCENARIO=machines (2026-12-27): the sample plus Other machines, read by the REAL
+backend/machines.py through backend/fixtures/fake_ssh.py (a Mac, a Pi that patches itself, a NAS
+that answered an hour ago and is off now, a box that refuses the key). No ssh, no network.
 """
 import json, os, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -30,6 +33,42 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "release":
     doc["summary"]["total"] += 1
     doc["flags"]["reboot_required"] = True
     doc["host"]["os"] = "Fedora Linux 44 (Workstation Edition)"
+
+if os.environ.get("RIVET_FAKE_SCENARIO") == "machines":
+    import datetime, tempfile
+    backend = os.path.join(here, "..", "..", "backend")
+    sys.path.insert(0, backend)
+    import elsewhere, machines
+    cfg = os.path.join(tempfile.mkdtemp(prefix="rivet-qa-machines-"), "machines.json")
+    json.dump({"machines": [{"host": "laptop", "label": "MacBook", "kind": "mac"},
+                            {"host": "pi@raspberrypi.local", "label": "Pi", "kind": "debian", "id": "pi"},
+                            {"host": "nas", "label": "NAS", "kind": "debian"},
+                            {"host": "backup@vault", "label": "Backup box", "kind": "debian"}]}, open(cfg, "w"))
+
+    class Ctx(elsewhere.Ctx):
+        def http_json(self, url, **kw):                 # Tailscale's release feed, canned
+            return {"Version": "1.90.6", "MacZipsVersion": "1.90.8"}
+
+    def read(prev, up):
+        os.environ["FAKE_SSH_UP"] = up
+        env = dict(os.environ, RIVET_SSH_BIN=os.path.join(backend, "fixtures", "fake_ssh.py"))
+        return machines.collect(Ctx(deadline=time.monotonic() + 30, env=env, prev=prev), cfg)
+
+    first = read(None, "nas")                            # an hour ago the NAS answered
+    ago = (datetime.datetime.now().astimezone() - datetime.timedelta(hours=1)).replace(microsecond=0).isoformat()
+    for it in first["items"]:
+        it["checked_at"] = ago
+    for m in first["machines"]:
+        m["reached_at"] = m["reached_at"] and ago
+    r = read({"machines": first["machines"], "items": first["items"]}, "")     # now it is off
+    ew = doc["elsewhere"]
+    ew["items"] = [i for i in ew["items"] if i.get("source") != "machine"] + [elsewhere.decide_action(i) for i in r["items"]]
+    ew["machines"] = r["machines"]
+    ew["sources"].append({"id": "machine", "title": "Other machines", "status": r["status"], "checked": r["checked"],
+                          "stale": sum(1 for i in r["items"] if i["status"] == "ok"), "error": None, "hint": None,
+                          "checked_at": ew.get("checked_at"), "duration_ms": 0, "v": elsewhere.ROW_VERSION})
+    ew["counts"] = {k: sum(1 for i in ew["items"] if i["status"] == v)
+                    for k, v in (("stale", "ok"), ("failed", "failed"), ("cant_check", "cant_check"))}
 
 if os.environ.get("RIVET_FAKE_SCENARIO") in ("hacore", "hacore-none"):
     # 2026-11-10: the Home Assistant core row investigated by the REAL backend/ha_core.py: canned

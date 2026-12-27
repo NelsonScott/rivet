@@ -1,0 +1,686 @@
+#!/usr/bin/env python3
+"""Other machines (backend/machines.py): a Mac and a Debian box read over ssh, against canned
+answers. No ssh runs and nothing is fetched: FakeCtx plays ssh by host and the Tailscale feed.
+
+    python3 backend/tests/test_machines.py
+"""
+import datetime as dt
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+BACKEND = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BACKEND))
+SCRATCH = Path(tempfile.mkdtemp(prefix="rivet-machines-test-"))
+os.environ.setdefault("RIVET_STATE_DIR", str(SCRATCH / "state"))
+os.environ.setdefault("RIVET_CONFIG_DIR", str(SCRATCH / "config"))
+
+import elsewhere as E  # noqa: E402
+import know as K  # noqa: E402
+import machines as M  # noqa: E402
+
+NOW = time.time()
+MAC = {"id": "laptop", "host": "laptop", "label": "MacBook", "kind": "mac"}
+PI = {"id": "pi", "host": "pi@raspberrypi.local", "label": "Pi", "kind": "debian"}
+FEED = {"Version": "1.90.6", "MacZipsVersion": "1.90.8"}
+TAILNET_IP = ".".join(["100", "64", "0", "9"])      # built here: the tree scan forbids a literal one
+
+
+def ep(days=0.0, hours=0.0) -> int:
+    return int(NOW - days * 86400 - hours * 3600)
+
+
+def stamp(e: int) -> str:
+    return dt.datetime.fromtimestamp(e).strftime("%Y-%m-%d %H:%M:%S") + ",000"
+
+
+def out(sections: dict, end=True) -> str:
+    text = "".join(f"@@RIVET {k}\n{v.rstrip()}\n" for k, v in sections.items())
+    return text + ("@@RIVET end\n" if end else "")
+
+
+BREW = json.dumps({
+    "formulae": [
+        {"name": "ffmpeg", "installed_versions": ["7.1.1"], "current_version": "9.1", "pinned": False},
+        {"name": "jq", "installed_versions": ["1.7.1"], "current_version": "1.7.4", "pinned": False},
+        {"name": "libpng", "installed_versions": ["1.6.40"], "current_version": "1.6.55", "pinned": False},
+        {"name": "node", "installed_versions": ["22.1.0"], "current_version": "24.0.0", "pinned": True},
+    ],
+    "casks": [{"name": "maccy", "installed_versions": ["2.1.0"], "current_version": "2.8.0", "pinned": False}],
+})
+SU_TWO = """Software Update Tool
+
+Finding available software
+Software Update found the following new or updated software:
+* Label: Command Line Tools for Xcode 27.3-27.3
+\tTitle: Command Line Tools for Xcode 27.3, Version: 27.3, Size: 525423KiB, Recommended: YES,
+* Label: macOS 27.3.1-26C91
+\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 6277347KiB, Recommended: YES, Action: restart,
+"""
+SU_NONE = "Software Update Tool\n\nFinding available software\nNo new software available.\n"
+
+
+def mac_out(*, ts="1.90.2\nstandalone", brew=BREW, su=SU_TWO, list_age=0.5, auto="1", end=True, cut=None):
+    sec = {"os": f"27.2.1\n26C80\narm64\n{int(NOW)}",
+           "auto": f"AutomaticDownload=1\nAutomaticallyInstallMacOSUpdates={auto}\nCriticalUpdateInstall=1",
+           "tailscale": ts}
+    if brew is not None:
+        sec["brew"] = f"bin /opt/homebrew/bin/brew\nstamp {ep(list_age)}"
+        sec["brew-leaves"] = "ffmpeg\njq\nnode"
+        sec["brew-outdated"] = brew
+    else:
+        sec["brew"] = ""
+    sec["softwareupdate"] = su
+    if cut:
+        keys = list(sec)
+        sec = {k: sec[k] for k in keys[:keys.index(cut)]}
+        end = False
+    return out(sec, end)
+
+
+UU_OK = ("{a} INFO Starting unattended upgrades script\n"
+         "{a} INFO Allowed origins are: origin=Debian,codename=trixie,label=Debian\n"
+         "{a} INFO No packages found that can be upgraded unattended and no pending auto-removals\n")
+UU_CFG = ('APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n'
+          'Unattended-Upgrade::Origins-Pattern:: "origin=Debian,codename=${distro_codename},label=Debian";\n'
+          'Unattended-Upgrade::Origins-Pattern:: "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";\n'
+          'Unattended-Upgrade::Origins-Pattern:: "origin=Raspberry Pi Foundation,codename=${distro_codename}";\n'
+          'Unattended-Upgrade::Automatic-Reboot "true";\nUnattended-Upgrade::Automatic-Reboot-Time "04:30";\n')
+APT_HEAD = "Listing...\n"
+APT_PLAIN = APT_HEAD + "curl/stable 8.14.1-2+deb13u2 arm64 [upgradable from: 8.14.1-2]\n" \
+                       "htop/stable 3.4.1-5 arm64 [upgradable from: 3.4.1-4]\n"
+APT_SEC = APT_HEAD + "libssl3t64/stable-security 3.5.4-1~deb13u2 arm64 [upgradable from: 3.5.4-1~deb13u1]\n" \
+                     "linux-image-rpi-v8/stable 1:6.18.65-1+rpt1 arm64 [upgradable from: 1:6.18.34-1+rpt1]\n"
+APT_THIRD = APT_HEAD + "grafana/stable 13.1.0 arm64 [upgradable from: 13.0.2]\n"
+
+
+def deb_out(*, apt=APT_HEAD, lists_h=9, run_h=6, cfg=UU_CFG, timer="enabled", log=None, reboot="",
+            kernels="6.18.65+rpt-rpi-v8\n6.18.65+rpt-rpi-2712", running="6.18.65+rpt-rpi-v8", dpkg="", end=True):
+    run_e = ep(hours=run_h) if run_h is not None else None
+    return out({
+        "os": f"Debian GNU/Linux 13 (trixie)\n{running}\n{int(NOW)}\nRaspberry Pi 4 Model B Rev 1.5",
+        "apt": apt,
+        "stamps": f"update-stamp {ep(hours=lists_h)}\nupgrade-stamp {run_e or ''}\nunattended-upgrades-stamp {run_e or ''}",
+        "reboot": reboot, "kernels": kernels, "uu-config": cfg, "uu-timer": timer,
+        "uu-log": UU_OK.format(a=stamp(run_e or ep(1))) if log is None else log, "dpkg": dpkg}, end)
+
+
+class FakeCtx(E.Ctx):
+    """ssh: {host: (rc, stdout, stderr)}; -G: {host: hostname}; feed: dict | Exception."""
+
+    def __init__(self, ssh=None, feed=FEED, resolve=None, prev=None, env=None, have_ssh=True):
+        super().__init__(deadline=time.monotonic() + 60, env=env or {}, prev=prev)
+        self.ssh, self.feed, self.resolve, self.have_ssh = ssh or {}, feed, resolve or {}, have_ssh
+        self.calls, self.urls = [], []
+
+    def which(self, name, *fallbacks):
+        return "/fake/ssh" if name == "ssh" and self.have_ssh else None
+
+    def run(self, cmd, timeout=None, env=None):
+        self.calls.append(list(cmd))
+        assert os.path.basename(cmd[0]) == "ssh", cmd
+        if "-G" in cmd:
+            host = cmd[-1]
+            return SimpleNamespace(returncode=0, stdout=f"hostname {self.resolve.get(host, host)}\n", stderr="")
+        host = cmd[cmd.index("--") + 1]
+        if host not in self.ssh:
+            raise AssertionError(f"unexpected ssh to {host}")
+        rc, so, se = self.ssh[host]
+        return SimpleNamespace(returncode=rc, stdout=so, stderr=se)
+
+    def http_json(self, url, *, headers=None, timeout=None, data=None):
+        self.urls.append(url)
+        assert url == M.TAILSCALE_FEED and data is None, url
+        if isinstance(self.feed, Exception):
+            raise self.feed
+        return self.feed
+
+
+def one(m, text, rc=0, err="", **kw):
+    ctx = FakeCtx({m["host"]: (rc, text, err)}, **kw)
+    rows, entry = M.check_one(E, ctx, "/fake/ssh", m, getattr(ctx, "prev", None), NOW)
+    return {r["id"].split(":", 2)[2]: r for r in rows}, entry, ctx
+
+
+class Config(unittest.TestCase):
+    def load(self, obj):
+        p = SCRATCH / f"m-{time.monotonic_ns()}.json"
+        p.write_text(obj if isinstance(obj, str) else json.dumps(obj))
+        return M.load_config(p)
+
+    def test_no_file_is_absent_and_shows_nothing(self):
+        self.assertEqual(M.load_config(SCRATCH / "nope.json"), ([], None))
+        r = M.collect(FakeCtx(), SCRATCH / "nope.json")
+        self.assertEqual((r["status"], r["items"]), ("absent", []))
+
+    def test_entries(self):
+        ms, err = self.load({"machines": [
+            {"host": "laptop", "label": "MacBook", "kind": "mac"},
+            {"host": "pi@raspberrypi.local", "kind": "debian"},
+            {"host": "-oProxyCommand=touch /tmp/x", "kind": "mac"},
+            {"host": "a;b", "kind": "mac"}, {"host": "box", "kind": "windows"},
+            {"host": "laptop", "kind": "mac"}, "nonsense"]})
+        self.assertEqual([(m["id"], m["host"], m["label"], m["kind"]) for m in ms],
+                         [("laptop", "laptop", "MacBook", "mac"),
+                          ("pi-raspberrypi-local", "pi@raspberrypi.local", "pi@raspberrypi.local", "debian")])
+        for word in ("ssh alias", "kind must be", "listed twice"):
+            self.assertIn(word, err)
+
+    def test_a_plain_list_works_and_garbage_is_a_failed_source(self):
+        self.assertEqual(len(self.load([{"host": "a", "kind": "mac"}])[0]), 1)
+        ms, err = self.load("{not json")
+        self.assertEqual(ms, [])
+        self.assertIn("could not be read", err)
+        p = SCRATCH / "bad.json"
+        p.write_text("{not json")
+        r = M.collect(FakeCtx(), p)
+        self.assertEqual(r["status"], "failed")
+
+    def test_a_bad_entry_does_not_stop_the_good_one(self):
+        p = SCRATCH / "mixed.json"
+        p.write_text(json.dumps([{"host": "pi@raspberrypi.local", "label": "Pi", "kind": "debian", "id": "pi"},
+                                 {"host": "x y", "kind": "mac"}]))
+        r = M.collect(FakeCtx({PI["host"]: (0, deb_out(), "")}), p)
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual([m["status"] for m in r["machines"]], ["ok"])
+        self.assertEqual([i["id"] for i in r["items"]], ["machine:_config"])
+        self.assertEqual(r["items"][0]["status"], "failed")
+
+    def test_no_ssh_on_this_pc(self):
+        p = SCRATCH / "one.json"
+        p.write_text(json.dumps([{"host": "laptop", "kind": "mac"}]))
+        r = M.collect(FakeCtx(have_ssh=False), p)
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("ssh is not installed", r["error"])
+
+
+class ReadOnly(unittest.TestCase):
+    """What Rivet may say to another machine: a constant script, nothing that changes it."""
+
+    # every program the scripts may start, and for the ones that could change something, the only
+    # first argument they may get
+    ALLOWED = {"export": None, "s": None, "printf": None, "echo": None, "sw_vers": None, "uname": None,
+               "date": None, "head": None, "tail": None, "sort": None, "tr": None, "cat": None, "ls": None,
+               "grep": None, "stat": None, "command": ("-v",), "[": None, ".": None,
+               "defaults": ("read",), "softwareupdate": ("-l",), "apt": ("list",), "apt-config": ("dump",),
+               "systemctl": ("is-enabled",), "dpkg": ("--audit",),
+               '"$B"': ("leaves", "outdated", "--cache", "--repository"), '"$T/MacOS/Tailscale"': ("version",)}
+    SHELL_WORDS = {"for", "do", "done", "if", "then", "else", "fi", "{", "}"}
+
+    def commands(self, script):
+        """(program, first argument) for everything in command position: a small shell reader that
+        knows double quotes, $(...) (also inside quotes), ( ... ) and the separators."""
+        out = []
+
+        def segment(words):
+            while words and (words[0] in self.SHELL_WORDS or re.fullmatch(r"[A-Za-z_]+=.*", words[0])):
+                if words[0] == "for":             # `for k in a b c`: names, not programs
+                    return
+                words = words[1:]
+            if words:
+                out.append((words[0], words[1] if len(words) > 1 else ""))
+
+        def read(i, closing):
+            words, cur, quoted = [], "", False
+
+            def flush_word():
+                nonlocal cur
+                if cur:
+                    words.append(cur)
+                cur = ""
+
+            def flush_segment():
+                nonlocal words
+                flush_word()
+                segment(words)
+                words = []
+
+            while i < len(script):
+                c = script[i]
+                if script.startswith("$(", i):
+                    i = read(i + 2, True)
+                    cur += "SUB"
+                    continue
+                if c == '"':
+                    quoted = not quoted
+                    cur += c
+                elif quoted:
+                    cur += c
+                elif c == "(":
+                    flush_segment()
+                    i = read(i + 1, True)
+                    continue
+                elif c == ")" and closing:
+                    flush_segment()
+                    return i + 1
+                elif c in "\n;|" or (c == "&" and script[i - 1] != ">"):
+                    flush_segment()
+                elif c.isspace():
+                    flush_word()
+                else:
+                    cur += c
+                i += 1
+            flush_segment()
+            return i
+
+        read(0, False)
+        return out
+
+    def test_the_scripts_install_nothing_and_never_escalate(self):
+        for kind, script in M.SCRIPTS.items():
+            self.assertNotIn("'", script, kind)           # travels as ONE single-quoted argument
+            self.assertNotRegex(script, r"\bsudo\b|\bdoas\b|\bpkexec\b", kind)
+            self.assertNotRegex(script, r">(?!/dev/null|&1)", kind)       # no redirect into a file
+            seen = self.commands(script)
+            self.assertGreater(len(seen), 15, kind)
+            for prog, arg in seen:
+                self.assertIn(prog, self.ALLOWED, f"{kind}: {prog} {arg}")
+                if self.ALLOWED[prog]:
+                    self.assertIn(arg, self.ALLOWED[prog], f"{kind}: {prog} {arg}")
+        self.assertIn("HOMEBREW_NO_AUTO_UPDATE=1", M.MAC_SCRIPT)
+
+    def test_the_audit_itself_catches_a_write(self):
+        for bad in ("s os\nsudo apt-get upgrade -y\n", "softwareupdate -i -a\n", 'if true; then "$B" upgrade; fi\n',
+                    "apt install foo\n", "x=$(systemctl reboot)\n", "echo ok | dpkg --configure -a\n"):
+            hit = [(p, a) for p, a in self.commands(bad)
+                   if p not in self.ALLOWED or (self.ALLOWED[p] and a not in self.ALLOWED[p])]
+            self.assertTrue(hit, bad)
+
+    def test_the_ssh_command_line(self):
+        _, _, ctx = one(MAC, mac_out())
+        argv = next(c for c in ctx.calls if "-G" not in c)
+        self.assertEqual(argv[0], "/fake/ssh")
+        self.assertIn("BatchMode=yes", argv)              # never a password prompt
+        self.assertIn(f"ConnectTimeout={M.CONNECT_S}", argv)
+        self.assertEqual(argv[-3:-1], ["--", "laptop"])   # the host can never be read as an option
+        self.assertEqual(argv[-1], "sh -c " + __import__("shlex").quote(M.MAC_SCRIPT))
+        self.assertNotIn("27.2.1", " ".join(argv))        # nothing a machine said goes back to it
+
+    def test_copy_commands_are_built_from_the_config_only(self):
+        rows, _, _ = one(MAC, mac_out(), resolve={"laptop": TAILNET_IP})
+        self.assertEqual(rows["brew"]["command"], "ssh laptop /opt/homebrew/bin/brew upgrade")
+        self.assertEqual(rows["tailscale"]["command"],
+                         "ssh laptop /Applications/Tailscale.app/Contents/MacOS/Tailscale update --yes")
+
+
+class Mac(unittest.TestCase):
+    def test_the_usual_day(self):
+        rows, entry, ctx = one(MAC, mac_out(), resolve={"laptop": TAILNET_IP})
+        self.assertEqual(set(rows), {"tailscale", "brew", "su-macos", "su-command-line-tools-for-xcode"})
+        self.assertEqual((entry["status"], entry["os"], entry["rows"]), ("ok", "macOS 27.2.1", 4))
+        self.assertEqual(entry["note"], "macOS installs its own updates overnight")
+        self.assertTrue(entry["reached_at"])
+        for r in rows.values():
+            self.assertEqual((r["source"], r["machine"], r["machine_label"], r["host"]),
+                             ("machine", "laptop", "MacBook", "laptop"))
+            self.assertIn(r["risk"], ("green", "yellow", "red"))
+            self.assertTrue(r["reason"])
+
+    def test_tailscale_is_compared_with_the_mac_build_of_the_feed(self):
+        rows, _, _ = one(MAC, mac_out(), resolve={"laptop": TAILNET_IP})
+        t = rows["tailscale"]
+        self.assertEqual((t["installed"], t["latest"], t["severity"]), ("1.90.2", "1.90.8", "patch"))
+        self.assertEqual(t["risk"], "yellow")             # ssh rides on it
+        self.assertIn("through Tailscale", t["reason"])
+        rows, _, _ = one(MAC, mac_out(), resolve={"laptop": "laptop.lan"})
+        self.assertEqual(rows["tailscale"]["risk"], "green")
+        rows, _, _ = one(MAC, mac_out(), resolve={"laptop": "laptop.tail1234.ts.net"})
+        self.assertEqual(rows["tailscale"]["risk"], "yellow")
+
+    def test_tailscale_current_app_store_or_missing_is_no_row(self):
+        for ts in ("1.90.8\nstandalone", "1.90.2\nmas", ""):
+            rows, _, ctx = one(MAC, mac_out(ts=ts))
+            self.assertNotIn("tailscale", rows, ts)
+        self.assertEqual(ctx.urls, [])                    # no app, no fetch
+
+    def test_tailscale_feed_down_is_failed_never_current(self):
+        rows, _, _ = one(MAC, mac_out(), feed=OSError("no route"))
+        self.assertEqual(rows["tailscale"]["status"], "failed")
+        self.assertIn("Not known to be current", rows["tailscale"]["hint"])
+
+    def test_macos_restarts_so_it_is_yellow_and_yours(self):
+        rows, _, _ = one(MAC, mac_out())
+        o = rows["su-macos"]
+        self.assertEqual((o["name"], o["installed"], o["latest"], o["risk"], o["badge"]),
+                         ("macOS", "27.2.1", "27.3.1", "yellow", "restart"))
+        self.assertEqual(o["manual"], "Needs you at MacBook")
+        self.assertIsNone(o["command"])
+        self.assertIn("by itself overnight", o["reason"])
+        c = rows["su-command-line-tools-for-xcode"]
+        self.assertEqual((c["name"], c["latest"], c["risk"], c["badge"]),
+                         ("Command Line Tools for Xcode", "27.3", "green", None))
+        self.assertIn("password", c["reason"])
+        rows, _, _ = one(MAC, mac_out(auto="0"))
+        self.assertNotIn("by itself", rows["su-macos"]["reason"])
+
+    def test_a_security_response_is_red(self):
+        su = SU_TWO + "* Label: macOS Security Response 27.2.1 (a)-26C80a\n" \
+                      "\tTitle: macOS Security Response 27.2.1 (a), Version: 27.2.1 (a), Size: 90000KiB, Recommended: YES, Action: restart,\n"
+        rows, _, _ = one(MAC, mac_out(su=su))
+        red = [r for r in rows.values() if r["risk"] == "red"]
+        self.assertEqual(len(red), 1)
+        self.assertEqual(red[0]["badge"], "security")
+
+    def test_nothing_from_apple(self):
+        rows, _, _ = one(MAC, mac_out(su=SU_NONE))
+        self.assertEqual([k for k in rows if k.startswith("su")], [])
+
+    def test_softwareupdate_that_errors_is_cant_check(self):
+        rows, _, _ = one(MAC, mac_out(su="Software Update Tool\n\nCan’t connect to the Apple Software Update server.\n"))
+        self.assertEqual(rows["softwareupdate"]["status"], "cant_check")
+        self.assertIn("Apple Software Update server", rows["softwareupdate"]["hint"])
+
+    def test_homebrew_is_one_row_with_members(self):
+        rows, _, _ = one(MAC, mac_out())
+        b = rows["brew"]
+        self.assertEqual((b["name"], b["summary"], b["count"], b["installed"], b["latest"]),
+                         ("Homebrew", "4 packages", 4, None, None))
+        self.assertEqual([p["name"] for p in b["members"]], ["ffmpeg", "maccy", "jq", "libpng"])   # pinned node is out
+        self.assertEqual(b["risk"], "yellow")             # ffmpeg 7 -> 9 is one you installed
+        self.assertIn("1 major jump among the ones you installed (ffmpeg 7 → 9)", b["reason"])
+        self.assertIn("4 behind: 2 you installed, 1 dependency, 1 app.", b["reason"])
+        self.assertEqual(b["members"][0]["leaf"], True)
+        self.assertEqual(b["members"][-1]["leaf"], False)
+
+    def test_homebrew_without_big_jumps_is_green(self):
+        doc = json.loads(BREW)
+        doc["formulae"] = doc["formulae"][1:3]
+        doc["casks"] = []
+        rows, _, _ = one(MAC, mac_out(brew=json.dumps(doc)))
+        self.assertEqual((rows["brew"]["risk"], rows["brew"]["summary"]), ("green", "2 packages"))
+        self.assertEqual(rows["brew"]["reason"], "2 behind: 1 you installed, 1 dependency.")
+
+    def test_homebrew_says_how_old_its_list_is(self):
+        rows, _, _ = one(MAC, mac_out(list_age=5))
+        self.assertIn("Homebrew's list is from 5 days ago.", rows["brew"]["reason"])
+        rows, _, _ = one(MAC, mac_out(list_age=60))
+        self.assertEqual(rows["brew"]["risk"], "yellow")
+        self.assertTrue(rows["brew"]["reason"].startswith("Homebrew last refreshed its own list 60 days ago"))
+
+    def test_homebrew_nothing_behind_or_not_installed_is_no_row(self):
+        rows, _, _ = one(MAC, mac_out(brew=json.dumps({"formulae": [], "casks": []})))
+        self.assertNotIn("brew", rows)
+        rows, _, _ = one(MAC, mac_out(brew=None))
+        self.assertNotIn("brew", rows)
+
+    def test_homebrew_garbage_is_failed(self):
+        rows, _, _ = one(MAC, mac_out(brew="Error: something else"))
+        self.assertEqual(rows["brew"]["status"], "failed")
+
+    def test_cut_short_keeps_what_it_had(self):
+        # the deadline hit while softwareupdate was still asking Apple (rc 124, partial output)
+        rows, entry, _ = one(MAC, mac_out(cut="softwareupdate"), rc=124, err="timeout after 40s")
+        self.assertEqual(entry["status"], "ok")
+        self.assertIn("brew", rows)
+        self.assertIn("tailscale", rows)
+        self.assertEqual(rows["softwareupdate"]["status"], "cant_check")
+        self.assertIn("cut short", entry["note"])
+
+
+class Debian(unittest.TestCase):
+    def test_a_box_that_looks_after_itself_shows_no_rows(self):
+        rows, entry, _ = one(PI, deb_out())
+        self.assertEqual(rows, {})
+        self.assertEqual((entry["os"], entry["model"]), ("Debian 13", "Raspberry Pi 4 Model B Rev 1.5"))
+        self.assertRegex(entry["note"], r"^Patches itself nightly \(Debian, Debian security, Raspberry Pi\), "
+                                        r"last run (today|yesterday) \d\d:\d\d; restarts itself at 04:30 when an update asks$")
+        su = entry["self_updating"]
+        self.assertEqual((su["enabled"], su["reboot"], su["reboot_time"], su["last_result"]),
+                         (True, True, "04:30", "nothing"))
+
+    def test_pending_before_the_nightly_run_is_its_own_business(self):
+        rows, _, _ = one(PI, deb_out(apt=APT_PLAIN, lists_h=2, run_h=6))     # lists newer than the last run
+        a = rows["apt"]
+        self.assertEqual((a["summary"], a["count"], a["risk"], a["self_handled"]), ("2 packages", 2, "green", True))
+        self.assertIn("installs these itself at its next nightly run", a["reason"])
+        self.assertIsNone(a["command"])
+        self.assertEqual(a["manual"], "Installs itself tonight")
+        self.assertEqual([(p["name"], p["installed"], p["latest"]) for p in a["members"]],
+                         [("curl", "8.14.1-2", "8.14.1-2+deb13u2"), ("htop", "3.4.1-4", "3.4.1-5")])
+
+    def test_a_kernel_among_them_is_yellow(self):
+        rows, _, _ = one(PI, deb_out(apt=APT_SEC, lists_h=2, run_h=6))
+        a = rows["apt"]
+        self.assertEqual((a["risk"], a["badge"]), ("yellow", "security"))
+        self.assertIn("linux-image-rpi-v8", a["reason"])
+        self.assertIn("restarts itself at 04:30", a["reason"])
+
+    def test_left_behind_by_the_nightly_run_needs_you(self):
+        rows, _, _ = one(PI, deb_out(apt=APT_THIRD, lists_h=9, run_h=6))     # it ran after the lists, grafana still waits
+        a = rows["apt"]
+        self.assertEqual((a["risk"], a["self_handled"]), ("yellow", False))
+        self.assertIn("left this one", a["reason"])
+        self.assertEqual(a["command"], "ssh pi@raspberrypi.local sudo apt-get upgrade")
+
+    def test_a_security_update_left_behind_is_red(self):
+        rows, _, _ = one(PI, deb_out(apt=APT_SEC, lists_h=9, run_h=6))
+        self.assertEqual(rows["apt"]["risk"], "red")
+        self.assertIn("1 security update (libssl3t64) waiting, and the nightly run", rows["apt"]["reason"])
+
+    def test_a_box_that_does_not_patch_itself(self):
+        cfg = 'APT::Periodic::Unattended-Upgrade "0";\n'
+        rows, entry, _ = one(PI, deb_out(apt=APT_PLAIN, cfg=cfg))
+        self.assertEqual(entry["note"], "Does not patch itself: updates wait until someone installs them")
+        self.assertEqual((rows["apt"]["risk"], rows["apt"]["self_handled"]), ("green", False))
+        rows, _, _ = one(PI, deb_out(apt=APT_SEC, cfg=cfg))
+        self.assertEqual(rows["apt"]["risk"], "red")
+        self.assertIn("does not patch itself", rows["apt"]["reason"])
+        rows, entry, _ = one(PI, deb_out(apt=APT_PLAIN, timer="disabled"))
+        self.assertFalse(entry["self_updating"]["enabled"])
+
+    def test_the_nightly_run_failing_is_red(self):
+        e = ep(hours=6)
+        log = UU_OK.format(a=stamp(ep(1))) + (f"{stamp(e)} INFO Starting unattended upgrades script\n"
+                                               f"{stamp(e)} ERROR Lock could not be acquired\n")
+        rows, _, _ = one(PI, deb_out(log=log))
+        s = rows["self-update"]
+        self.assertEqual((s["risk"], s["summary"]), ("red", "failed"))
+        self.assertIn("Lock could not be acquired", s["reason"])
+
+    def test_a_dry_run_in_the_log_is_not_the_last_run(self):
+        e = ep(hours=1)
+        log = UU_OK.format(a=stamp(ep(hours=6))) + (f"{stamp(e)} INFO Starting unattended upgrades script\n"
+                                                    f"{stamp(e)} INFO Option --dry-run given, *not* performing real actions\n"
+                                                    f"{stamp(e)} ERROR pretend\n")
+        rows, entry, _ = one(PI, deb_out(log=log))
+        self.assertEqual(rows, {})
+        self.assertEqual(entry["self_updating"]["last_result"], "nothing")
+
+    def test_the_nightly_run_gone_quiet_is_red(self):
+        rows, _, _ = one(PI, deb_out(run_h=24 * 6, lists_h=24 * 6 + 3))
+        self.assertEqual(rows["self-update"]["risk"], "red")
+        self.assertIn("last ran 6 days ago", rows["self-update"]["reason"])
+
+    def test_a_restart_that_waits(self):
+        rows, _, _ = one(PI, deb_out(reboot="required\nlinux-image-rpi-v8"))
+        r = rows["restart"]
+        self.assertEqual((r["risk"], r["badge"], r["summary"], r["manual"]),
+                         ("yellow", "restart", "needed", "Restarts itself at 04:30"))
+        self.assertIn("restarts itself at 04:30", r["reason"])
+        rows, _, _ = one(PI, deb_out(running="6.18.34+rpt-rpi-v8",
+                                     kernels="6.18.34+rpt-rpi-v8\n6.18.65+rpt-rpi-v8\n6.19.1+rpt-rpi-2712"))
+        r = rows["restart"]
+        self.assertEqual((r["installed"], r["latest"]), ("6.18.34", "6.18.65"))      # same flavour only
+        self.assertIn("Kernel 6.18.65 is installed; 6.18.34 is still running", r["reason"])
+        cfg = UU_CFG.replace('Automatic-Reboot "true"', 'Automatic-Reboot "false"')
+        rows, _, _ = one(PI, deb_out(reboot="required", cfg=cfg))
+        self.assertIn("never restarts another machine by itself", rows["restart"]["reason"])
+        self.assertEqual(rows["restart"]["manual"], "Needs you: restart Pi yourself")
+        self.assertIsNone(rows["restart"]["command"])
+
+    def test_broken_dpkg_is_red(self):
+        rows, _, _ = one(PI, deb_out(dpkg="The following packages are only half configured:\n libfoo"))
+        self.assertEqual(rows["dpkg"]["risk"], "red")
+
+    def test_old_package_lists_are_cant_check_not_current(self):
+        cfg = 'APT::Periodic::Unattended-Upgrade "0";\n'
+        rows, _, _ = one(PI, deb_out(cfg=cfg, lists_h=24 * 10))
+        self.assertEqual(rows["apt"]["status"], "cant_check")
+        self.assertIn("10 days ago", rows["apt"]["hint"])
+
+    def test_not_a_debian_box(self):
+        rows, _, _ = one(PI, deb_out(apt="noapt"))
+        self.assertEqual(rows["apt"]["status"], "failed")
+        self.assertIn("has no apt", rows["apt"]["hint"])
+
+
+class Unreachable(unittest.TestCase):
+    PREV_AT = dt.datetime.fromtimestamp(NOW - 3 * 3600).astimezone().replace(microsecond=0).isoformat()
+
+    def prev(self, age_s=3 * 3600):
+        at = dt.datetime.fromtimestamp(NOW - age_s).astimezone().replace(microsecond=0).isoformat()
+        rows, entry, _ = one(MAC, mac_out())
+        items = [dict(r, checked_at=at) for r in rows.values()]
+        return {"machines": [dict(entry, reached_at=at)], "items": items}
+
+    def test_asleep_is_one_grey_row_and_yesterdays_rows_stay(self):
+        err = "ssh: connect to host laptop port 22: Operation timed out\n"
+        rows, entry, _ = one(MAC, "", rc=255, err=err, prev=self.prev())
+        h = rows["_host"]
+        self.assertEqual((h["status"], h["unreachable"]), ("cant_check", True))
+        self.assertIn("did not answer over ssh (connect to host laptop port 22: Operation timed out)", h["hint"])
+        self.assertIn("Last reached today", h["hint"])
+        self.assertIn("showing what it had then", h["hint"])
+        self.assertEqual((entry["status"], entry["os"]), ("unreachable", "macOS 27.2.1"))
+        self.assertIn("Not reachable (asleep or off the network), last reached today", entry["note"])
+        self.assertEqual(set(rows), {"_host", "tailscale", "brew", "su-macos", "su-command-line-tools-for-xcode"})
+        self.assertTrue(all(r.get("as_of") for k, r in rows.items() if k != "_host"))
+        self.assertEqual(entry["rows"], 4)
+
+    def test_still_asleep_an_hour_later_keeps_the_first_time(self):
+        p = self.prev()
+        rows, entry, _ = one(MAC, "", rc=255, err="ssh: connect to host laptop port 22: No route to host", prev=p)
+        again = {"machines": [entry], "items": list(rows.values())}
+        rows2, entry2, _ = one(MAC, "", rc=124, err="timeout after 40s", prev=again)
+        self.assertEqual(rows2["brew"]["as_of"], rows["brew"]["as_of"])
+        self.assertEqual(entry2["reached_at"], entry["reached_at"])
+        self.assertEqual(sum(1 for k in rows2 if k == "_host"), 1)
+
+    def test_after_a_week_the_old_rows_go(self):
+        rows, _, _ = one(MAC, "", rc=255, err="ssh: Could not resolve hostname laptop: Name or service not known",
+                         prev=self.prev(age_s=8 * 86400))
+        self.assertEqual(set(rows), {"_host"})
+
+    def test_never_reached_has_only_the_grey_row(self):
+        rows, entry, _ = one(MAC, "", rc=255, err="ssh: connect to host laptop port 22: Connection refused")
+        self.assertEqual(set(rows), {"_host"})
+        self.assertIsNone(entry["reached_at"])
+
+    def test_a_refused_key_is_a_failure_with_the_fix(self):
+        rows, entry, _ = one(MAC, "", rc=255, err="user@laptop: Permission denied (publickey,password).")
+        self.assertEqual((rows["_host"]["status"], entry["status"]), ("failed", "failed"))
+        self.assertIn("ssh-copy-id laptop", rows["_host"]["hint"])
+
+    def test_an_unknown_host_key_is_a_failure_with_the_fix(self):
+        rows, _, _ = one(MAC, "", rc=255, err="Host key verification failed.")
+        self.assertEqual(rows["_host"]["status"], "failed")
+        self.assertIn("Run `ssh laptop` once", rows["_host"]["hint"])
+
+    def test_one_machine_blowing_up_does_not_take_the_other(self):
+        p = SCRATCH / "two.json"
+        p.write_text(json.dumps([dict(MAC), dict(PI)]))
+
+        class Boom(FakeCtx):
+            def run(self, cmd, timeout=None, env=None):
+                if "--" in cmd and cmd[cmd.index("--") + 1] == "laptop" and "-G" not in cmd:
+                    raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")
+                return super().run(cmd, timeout, env)
+
+        r = M.collect(Boom({PI["host"]: (0, deb_out(apt=APT_THIRD), "")}), p)
+        self.assertEqual({m["id"]: m["status"] for m in r["machines"]}, {"laptop": "failed", "pi": "ok"})
+        self.assertEqual(sorted(i["id"] for i in r["items"]), ["machine:laptop:_host", "machine:pi:apt"])
+
+
+class InTheDocument(unittest.TestCase):
+    """Through elsewhere.collect(): the `machines` list, buttons, and never a question for the model."""
+
+    def collect(self, prev=None):
+        p = SCRATCH / "doc.json"
+        p.write_text(json.dumps({"machines": [dict(MAC), dict(PI),
+                                              {"host": "ghost", "label": "Ghost", "kind": "debian"}]}))
+        ctx = FakeCtx({"laptop": (0, mac_out(), ""), PI["host"]: (0, deb_out(apt=APT_THIRD), ""),
+                       "ghost": (255, "", "ssh: connect to host ghost port 22: No route to host")}, prev=prev)
+        reg = [("machine", "Other machines", lambda _ctx: M.collect(ctx, p), 30, 0)]
+        return E.collect(prev, registry=reg)
+
+    def test_rows_machines_and_actions(self):
+        d = self.collect()
+        self.assertEqual([(m["id"], m["status"]) for m in d["machines"]],
+                         [("laptop", "ok"), ("pi", "ok"), ("ghost", "unreachable")])
+        by = {i["id"]: i for i in d["items"]}
+        self.assertEqual(by["machine:laptop:brew"]["action"], "copy")
+        self.assertEqual(by["machine:laptop:tailscale"]["action"], "copy")
+        self.assertIsNone(by["machine:laptop:su-macos"]["action"])            # Needs you at the Mac
+        self.assertEqual(by["machine:pi:apt"]["action"], "copy")
+        self.assertIsNone(by["machine:ghost:_host"]["action"])
+        self.assertEqual(d["counts"], {"stale": 5, "failed": 0, "cant_check": 1})
+        self.assertFalse(any(i["confirm"] for i in d["items"]))
+        self.assertEqual(d["sources"][0]["status"], "ok")
+        # nothing here is ever sent to the model for a "what is this" line
+        self.assertFalse(any(K.needs_ai(i, {}) for i in d["items"]))
+
+    def test_the_real_subprocess_path_through_a_fake_ssh(self):
+        """Ctx.run for real (argv, quoting, exit codes, stderr) with fixtures/fake_ssh.py as ssh:
+        a Mac, a self-patching Pi, a box that is off, and one that refuses the key."""
+        p = SCRATCH / "real.json"
+        p.write_text(json.dumps({"machines": [
+            {"host": "laptop", "label": "MacBook", "kind": "mac"},
+            {"host": "pi@raspberrypi.local", "label": "Pi", "kind": "debian"},
+            {"host": "nas", "label": "NAS", "kind": "debian"},
+            {"host": "backup@vault", "label": "Backup box", "kind": "debian"}]}))
+        log = SCRATCH / "fake-ssh.log"
+
+        class Ctx(E.Ctx):
+            def http_json(self, url, **kw):
+                return FEED
+
+        def run(prev, up=""):
+            env = dict(os.environ, RIVET_SSH_BIN=str(BACKEND / "fixtures" / "fake_ssh.py"),
+                       FAKE_SSH_LOG=str(log), FAKE_SSH_UP=up)
+            os.environ["FAKE_SSH_LOG"], os.environ["FAKE_SSH_UP"] = str(log), up     # common.run passes os.environ on
+            try:
+                return M.collect(Ctx(deadline=time.monotonic() + 30, env=env, prev=prev), p)
+            finally:
+                os.environ.pop("FAKE_SSH_LOG"), os.environ.pop("FAKE_SSH_UP")
+
+        first = run(None, up="nas")
+        self.assertEqual([(m["id"], m["status"]) for m in first["machines"]],
+                         [("laptop", "ok"), ("pi-raspberrypi-local", "ok"), ("nas", "ok"), ("backup-vault", "failed")])
+        ids = sorted(i["id"] for i in first["items"])
+        self.assertEqual(ids, ["machine:backup-vault:_host", "machine:laptop:brew", "machine:laptop:su-command-line-tools-for-xcode",
+                               "machine:laptop:su-macos", "machine:laptop:tailscale", "machine:nas:apt"])
+        by = {i["id"]: i for i in first["items"]}
+        self.assertEqual(by["machine:laptop:tailscale"]["risk"], "yellow")        # `ssh -G` said a ts.net name
+        self.assertEqual(by["machine:laptop:brew"]["summary"], "9 packages")
+        self.assertEqual(by["machine:nas:apt"]["risk"], "yellow")                 # left behind by its nightly run
+        self.assertIn("ssh-copy-id backup@vault", by["machine:backup-vault:_host"]["hint"])
+        pi = first["machines"][1]
+        self.assertIn("Patches itself nightly (Debian, Debian security, Raspberry Pi)", pi["note"])
+        # an hour later the NAS is off: one grey row, and what it had stays, marked
+        second = run({"machines": first["machines"], "items": first["items"]})
+        by = {i["id"]: i for i in second["items"]}
+        self.assertEqual(by["machine:nas:_host"]["status"], "cant_check")
+        self.assertIn("No route to host", by["machine:nas:_host"]["hint"])
+        self.assertTrue(by["machine:nas:apt"]["as_of"])
+        calls = log.read_text().splitlines()
+        self.assertTrue(all("BatchMode=yes" in c for c in calls if "-G" not in c))
+        self.assertFalse([c for c in calls if "sudo" in c])
+
+    def test_without_the_source_the_key_is_absent(self):
+        d = E.collect(registry=[("pipx", "pipx", lambda ctx: E.result("absent"), 5, 0)])
+        self.assertNotIn("machines", d)
+
+    def test_the_registry_knows_the_source_and_its_budget(self):
+        entry = next(r for r in E.REGISTRY if r[0] == "machine")
+        self.assertGreaterEqual(entry[3], M.TIMEOUT_S)
+        self.assertEqual(entry[4], 0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

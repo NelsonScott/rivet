@@ -34,6 +34,10 @@ an eye on the software GNOME Software never sees.
   with `flatpak mask` can be tried again safely and rolled back if it breaks.
 - Other software: stale npm, pipx, uv and cargo tools, GNOME extensions, AppImages,
   containers and Home Assistant updates, each with what it is and who uses it.
+- Other machines: a Mac or a Debian box you can reach over ssh gets its own short list
+  (macOS and Homebrew updates, the Tailscale app, apt packages, a restart that is
+  waiting, whether the box patches itself), each rated like the rest. Read-only: Rivet
+  looks, and gives you the command to run.
 - A Home Assistant core update has its release notes read first: every breaking change
   between your version and the new one is checked against the integrations your Home
   Assistant uses, and installing it checks the configuration, takes a backup and waits
@@ -121,6 +125,22 @@ Optional parts, shown only when present:
 
   `HA_TOKEN` and `HA_URL` in the environment win over the file. Without a token
   nothing about Home Assistant is shown. Rivet never logs or copies the token.
+- **Other machines**: list them in `~/.config/rivet/machines.json`. `host` is what
+  you would type after `ssh` (an alias from `~/.ssh/config`, or `user@host`), `kind`
+  is `mac` or `debian`:
+
+  ```json
+  {"machines": [
+    {"host": "laptop", "label": "MacBook", "kind": "mac"},
+    {"host": "pi@raspberrypi.local", "label": "Pi", "kind": "debian"}
+  ]}
+  ```
+
+  Rivet logs in with your ssh key only (it never types a password and never accepts a
+  new host key: run `ssh laptop` once yourself first) and runs one fixed, read-only
+  script per machine at every check: no sudo, no `apt update`, nothing installed. A
+  machine that is asleep shows as unreachable and keeps its last list for a week.
+  Without the file nothing about other machines is shown.
 
 ## Claude Code, optional
 

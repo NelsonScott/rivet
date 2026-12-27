@@ -896,7 +896,38 @@
   function noClaude() { return state.caps.claude === false; }
   function noClaudeNote(cls) { return `<span class="no-claude ${cls || ''}" title="${NO_CLAUDE_TITLE}">Install Claude Code to enable Fix it</span>`; }
   function ewIntegration(it) { return it.source === 'ha' && it.kind === 'integration'; }
-  function ewGroupOf(it) { const g = EW_GROUPS.find(x => x.sources.includes(it.source)); return g ? g.id : 'pc'; }
+  // Other machines (2026-12-27, CONTRACT.md "Other machines"): one group per entry of
+  // elsewhere.machines, after the built-in ones, shown even with no rows (its status line says why).
+  // A machine row whose machine is not listed (an older state.json, the config row) lands in "Other machines".
+  function ewMachines() { const e = elsewhere(); return (e && Array.isArray(e.machines)) ? e.machines : []; }
+  function ewMachine(it) { return it.source === 'machine'; }
+  function ewGroups() {
+    const ms = ewMachines();
+    const stray = ewItems().some(i => ewMachine(i) && !ms.some(m => m.id === i.machine));
+    return EW_GROUPS.concat(ms.map(m => ({ id: 'm:' + m.id, title: m.label || m.host || m.id, sources: [], machine: m })),
+      stray ? [{ id: 'm:', title: 'Other machines', sources: [] }] : []);
+  }
+  function ewGroupOf(it) {
+    if (ewMachine(it)) return 'm:' + (ewMachines().some(m => m.id === it.machine) ? it.machine : '');
+    const g = EW_GROUPS.find(x => x.sources.includes(it.source)); return g ? g.id : 'pc';
+  }
+  const EW_RISK = { red: 0, yellow: 1, green: 2 };
+  // a machine's rows: "did not answer" first, then red, yellow, green; failed and can't-check last
+  function ewMachineSort(items) {
+    const rank = (it) => /:_host$/.test(it.id) ? -1 : it.status === 'ok' ? (it.risk in EW_RISK ? EW_RISK[it.risk] : 1) : it.status === 'failed' ? 5 : 6;
+    return items.map((it, i) => [it, i]).sort((a, b) => (rank(a[0]) - rank(b[0])) || (a[1] - b[1])).map(p => p[0]);
+  }
+  // "13:02" today, "Dec 26 13:02" otherwise
+  function ewWhen(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return String(iso || '');
+    return (d.toDateString() === new Date().toDateString() ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ' ') + hhmm(iso);
+  }
+  // the status line beside a machine's name: its system, then what machines.py says about it
+  function ewMachineNote(m) {
+    const text = [m.os, m.note].filter(Boolean).join(' · ');
+    return text ? `<span class="ew-mnote ${m.status === 'failed' ? 'bad' : m.status === 'unreachable' ? 'off' : ''}" title="${esc(text + (m.error ? ' (' + m.error + ')' : ''))}">${esc(text)}</span>` : '';
+  }
   // stale rows major -> minor -> patch -> unknown (an updated row keeps its place), then failed, then can't check
   function ewSort(items) {
     const rank = (m, k, d) => (k in m ? m[k] : d);
@@ -964,7 +995,11 @@
   function ewVersion(it) {
     if (it.status === 'updated' && it.pulled) return `<span class="bump patch">${esc(String(it.latest || '').replace(/^sha256:/, ''))}</span> pulled`;
     if (it.status === 'updated') return `now <span class="bump patch">${esc(String(it.installed || it.latest || '').replace(/^sha256:/, ''))}</span>`;
+    const asof = ewMachine(it) && it.as_of ? `<span class="ew-asof" title="This machine did not answer at the last check; this is what it had then.">as of ${esc(ewWhen(it.as_of))}</span>` : '';
+    if (ewMachine(it) && it.status === 'ok' && !it.latest) return esc(it.summary || '') + asof;
+    if (ewMachine(it) && it.status === 'ok' && !it.installed) return `<span class="bump ${esc(it.severity)}">${esc(it.latest)}</span>` + asof;
     if (it.status !== 'ok' || !it.latest) return it.installed ? esc(it.installed) : '';
+    if (asof) return ewVersion(Object.assign({}, it, { as_of: null })) + asof;
     const a = String(it.installed || ''), b = String(it.latest);
     if (/^sha256:/.test(a) || /^sha256:/.test(b)) return `${esc(a.replace(/^sha256:/, ''))} → <span class="bump ${esc(it.severity)}">${esc(b.replace(/^sha256:/, ''))}</span>`;
     const pa = a.split('.'), pb = b.split('.');
@@ -977,7 +1012,13 @@
   function ewBadge(it) {
     if (it.status === 'rebuilt') return '';          // same version, new digest: nothing to do (2026-11-01)
     if (it.status === 'failed') return `<span class="badge critical">CHECK FAILED</span>`;
-    if (it.status === 'cant_check') return `<span class="badge grey">CAN’T CHECK</span>`;
+    if (it.status === 'cant_check') return `<span class="badge grey">${it.unreachable ? 'UNREACHABLE' : 'CAN’T CHECK'}</span>`;
+    if (ewMachine(it) && it.status === 'ok') {     // the colour is the row's risk (machines.py), the word says why
+      const cls = { green: 'patch', yellow: 'minor', red: 'major' }[it.risk] || 'minor';
+      const text = it.badge === 'restart' ? 'RESTART' : it.badge === 'security' ? 'SECURITY' : it.count ? 'UPDATES'
+        : it.severity in EW_BADGE && it.severity !== 'unknown' ? EW_BADGE[it.severity][1] : it.risk === 'red' ? 'NEEDS A LOOK' : 'NEW VERSION';
+      return `<span class="badge ${cls}" data-risk="${esc(it.risk || '')}" title="${esc({ green: 'Green: routine', yellow: 'Yellow: look before you do it', red: 'Red: needs attention' }[it.risk] || '')}">${text}</span>`;
+    }
     if (it.status === 'updated') return `<span class="badge patch">${it.pulled ? 'PULLED' : 'UPDATED'}</span>`;
     const cc = ewCore(it) && it.core_check;
     if (cc) {        // HA core (2026-11-10): the step in code (PATCH / MONTHLY), the colour from the check
@@ -996,6 +1037,7 @@
     if (ewNeedsYou(it) && !state.ewRuns[it.id]) return ['warn', it.last_run.note || 'Home Assistant is waiting for you.'];
     if (ewFixable(it) && !state.ewRuns[it.id]) return ['bad', (it.last_run.note || 'The last update failed.').replace(/^(Not fixed: )?/, it.last_run.result === 'fix_failed' ? 'Not fixed: ' : '')];
     if (it.status === 'updated' || it.status === 'rebuilt') return null;
+    if (ewMachine(it)) return it.reason ? [it.risk === 'red' ? 'bad' : '', it.reason] : null;
     // HA core (2026-11-10): the release-notes verdict, red when it touches something in use
     if (ewCore(it) && it.core_check && it.action === 'ha_install') {
       const cc = it.core_check;
@@ -1024,7 +1066,7 @@
       case 'open': return it.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(it.link)}" title="${esc(it.link)}">${it.source === 'ha' ? 'Open in HA' : 'Open'} ↗</button>` : '';
       // a container that holds data (2026-11-01): its runbook, never Update; no runbook = plain text
       case 'runbook': return it.runbook ? `<button class="btn small ew-open ew-runbook" data-action="open-url" data-url="${esc(it.runbook)}" title="${esc(it.runbook_title || it.runbook)}">Open runbook ↗</button>` : '';
-      default: return it.source === 'podman' && it.stateful && it.status === 'ok' && it.manual ? `<span class="ew-manual" title="${esc(it.manual)}">${esc(it.manual)}</span>` : '';
+      default: return (ewMachine(it) || (it.source === 'podman' && it.stateful)) && it.status === 'ok' && it.manual ? `<span class="ew-manual" title="${esc(it.manual)}">${esc(it.manual)}</span>` : '';
     }
   }
   // the add-on's own page in Home Assistant (Remove's fallback, and the link for older rows)
@@ -1165,6 +1207,18 @@
     h += `<p class="small">${cc.step === 'patch' ? 'A patch release in the same month' : 'A monthly release'}: Rivet rates it ${cc.step === 'patch' ? 'green at best' : 'yellow at least'}; a breaking change in an integration you use makes it red. ${cc.status === 'checked' ? 'Claude may only raise the colour, never lower it.' : ''}</p></div>`;
     return h;
   }
+  // a machine row's details: why this colour, how fresh, and for Homebrew / apt the packages behind it
+  function ewMachineDetails(it) {
+    let h = `<div class="ew-mach">${it.reason ? `<p class="${it.risk === 'red' ? 'bad' : ''}"><span class="lbl">${esc({ green: 'Green', yellow: 'Yellow', red: 'Red' }[it.risk] || 'Why')}</span>${esc(it.reason)}</p>` : ''}`;
+    if (it.as_of) h += `<p class="small">${esc(it.machine_label || 'This machine')} did not answer at the last check. This is what it had at ${esc(ewWhen(it.as_of))}.</p>`;
+    const ms = Array.isArray(it.members) ? it.members : [];
+    if (ms.length) {
+      const tag = (p) => [p.security ? 'security' : '', p.core ? 'restart' : '', p.cask ? 'app' : '', p.leaf && !p.cask ? 'you installed it' : ''].filter(Boolean).join(' · ');
+      h += `<div class="ew-members" role="list">${ms.map(p => `<div class="ew-mem${p.leaf || p.security ? ' lead' : ''}" role="listitem"><span class="n">${esc(p.name)}</span><span class="v mono">${esc(p.installed || '?')} → <span class="bump ${esc(p.severity || 'unknown')}">${esc(p.latest || '?')}</span></span><span class="t">${esc(tag(p))}</span></div>`).join('')}</div>`;
+      if (it.count > ms.length) h += `<p class="small">and ${it.count - ms.length} more.</p>`;
+    }
+    return h + '</div>';
+  }
   function renderEwDetails(it) {
     const src = ((elsewhere() || {}).sources || []).find(s => s.id === it.source) || {};
     const used = [it.used_by, it.where ? (it.used_by ? 'in ' : '') + it.where : ''].filter(Boolean).join(' · ');
@@ -1180,11 +1234,14 @@
     if (it.status === 'rebuilt') about += `<p class="small ew-rebuilt">${esc(it.hint || 'Image rebuilt upstream (same version).')}</p>`;
     if (it.source === 'podman' && it.newest_tag && it.newest_tag !== it.latest && it.status === 'ok') about += `<p class="small">Newest tag in the repo: ${esc(it.newest_tag)}.</p>`;
     if (ewCore(it) && it.core_check && it.status === 'ok') about += ewCoreDetails(it, it.core_check);
+    if (ewMachine(it) && it.status === 'ok') about += ewMachineDetails(it);
     if (!about) about = `<p>${esc(it.hint || 'Nothing more is known about it.')}</p>`;
     if ((it.ai || []).length) about += '<p class="small">Lines tagged AI were written by Claude (claude -p) and cached; nothing else on this box knew.</p>';
     const facts = [`${esc(src.title || it.source)}: ${esc(src.status || '?')}${src.checked != null ? `, ${src.checked} checked` : ''}`,
       it.checked_at ? `checked ${hhmm(it.checked_at)}` : '', it.kind ? `kind: ${esc(it.kind)}` : ''].filter(Boolean);
     const todo = it.status === 'rebuilt' ? 'Nothing to do: the version did not change.'
+      : ewMachine(it) && it.status === 'ok' ? (it.self_handled ? 'Nothing to do: this machine installs it by itself.' : it.manual ? it.manual + '. Rivet does not do this from here.'
+        : it.command ? 'Rivet only reads other machines for now. To do it yourself, run this in a terminal:' : 'Nothing Rivet can do from here.')
       : it.source === 'podman' && it.stateful ? (it.runbook ? `It holds data, so Rivet never updates it. Upgrade it by hand following the runbook (${it.runbook_title || 'see the link'}).` : 'It holds data, so Rivet never updates it. Upgrade it by hand (back up its data first).')
       : it.action === 'update' ? 'Update runs this as you (no root, no prompt) and shows the output here:'
       : it.action === 'ha_install' && ewCore(it) ? 'Install in HA asks first, checks the configuration, asks Home Assistant to install it (update.install), then waits while Home Assistant restarts and checks it came back on the new version:'
@@ -1202,8 +1259,9 @@
   }
   // the safe rows of a group as the section shows them (filter applied)
   function ewGroupRows(gid, q) {
-    const matches = (it) => !q || `${it.name} ${it.source} ${EW_SRC[it.source] || ''} ${it.command || ''} ${it.hint || ''} ${it.what || ''} ${it.used_by || ''}`.toLowerCase().includes(q);
-    return ewSort(ewItems().filter(it => ewGroupOf(it) === gid && matches(it)));
+    const matches = (it) => !q || `${it.name} ${it.source} ${EW_SRC[it.source] || ''} ${it.command || ''} ${it.hint || ''} ${it.what || ''} ${it.used_by || ''} ${it.machine_label || ''} ${it.reason || ''} ${(it.members || []).map(p => p.name).join(' ')}`.toLowerCase().includes(q);
+    const rows = ewItems().filter(it => ewGroupOf(it) === gid && matches(it));
+    return /^m:/.test(gid) ? ewMachineSort(rows) : ewSort(rows);
   }
   function ewBulkControl(g, rows) {
     if (g.id === 'ha' && state.ewHaRestart) {
@@ -1220,18 +1278,20 @@
     const e = elsewhere();
     if (!e) return '';
     const all = ewItems();
-    const groups = EW_GROUPS.filter(g => g.id !== 'containers' || ewShowContainers()).map(g => ({ g, rows: ewGroupRows(g.id, q) })).filter(x => x.rows.length);
+    // a machine with nothing waiting still shows: its status line is the news ("patches itself nightly")
+    const groups = ewGroups().filter(g => g.id !== 'containers' || ewShowContainers()).map(g => ({ g, rows: ewGroupRows(g.id, q) })).filter(x => x.rows.length || (x.g.machine && !q));
     if (q && !groups.length) return '';
-    if (hideEmpty && !all.length) return '';
+    if (hideEmpty && !all.length && !ewMachines().length) return '';
     const failed = all.filter(i => i.status === 'failed').length;
     const cant = all.filter(i => i.status === 'cant_check').length;
     const checked = (e.sources || []).reduce((n, s) => n + (s.status === 'absent' || (s.id === 'podman' && !ewShowContainers()) ? 0 : (s.checked || 0)), 0);
     const note = [`Outside dnf and Flatpak`,
       failed ? `<span class="bad">${failed} check${failed === 1 ? '' : 's'} failed</span>` : '',
       cant ? `${cant} can’t check` : '', e.checked_at ? `checked ${hhmm(e.checked_at)}` : ''].filter(Boolean).join(' · ');
-    const body = groups.length ? groups.map(({ g, rows }) => { const ticks = rows.some(ewTickable); return `<div class="ew-group" data-group="${esc(g.id)}">
-        <div class="ew-sub"><span class="ew-sub-t">${esc(g.title)}<span class="n">${rows.length}</span></span>${ewBulkControl(g, rows)}</div>
-        <div class="card ew-card ${esc(g.id)}${ticks ? ' ticks' : ''}">${rows.map(it => renderEwRow(it, g.id, ticks)).join('')}</div></div>`; }).join('')
+    const body = groups.length ? groups.map(({ g, rows }) => { const ticks = rows.some(ewTickable); const m = g.machine; return `<div class="ew-group${m ? ' machine' : ''}" data-group="${esc(g.id)}"${m ? ` data-status="${esc(m.status || '')}"` : ''}>
+        <div class="ew-sub"><span class="ew-sub-t">${esc(g.title)}<span class="n">${m ? rows.filter(i => i.status === 'ok').length : rows.length}</span></span>${m ? ewMachineNote(m) : ''}${ewBulkControl(g, rows)}</div>
+        <div class="card ew-card ${m ? 'machine' : esc(g.id)}${ticks ? ' ticks' : ''}">${rows.length ? rows.map(it => renderEwRow(it, g.id, ticks)).join('')
+          : `<div class="ew-empty ew-mempty">${m && m.status === 'ok' ? 'Nothing waiting.' : 'Nothing to show.'}</div>`}</div></div>`; }).join('')
       : `<div class="card ew-card"><div class="ew-empty">All ${checked} thing${checked === 1 ? '' : 's'} checked outside dnf and Flatpak ${checked === 1 ? 'is' : 'are'} current.</div></div>`;
     return `<div class="group-h ew-h"><span class="group-title">OTHER SOFTWARE<span class="n">${ewStale()}</span></span>
         <span class="ew-note">${note}</span></div>${body}`;
@@ -1240,7 +1300,7 @@
   function renderEwBulkConfirm() {
     const a = state.ewBulkAsk;
     if (!a) return '';
-    const g = EW_GROUPS.find(x => x.id === a.group) || { title: 'Other software' };
+    const g = ewGroups().find(x => x.id === a.group) || { title: 'Other software' };
     const rows = a.ids.map(id => ewItems().find(i => i.id === id)).filter(Boolean);
     const pulls = rows.filter(i => i.source === 'podman').length;
     const ha = rows.filter(i => i.action === 'ha_install').length;

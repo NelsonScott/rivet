@@ -439,6 +439,8 @@ def apply_cached(it: dict, cache: dict) -> bool:
 def needs_ai(it: dict, cache: dict, now: float | None = None) -> bool:
     if it["id"].endswith(":_source") or it["status"] not in ("ok", "cant_check", "updated"):
         return False
+    if it.get("source") == "machine":       # machines.py writes its own lines; never ask the model
+        return False
     if it.get("what") and it.get("used_by"):
         return False
     hit = cache.get(cache_key(it))

@@ -37,7 +37,8 @@
 # result screen; a failed system run keeps them ticked; only Other rows: no system run at all; the
 # bridge's start order is checked in its log); "other-hacore" / "other-hacore-none" (2026-11-10) show the
 # investigated Home Assistant core row (red: touches MQTT / amber: none touch), its confirmation, the
-# expected restart and the outcome (back on the new version / rolled back); "other-real" looks at THIS box's state.json, presses
+# expected restart and the outcome (back on the new version / rolled back); "other-machines" (2026-12-27) shows
+# Other machines from the real machines.py through fixtures/fake_ssh.py (groups, status lines, colours, no Update); "other-real" looks at THIS box's state.json, presses
 # nothing. other / other-row / other-bulk run with show_containers on in the scratch settings.json. "looks" picks every look x light/dark through Preferences > Look and scans the painted
 # text contrast (qa/driver-looks.js); "looks-real" shoots the looks on THIS box's state.json.
 # "steam" (2026-11-10) drives the Steam-only re-check (qa/driver-steam.js): focus and Quit Steam
@@ -54,10 +55,10 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-row second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real steam held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill "$1" 2>/dev/null; }
 
@@ -307,6 +308,14 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=$APPLY_SC \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py" ;;
   esac
+  if [ "$SC" = other-machines ]; then
+    # 2026-12-27: Other machines. fake-collect runs the REAL machines.py through fixtures/fake_ssh.py
+    # before the app starts (a Mac, a self-patching Pi, a NAS that is off, a box that refuses the key).
+    # Read-only: the driver checks no row in a machine group has an Update button or a checkbox.
+    DRIVER=$HERE/qa/driver-other.js; LIMIT=80
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
+  fi
   if [ "$SC" = held ]; then
     DRIVER=$HERE/qa/driver-held.js; LIMIT=110
     # the trial reads state.json from disk, so the fake collector runs once before the app

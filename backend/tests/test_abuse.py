@@ -733,7 +733,9 @@ class NoToolsAnywhere(unittest.TestCase):
 # Public tool names live here; private project names come from an untracked, gitignored
 # box_names.local.txt next to this file (one name per line), so the list itself stays private.
 _LOCAL_NAMES = Path(__file__).with_name("box_names.local.txt")
-_NAMES = ["openclaw", "vicinae", "upkeep", "fable", "tailscale", "howdy"]
+# ("tailscale" left this list on 2026-12-27: Other machines checks the Tailscale Mac app by name,
+# like any other public product; tailnet ADDRESSES are still caught by the tree pattern below)
+_NAMES = ["openclaw", "vicinae", "upkeep", "fable", "howdy"]
 if _LOCAL_NAMES.is_file():
     _NAMES += [ln.strip() for ln in _LOCAL_NAMES.read_text().splitlines()
                if ln.strip() and not ln.lstrip().startswith("#")]
@@ -800,7 +802,7 @@ class PersonalResidue(unittest.TestCase):
 
     def test_box_names_pattern(self):
         rx = re.compile(BOX_NAMES, re.I)
-        for hit in ("OPENCLAW", "vicinae.service", "Upkeep", "fable", "howdy", "tailscale up"):
+        for hit in ("OPENCLAW", "vicinae.service", "Upkeep", "fable", "howdy"):
             self.assertTrue(rx.search(hit), hit)
         for miss in ("fables", "upkeeping", "tailscaled", "showdy", "resource"):
             self.assertFalse(rx.search(miss), miss)
@@ -832,6 +834,13 @@ class Privilege(unittest.TestCase):
                      "sources.py", "know.py", "triage.py", "ha_core.py"):
             code = "\n".join(ln.split("#", 1)[0] for ln in (BACKEND / name).read_text().splitlines())
             self.assertNotRegex(code, r"\bpkexec\b|\bsudo\b|root_prefix", name)
+        # Other machines (2026-12-27): reading another box never escalates, here or there. The word
+        # sudo may only appear in the text of a command the user is offered to COPY (f"ssh {host} sudo ...").
+        code = "\n".join(ln.split("#", 1)[0] for ln in (BACKEND / "machines.py").read_text().splitlines())
+        self.assertNotRegex(code, r"\bpkexec\b|root_prefix", "machines.py")
+        for ln in code.splitlines():
+            if re.search(r"\bsudo\b", ln):
+                self.assertRegex(ln, r'command=.*f"ssh \{m\[\'host\'\]\} sudo ', ln)
 
     def test_dnf_asks_through_the_daemon_without_config_overrides(self):
         src = (BACKEND / "dnf5daemon.py").read_text()
