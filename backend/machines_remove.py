@@ -282,6 +282,7 @@ def finish(em, it: dict, m: dict, ssh: str, r: dict, before: dict, *, what: str,
     """After a removal: read the machine again, the after-check, the row and the done event.
     `what`: "Removed rar from MacBook" (used when something went)."""
     import machines_apply as MA
+    import machines_fix
     label = m["label"]
     if r["lost"]:
         return MA._fail(em, it, f"{r['lost']}, so Rivet could not confirm what was removed. Check again", **extra)
@@ -292,6 +293,7 @@ def finish(em, it: dict, m: dict, ssh: str, r: dict, before: dict, *, what: str,
         extra["needs_password"] = True
     em.emit(MA.STEP, "progress", 90, f"Reading {label} again to see what it says now…", None)
     ac = MA.brew_after(ssh, m, before, []) if r["removed"] else None
+    ac = machines_fix.with_earlier(ssh, m, it, ac)      # 2026-12-27 i: a problem from an earlier update stays
     status, sec, why = MA.reread(ssh, m)
     rows = MA.brew_rows(m, sec) if status == "ok" else None
     fresh = next((x for x in rows or [] if x.get("id") == it["id"]), None)
@@ -324,6 +326,7 @@ def finish(em, it: dict, m: dict, ssh: str, r: dict, before: dict, *, what: str,
     if ac:
         row["after_check"] = ac
         extra["after_check"] = ac
+    machines_fix.mark(row)                              # ... with its Fix it
     ok = end in ("updated", "removed")
     em.emit(MA.STEP, "ok" if ok else "fail", 100, msg, None)
     EA.patch_state(row)

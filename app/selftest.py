@@ -1286,6 +1286,30 @@ def run():
     check(bt and bt[0]["batch"]["skipped"] == ["ha:update.integ"] and not b.applying and b._batch is None,
           "the batch event lists the skipped row; nothing left queued")
 
+    print("\nother machines: Fix it (2026-12-27 i):")
+    ffix = dict(mbrew, status="updated", action=None, can_fix="steps")
+    fcl = dict(ffix, id="machine:mini:brew", can_fix="claude")
+    U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0},
+                                       "elsewhere": {"items": [ffix, fcl]}})
+    os.environ["RIVET_CLAUDE_BIN"] = os.path.join(TMP, "no-such-claude")
+    open(os.path.join(TMP, "other-calls.log"), "w").close()
+    out = []
+    b = U.Bridge(out.append)
+    b.handle(json.dumps({"cmd": "otherFix", "id": ffix["id"]}))
+    b.handle(json.dumps({"cmd": "otherFix", "id": ffix["id"]}))           # while the first one runs
+    wait_for(lambda: len([e for e in oevs() if e.get("step") == "done"]) == 2 and not b.applying, 4000)
+    b.handle(json.dumps({"cmd": "otherFix", "id": fcl["id"]}))
+    d = [e for e in oevs() if e.get("step") == "done"]
+    calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
+    check(calls == ["--other-fix " + ffix["id"]], "a row Rivet can fix itself runs without Claude Code, one at a time (%s)" % calls)
+    check(sorted(e["other"]["result"] for e in d) == ["fixed", "refused", "refused"] and "needs Claude Code" in d[-1]["summary"],
+          "one that needs Claude is refused with the install hint")
+    out.clear()
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [ffix["id"]]}))
+    wait_for(lambda: any(e.get("step") == "batch" for e in oevs()), 4000)
+    check([c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c] == calls, "a batch never starts a Fix it")
+    os.environ["RIVET_CLAUDE_BIN"] = fake_claude
+
     print("\nabuse: no Claude Code CLI: Fix it is not offered and not started:")
     os.environ["RIVET_CLAUDE_BIN"] = os.path.join(TMP, "no-such-claude")
     open(os.path.join(TMP, "other-calls.log"), "w").close()

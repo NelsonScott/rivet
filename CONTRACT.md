@@ -6,6 +6,19 @@
 > three CLIs (one line, `Rivet 0.2.0.73 (0c969e0)`), message `{"type":"version"}`, command `restartApp`,
 > and `build.json` in the RPM. See "Version and Restart Rivet" under App ↔ UI bridge.
 
+> **Changed 2026-12-27 (i): Fix it on another machine's Homebrew row (all additive;
+> `backend/machines_fix.py`).** Why: the first real run left a formula that was not linked and a
+> service on its old version, and both had to be put right by hand. After an update that ended
+> "Updated, but ...", `partial` or `failed`, the row gets `can_fix: "steps" | "claude"` and the page
+> shows **Fix it**. `rivet-apply --other-fix machine:<id>:brew` first does Rivet's own steps (install a
+> missing dependency, link, restart a service), looks again, and asks Claude only for what is left.
+> New: `after_check.fix` / `after_check.did`, `last_run.result` `fixed` / `fix_failed` on machine rows,
+> `needs_password: true` (in `last_run` and `done.other`) when a step wants the other machine's
+> password: that click again with the password (h) tries the install. An open problem now stays on its row,
+> with its button, through the hourly checks until a read-only look at the machine finds it gone; the
+> same for a systemd unit that failed after apt. This replaces "never get Fix it" and "never repaired" in the notes of (b) below. apt,
+> macOS and restarts stay refused. See "Fix it on another machine".
+
 > **Changed 2026-12-27 (h): a step that needs another machine's password asks for it (all additive;
 > `backend/machines_password.py`).** A Homebrew app whose installer is a .pkg, and apt on a box
 > without passwordless sudo, could only be done at that machine. Now Update opens a password box in
@@ -1231,7 +1244,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       missing, no broken links." Something off: the row still ends `updated`, `after_check.ok:
       false`, summary and `last_run.note` "Updated 9 packages on MacBook, but the Homebrew service
       postgresql@17 is not running any more (it says error) (and 2 more, in the details)." There is
-      NO rollback, restart or repair, automatic or offered. `ok` means "no problem found" and only
+      NO rollback, restart or repair by itself; for Homebrew, Fix it is offered (below). `ok` means "no problem found" and only
       that: a check that could not run is in `not_checked` and in the sentence ("Not checked: …"),
       never in `checked`.
   - **What could not be updated (2026-12-27 e, `machines_left.py`).** `STATE_DIR/machines-left.json`,
@@ -1241,7 +1254,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     can only take a package OUT of what Update runs, and no entry can add a package or a button.
     - *Written* by `rivet-apply` at the end of a Homebrew / apt run, from what the second read says
       is still behind: the package, the version the machine now offers, and `why`. `why` is
-      "Homebrew disabled it" (brew: "<name> has been disabled …"), "its installer asks for the
+      "Homebrew no longer offers it" (brew: "<name> has been disabled …"), "its installer asks for the
       Mac's password" (brew ran the cask's installer as root and it wanted a password), else what
       the tool said about the package (as in a `partial` summary), else "Homebrew did not upgrade
       it and gave no reason" / "apt did not upgrade it and gave no reason" (a disabled cask is
@@ -1262,7 +1275,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       not help, nothing when Homebrew dropped them all), `risk: "green"` (unless
       Homebrew's own list is two weeks old), and `reason` "3 packages Rivet could not update from
       here: rar, session-manager-plugin (its installer asks for the Mac's password), icu4c@77
-      (Homebrew disabled it)." (no brackets when no reason was given). `rivet-apply` on such a row
+      (Homebrew no longer offers it)." (no brackets when no reason was given). `rivet-apply` on such a row
       is `refused`. A Debian box that installs its packages itself keeps "Installs itself
       tonight".
   - **Tailscale on a Mac (2026-12-27 f, `machines_tailscale.py`).** The Mac app updates through its
@@ -1381,6 +1394,57 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       the leftovers still go.
     - *Words.* `machines_left.at_machine(why, thing)`: "needs you at <label>" only for a password or
       a macOS permission (and for apt). Other stuck Homebrew packages say "could not be updated".
+  - **Fix it on another machine (2026-12-27 i, `backend/machines_fix.py`).** Homebrew rows only, one
+    click, one run at a time, never in a batch and never by itself.
+    - *When.* The after-check also lists what it found by kind: `after_check.fix: {install: [..], link:
+      [..], restart: [..], linkage: [..], ran: [services started before], missing: [what was missing
+      before], old: [..], since: "<iso, when the update ended>", password: [those of install that asked for the
+      machine's password], by_hand: [services Rivet has no command for: they run as root, or Homebrew no
+      longer lists them], final: {<formula>: <why it is left alone>}}`, absent when there is nothing. The row's `can_fix` follows from it: `"steps"` when `install`, `link` or
+      `restart` has a name (works without Claude Code; the bridge lets it through), `"claude"` when only
+      broken links or packages that did not go in are left (without Claude Code: the install note).
+      No `can_fix`, no button: a clean row, and one where a click could not help (packages Homebrew
+      no longer offers, leftovers, packages it skipped silently, or that want the password, which Update asks for; a file of another
+      package in the way; a service that runs as root).
+    - *Rivet's own steps*, after a look at what is wrong NOW, in this order, each a constant script with
+      the names as quoted arguments through the name pattern: `brew install --formula -- <missing>` (with
+      Homebrew's dependents check, upgrade and cleanup off, so nothing else changes); `brew link --
+      <formula>`; `brew services restart <name>`, only for services that ran before the update. For a link,
+      Homebrew's own dry run says which files are in the way. A plain file, or a link that points at
+      nothing of Homebrew's, is moved to `~/moved-by-rivet/<date-time>/` on that machine, never deleted, and
+      goes back when the link still fails. One that belongs to another package or an app, or a folder,
+      stops it before anything moves.
+    - *Then the machine is looked at again*, and only that decides: "Fixed: restarted postgresql@17",
+      or "Not fixed: <what is still wrong>. Done: <what was done>". It is the row's `last_run.note` and
+      hint; `after_check` is the new look, with `did` (and `earlier`: what earlier clicks did). A machine that goes away in the middle: "Not
+      fixed: the connection to <label> was lost", the open points and the button stay.
+    - *Claude*, only for what the steps leave: the run of "Fix it on a failed row" with its own system
+      prompt and these exact commands: `state`, `logs` (what the update printed, the end of the
+      services' logs), `retry` (the packages that did not go in, through the update path, only when there
+      are any), `restart-services`, `link`, `install-missing`. The last four at most once each. Its
+      "Fixed" counts only when Rivet's look agrees.
+    - *Refused, nothing sent (exit 2):* `apply` not true, a held machine, another host than the
+      config's, apt and `dpkg` rows ("needs root there, so it needs you at <label>"), macOS, a restart.
+      Nothing is ever uninstalled, reinstalled or overwritten.
+    - `done.other: {id, result: "fixed | not_fixed | needs_you | refused", item, after_check, fix,
+      needs_password?}`; exit 0 only for `fixed`.
+    - *With that machine's password.* An install that asks for it ends with `needs_password: true`
+      (`needs_you` when nothing else is open). Without a password the same install is not tried again; with
+      one (`--other-fix ID --password-stdin`) the password is checked first, then used for the install, and
+      for packages the last update left out for want of it. Link and restart never get it, and it is
+      forgotten before Claude starts. Wrong, or not allowed: `needs_you` in those words, never "the connection
+      was lost" (`machines_apply.remote()` returns `password` beside exit code 77).
+    - *A service that runs as root* ends `needs_you` WITHOUT `needs_password`: "...; it runs as root there, so
+      it needs you at <label>". There is no root command for it.
+    - *It stays until it is gone (`machines_fix.still_open`, called once by `machines.check_one`).* While
+      `after_check` has something open, the check takes it over from the previous list and looks again with
+      the read-only `LOOK_SCRIPT` (apt: the failed units). Still there: it is on the new row, or on an `updated`
+      row of its own when nothing is behind. Gone, or its package uninstalled there: dropped. No answer, or a cut
+      answer: kept as it was, with `as_of` and no `can_fix` while the machine is silent, however long. A
+      service on its old version counts as restarted once its process (or the machine) is younger than
+      `since`. The next update, Clean up or Remove adds to what is open, it does not replace it. The row
+      comes back for it even when it would not be shown otherwise (nothing left but packages nobody can update). A row with updates says "Since
+      the last update: ..." before its reason. No open problem, no extra ssh session.
   - **Hold while this PC is unwell.** A machine entry may carry `"hold_when_unwell": true` (bool
     only; `elsewhere.machines[].hold_when_unwell`): for the box that watches this PC. Its Update is
     then refused, and the page shows no Update button or checkbox and this sentence as the row's
@@ -1393,8 +1457,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     Assistant core, which stays last. A row with `confirm: true` follows Home Assistant core's rule:
     ticking it opens its confirmation first ("Tick for Update now"), and the bridge passes
     `--confirmed` for it in the ticked batch. `source: "machine"` is never in the Safe set
-    (`Bridge.other_safe`, `ewSafe`). Fix it is not offered and `rivet-apply --other-fix` refuses a
-    machine row: no Claude run against another machine.
+    (`Bridge.other_safe`, `ewSafe`). Fix it is a click of its own (above), never part of a batch.
   - **Privilege.** Nothing escalates on this PC. The word `sudo` exists only inside `APT_SCRIPT`'s
     text (`test_abuse.Privilege`); `test_machines_apply.WriteCommands` pins the complete list of
     write commands the scripts may start (`machines_remove.py`'s two included) and that the check
@@ -1406,7 +1469,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     remote commands, **Cancel** / **Update** (sends `otherUpdate {id, confirmed: true}`). The run
     streams in the row like any other; afterwards UPDATED with "Checked: …" in the details, a
     yellow UPDATED and the hint "Updated, but <first problem>" when `after_check.ok` is false (the
-    rest in the details, `.ew-after`), or the failure with its log and no Fix it; `needs_you` and
+    rest in the details, `.ew-after`), or the failure with its log; Fix it where the row has `can_fix`; `needs_you` and
     `partial` are amber. `.ew-manual` "On hold" replaces the button of a held row.
 - QA: `backend/tests/test_machines.py` (config, the read-only audit of both scripts, the ssh command
   line, every row and colour above on canned answers, unreachable / carried rows / a week later /
@@ -1417,7 +1480,9 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   `backend/tests/test_machines_apply.py` (the switch, which rows, every refusal, every outcome through
   the real subprocess path and a fake_ssh.py that keeps state, per-package outcomes, every
   after-check and what it says when it could not run, the write-command pin), selftest "other
-  machines", e2e `other-machines-apply` (apply on for the fake laptop: Update buttons and
+  machines", `backend/tests/test_machines_fix.py` (Fix it: every step and ending, the refusals, a fake claude that
+  really runs its tools, the link script run by a real sh in a scratch prefix, its own write-command
+  pin), e2e `other-machines-fix` (light + dark), e2e `other-machines-apply` (apply on for the fake laptop: Update buttons and
   checkboxes, the confirmation, a Homebrew run with an app macOS refuses, a held machine, an apt
   run that leaves a failed unit; no Tailscale row, it updates itself).
   `backend/tests/test_machines_tailscale.py` and e2e `other-machines-tailscale` (2026-12-27 f: the button, the
