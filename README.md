@@ -138,7 +138,9 @@ Optional parts, shown only when present:
 
   Rivet logs in with your ssh key only (it never types a password and never accepts a
   new host key: run `ssh laptop` once yourself first) and runs one fixed, read-only
-  script per machine at every check: no sudo, no `apt update`, nothing installed. A
+  script per machine at every check: no sudo, no `apt update`, nothing installed. The
+  one thing it refreshes is Homebrew's own package list (`brew update`, about once a
+  day and when you press Check now), so "behind" is true today. A
   machine that is asleep shows as unreachable and keeps its last list for a week.
   Without the file nothing about other machines is shown.
 

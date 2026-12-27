@@ -2,7 +2,7 @@
 """rivet-collect — gather pending updates, triage them, write state.json.
 
     rivet-collect [--no-llm] [--quiet] [--notify] [--force-triage] [--fixture FILE]
-                   [--no-elsewhere]
+                   [--no-elsewhere] [--fresh]
 
 Notifications are OPT-IN: nothing is shown unless --notify is passed (the
 systemd unit passes it) AND the pending set changed AND settings.notify is
@@ -333,9 +333,14 @@ def main(argv=None) -> int:
         help="allow a desktop notification when the pending set changed (opt-in; "
              "the systemd unit passes this). RIVET_NO_NOTIFY=1 overrides it.",
     )
+    ap.add_argument("--fresh", action="store_true",
+                    help="someone asked for this check (the app passes it): sources that refresh a "
+                         "remote list once a day do it now (Other machines: Homebrew's list)")
     ap.add_argument("--no-elsewhere", action="store_true",
                     help="skip the read-only Elsewhere sources (also RIVET_NO_ELSEWHERE=1)")
     args = ap.parse_args(argv)
+    if args.fresh:
+        os.environ["RIVET_FRESH"] = "1"      # read by backend/machines.py through Ctx.env
 
     t0 = time.monotonic()
     ensure_dirs()
