@@ -576,7 +576,7 @@ def reasons(lines: list, names: list[str]) -> dict:
     return out
 
 
-DISABLED, PASSWORD = "Homebrew no longer offers it", ML.PASSWORD
+DISABLED, PASSWORD = ML.DISABLED, ML.PASSWORD
 
 
 def why_left(lines: list, name: str, thing: str) -> str:
@@ -627,7 +627,7 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
     what = M.plural(n, "Homebrew package" if brew else "package")
     if p.get("remove"):
         what += f" and removing {M.plural(len(p['remove']), 'leftover')}"
-    em.emit(STEP, "start", 0, f"Updating {what} on {label}…", "\n".join(f"{m['host']} $ {d}" for d in p["does"]))
+    em.emit(STEP, "start", 0, f"Updating {what} on {label}…", "\n".join(f"{label} $ {d}" for d in p["does"]))
     em.emit(STEP, "progress", 2, f"Noting what runs on {label} now, to compare afterwards…", None)
     before = brew_before(ssh, m) if brew else _failed_units(ask(ssh, m, APT_CHECK_SCRIPT, [], POLL_TIMEOUT_S))
     res, sent, said, whole = None, False, [], True

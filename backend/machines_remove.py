@@ -219,7 +219,7 @@ def remove_all(em, ssh: str, m: dict, kind: str, names: list[str], services: dic
         elif fit(i):
             out["kept"][n] = fit(i)
         else:
-            em.emit(MA.STEP, "progress", None, f"Removing {n} from {m['label']}…", f"{m['host']} $ {shown(kind, n)}")
+            em.emit(MA.STEP, "progress", None, f"Removing {n} from {m['label']}…", f"{m['label']} $ {shown(kind, n)}")
             res = MA.remote(em, ssh, m["host"], REMOVE_SCRIPT, [kind, n], REMOVE_TIMEOUT_S)
             if not res["began"]:
                 out["kept"][n] = MA.not_sent(res, m, REMOVE_TIMEOUT_S)
@@ -340,7 +340,7 @@ def run_clean_up(em, it: dict, m: dict, latest: dict, ssh: str) -> int:
     names, label = list(latest), m["label"]
     n = M.plural(len(names), "leftover")
     em.emit(MA.STEP, "start", 0, f"Removing {n} from {label}…",
-            "\n".join(f"{m['host']} $ {shown('formula', x)}" for x in names))
+            "\n".join(f"{label} $ {shown('formula', x)}" for x in names))
     em.emit(MA.STEP, "progress", 2, f"Noting what runs on {label} now, to compare afterwards…", None)
     before = MA.brew_before(ssh, m)
     r = clean_up(em, ssh, m, latest, before["services"])
@@ -388,7 +388,7 @@ def run(em, it: dict, state: dict | None, package, *, confirmed: bool = False) -
     if stopped is not None:
         return stopped
     label = m["label"]
-    em.emit(MA.STEP, "start", 0, f"Removing {name} from {label}…", f"{m['host']} $ {shown(kind, name)}")
+    em.emit(MA.STEP, "start", 0, f"Removing {name} from {label}…", f"{label} $ {shown(kind, name)}")
     em.emit(MA.STEP, "progress", 2, f"Noting what runs on {label} now, to compare afterwards…", None)
     before = MA.brew_before(ssh, m)
     r = remove_all(em, ssh, m, kind, [name], before["services"],

@@ -431,7 +431,8 @@ class Homebrew(Base):
                          "Checked: 2 services still running, nothing missing, no broken links.")
         self.assertIn("==> Upgrading ffmpeg", em.said())                 # the remote output streams
         self.assertNotIn("@@RIVET", em.said())
-        self.assertIn("laptop $ brew upgrade -- ffmpeg gh", em.events[0]["log"])
+        self.assertIn("MacBook $ brew upgrade -- ffmpeg gh", em.events[0]["log"])        # shown by its name; ssh still gets the alias
+        self.assertNotIn("laptop $", json.dumps(em.events))
         row = self.row(BREW)
         self.assertEqual((row["status"], row["action"], row["summary"], row["members"]),
                          ("updated", None, "9 packages updated", []))
@@ -605,6 +606,15 @@ class Stuck(Base):
         self.assertEqual((off["action"], off["manual"], off["stuck_count"]), (None, "Needs you at MacBook", 2))
         self.assertNotIn("password", off)
 
+    def test_only_a_package_nobody_can_update_shows_no_words_for_a_button(self):
+        """Homebrew dropped openssl@3: going to the Mac would not help, and the reason says it already."""
+        self.world.write_text(json.dumps({"brew_done": ["ffmpeg", "gh", "jq", "ripgrep", "aom", "x265", "libpng", "maccy"]}))
+        latest = self.collect()[BREW]["members"][0]["latest"]
+        ML.record("laptop", "brew", {"openssl@3": (latest, ML.DISABLED)}, [])
+        row = self.collect()[BREW]
+        self.assertEqual((row["action"], row["manual"], row["stuck_count"], row["summary"]), (None, None, 1, "1 package"))
+        self.assertEqual(row["reason"], "1 package Rivet could not update from here: openssl@3 (Homebrew no longer offers it).")
+
     def test_a_cask_brew_says_nothing_about(self):
         os.environ["FAKE_SSH_BREW"] = "silentcask"
         self.collect()
@@ -643,7 +653,7 @@ class Stuck(Base):
         os.environ["FAKE_SSH_BREW"] = "ok"
         row = self.collect()[BREW]
         self.assertEqual((row["action"], row["count"], row["stuck_count"], row["summary"]),
-                         ("update", 9, 1, "9 packages, 1 could not be updated"))
+                         ("update", 9, 1, "9 packages"))
         self.assertEqual(row["does"], ["brew upgrade -- gh jq ripgrep aom x265 libpng openssl@3", "brew upgrade --cask -- maccy"])
         self.assertEqual((row["members"][-1]["name"], row["members"][-1]["stuck"]), ("ffmpeg", "ffmpeg 9.1_1 did not build"))
         # the major jump is among the stuck ones: it no longer makes the row yellow, or ask

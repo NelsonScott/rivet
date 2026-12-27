@@ -1127,21 +1127,22 @@
   const AI_TITLE = 'Written by Claude (claude -p), not from a registry or this box';
   const aiTag = (it, field) => (it.ai || []).includes(field) ? ` <span class="ai-tag" title="${AI_TITLE}">AI</span>` : '';
   // the exact thing a button will do, as the confirm panel and the details show it
-  function ewDoes(it) {
+  // (another machine by its name, like every other word; `alias`: as ssh knows it, for the tooltips)
+  function ewDoes(it, alias) {
     if (it.action === 'ha_install' && ewCore(it)) return `Home Assistant: check_config, then update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ' (no backup: this Home Assistant cannot take one with the update)'}, then wait while it restarts (up to 30 min)`;
     if (it.action === 'ha_install') return `Home Assistant: update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ''}${ewIntegration(it) ? ', then one Home Assistant restart to load it' : ''}`;
     // another machine: the exact remote commands, as rivet-apply rebuilds them (machines_apply.plan)
-    if (ewMachine(it) && /^(update|turn_on)$/.test(it.action || '')) return (it.does || []).map(c => `${it.host || 'ssh'} $ ${c}`).join('\n');
+    if (ewMachine(it) && /^(update|turn_on)$/.test(it.action || '')) return (it.does || []).map(c => `${(!alias && it.machine_label) || it.host || 'ssh'} $ ${c}`).join('\n');
     return it.command ? '$ ' + it.command : '';
   }
   function ewButton(it) {
     const why = ewBusy() ? ' disabled title="Another update is running"' : '';
     switch (it.action) {
       case 'update': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
-        return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewPasswordTitle(it) + ewDoes(it))}"`}>${esc(it.button || 'Update')}</button>`;
+        return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewPasswordTitle(it) + ewDoes(it, true))}"`}>${esc(it.button || 'Update')}</button>`;
       // 2026-12-27 f: a setting on another machine (a Mac's Tailscale updates itself): one click, no checkbox, never in a batch
       case 'turn_on': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
-        return `<button class="btn small primary ew-do ew-turn-on" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>${esc(it.button || 'Turn on')}</button>`;
+        return `<button class="btn small primary ew-do ew-turn-on" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it, true))}"`}>${esc(it.button || 'Turn on')}</button>`;
       case 'ha_install': return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>Install in HA</button>`;
       case 'copy': return it.command ? `<button class="btn small ew-copy" data-action="ew-copy" data-text="${esc(it.command)}" title="Copy: ${esc(it.command)}" aria-label="Copy the command">${svgCopy}Copy</button>` : '';
       case 'open': return it.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(it.link)}" title="${esc(it.link)}">${it.source === 'ha' ? 'Open in HA' : 'Open'} ↗</button>` : '';
@@ -1209,7 +1210,7 @@
         <button class="btn icon" data-action="ew-remove-cancel" aria-label="Close">${svgX}</button></div>
       <div class="modal-b"><p class="confirm-text"><b>Homebrew no longer offers it:</b> ${esc(p.disabled)}. It gets no more updates.</p>
         <p class="confirm-text"><b>It cannot be installed again from Homebrew.</b> Keep it if you still use it.</p>
-        <div class="cmd mono">${esc(it.host || 'ssh')} $ ${esc(p.remove)}</div>
+        <div class="cmd mono" title="${esc(`${it.host || 'ssh'} $ ${p.remove}`)}">${esc(where)} $ ${esc(p.remove)}</div>
         <div class="confirm-actions"><button class="btn" data-action="ew-remove-cancel">Cancel</button>
           <button class="btn danger" data-action="ew-remove-go" data-id="${esc(it.id)}">Remove</button></div></div>
     </div></div>`;
@@ -1274,7 +1275,7 @@
       ${it.reason ? `<p class="${it.risk === 'red' ? 'bad' : 'warn'}">${esc(it.reason)}</p>` : ''}
       <p>${esc(extra)}</p>
       ${ewPassword(it) ? `<p>Rivet then asks for the password of ${esc(where)}.</p>` : ''}
-      <div class="cmd mono">${esc(ewDoes(it))}</div>
+      <div class="cmd mono" title="${esc(ewDoes(it, true))}">${esc(ewDoes(it))}</div>
       <div class="btns"><button class="btn small" data-action="ew-cancel">Cancel</button>${tick
         ? `<button class="btn small primary" data-action="ew-tick-go" data-id="${esc(it.id)}">Tick for Update now</button>`
         : `<button class="btn small primary" data-action="ew-go" data-id="${esc(it.id)}">${esc(it.button || 'Update')}</button>`}</div>
@@ -1302,7 +1303,7 @@
     const queued = state.ewBatch && state.ewBatch.ids.includes(it.id) && !run;
     const on = state.ewTicked.has(it.id);
     const cb = !ticks ? '' : !ewTickable(it) ? '<span class="cb-slot" aria-hidden="true"></span>'
-      : `<span class="cb ${on ? 'on' : ''}" data-action="ew-tick" data-id="${esc(it.id)}" role="checkbox" aria-checked="${on}" tabindex="0" title="${esc((on ? 'Leave it out of Update now' : 'Include in Update now (after the system updates): ') + (on ? '' : ewDoes(it)))}"></span>`;
+      : `<span class="cb ${on ? 'on' : ''}" data-action="ew-tick" data-id="${esc(it.id)}" role="checkbox" aria-checked="${on}" tabindex="0" title="${esc((on ? 'Leave it out of Update now' : 'Include in Update now (after the system updates): ') + (on ? '' : ewDoes(it, true)))}"></span>`;
     let html = `<div class="row ew-row ${open ? 'open' : ''}" data-action="ew-expand" data-id="${esc(it.id)}" data-status="${esc(it.status)}" data-severity="${esc(it.severity)}" data-act="${esc(it.action || '')}" data-safe="${ewSafe(it) ? 1 : 0}" role="button" aria-expanded="${open}">
       ${cb}${grp === 'pc' ? `<span class="src mono">${esc(EW_SRC[it.source] || it.source)}</span>` : ''}
       <div class="body"><div class="hd"><span class="name" title="${esc(it.name)}">${esc(ewName(it))}</span><span class="ver">${ewVersion(it)}</span></div>
@@ -1334,7 +1335,7 @@
   }
   // a machine row's details: why this colour, how fresh, and for Homebrew / apt the packages behind it
   function ewMachineDetails(it) {
-    let h = `<div class="ew-mach">${it.reason ? `<p class="${it.risk === 'red' ? 'bad' : ''}"><span class="lbl">${esc({ green: 'Green', yellow: 'Yellow', red: 'Red' }[it.risk] || 'Why')}</span>${esc(it.reason)}</p>` : ''}`;
+    let h = `<div class="ew-mach">${it.reason ? `<p class="${it.risk === 'red' ? 'bad' : ''}"><span class="lbl">Why</span>${esc(it.reason)}</p>` : ''}`;
     if (it.as_of) h += `<p class="small">${esc(it.machine_label || 'This machine')} did not answer at the last check. This is what it had at ${esc(ewWhen(it.as_of))}.</p>`;
     const ms = Array.isArray(it.members) ? it.members : [];
     const rm = ewRemovables(it);      // one: the row itself has its Remove, so the list has no second one
@@ -1371,6 +1372,7 @@
     if (ewRemovable(it)) about += `<p class="small">Nothing in Home Assistant uses it, so it may be safe to remove. Remove uninstalls it from Home Assistant after you confirm.</p>`;
     else if (ewUnused(it)) about += `<p class="small">Nothing in Home Assistant uses it, so it may be safe to remove. Remove in HA opens its page in Home Assistant.</p>`;
     if ((it.status === 'failed' || it.status === 'cant_check' || it.pulled) && it.hint) about += `<p>${esc(it.hint)}</p>`;
+    if (ewMachine(it) && it.status === 'failed' && it.ssh_said) about += `<p class="small ew-ssh-said">ssh said: ${esc(it.ssh_said)}</p>`;
     if (it.status === 'rebuilt') about += `<p class="small ew-rebuilt">${esc(it.hint || 'Image rebuilt upstream (same version).')}</p>`;
     if (it.source === 'podman' && it.newest_tag && it.newest_tag !== it.latest && it.status === 'ok') about += `<p class="small">Newest tag in the repo: ${esc(it.newest_tag)}.</p>`;
     if (ewCore(it) && it.core_check && it.status === 'ok') about += ewCoreDetails(it, it.core_check);
@@ -1378,8 +1380,9 @@
     if (ewMachine(it)) about += ewAfterDetails(it);
     if (!about) about = `<p>${esc(it.hint || 'Nothing more is known about it.')}</p>`;
     if ((it.ai || []).length) about += '<p class="small">Lines tagged AI were written by Claude (claude -p) and cached; nothing else on this box knew.</p>';
-    const facts = [`${esc(src.title || it.source)}: ${esc(src.status || '?')}${src.checked != null ? `, ${src.checked} checked` : ''}`,
-      it.checked_at ? `checked ${hhmm(it.checked_at)}` : '', it.kind ? `kind: ${esc(it.kind)}` : ''].filter(Boolean);
+    const all = (elsewhere() || {}).checked_at;     // the machines are read together; a kept row's own time is older
+    const facts = [...(ewMachine(it) && src.status === 'ok' && src.checked && all ? [`${src.checked} machine${src.checked === 1 ? '' : 's'} checked ${hhmm(all)}`]
+      : [`${esc(src.title || it.source)}: ${esc(src.status || '?')}${src.checked != null ? `, ${src.checked} checked` : ''}`, it.checked_at ? `checked ${hhmm(it.checked_at)}` : '']), it.kind ? `kind: ${esc(it.kind)}` : ''].filter(Boolean);
     const todo = it.status === 'rebuilt' ? 'Nothing to do: the version did not change.'
       : ewMachine(it) && it.status === 'ok' ? (it.self_handled ? 'Nothing to do: this machine installs it by itself.' : it.manual ? it.manual + (/^Needs you/.test(it.manual) ? '. Rivet does not do this from here.' : '.')
         : ewHeld(it) ? ewHeld(it) + '.'
@@ -1397,7 +1400,7 @@
     return `<div class="expand ew-expand" data-id="${esc(it.id)}">
         <div><h4>WHAT IT IS</h4><div class="why ew-about">${about}</div></div>
         <div><h4>WHAT TO DO</h4><div class="why"><p>${esc(todo)}</p>
-          ${ewDoes(it) && !ewHeld(it) ? `<div class="notes">${esc(ewDoes(it))}</div>` : ''}
+          ${ewDoes(it) && !ewHeld(it) ? `<div class="notes"${ewMachine(it) ? ` title="${esc(ewDoes(it, true))}"` : ''}>${esc(ewDoes(it))}</div>` : ''}
           ${it.command && it.action === 'update' ? `<p class="small"><a href="#" data-action="ew-copy" data-text="${esc(it.command)}">Copy the command</a> to run it yourself instead.</p>` : ''}</div>
           <div class="meta">${facts.map(f => `<span>${f}</span>`).join('')}${it.link ? `<a href="${esc(it.link)}" data-action="open-url" data-url="${esc(it.link)}">${esc(/\/config\/updates$/.test(it.link) ? 'open in Home Assistant ↗' : it.source === 'ha' ? 'release notes ↗' : it.source === 'podman' ? (/\/tags|tab=tags|pkgs\/container/.test(it.link) ? 'tags ↗' : 'release notes ↗') : 'project page ↗')}</a>` : ''}</div></div>
       </div>`;

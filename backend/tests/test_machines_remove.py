@@ -59,7 +59,7 @@ class Reading(Base):
         row = self.collect()[BREW]
         self.assertEqual((row["action"], row["confirm"], row["button"], row["risk"], row["badge"]),
                          ("update", False, "Clean up", "green", "cleanup"))
-        self.assertEqual((row["count"], row["summary"], row["manual"], row["command"]), (0, "2 leftovers", None, None))
+        self.assertEqual((row["count"], row["summary"], row["manual"], row["command"]), (0, "2 to clean up", None, None))
         self.assertEqual(row["reason"], "2 leftovers, nothing uses them: icu4c@76, icu4c@77.")
         self.assertEqual(row["does"], ["brew uninstall --formula -- icu4c@76", "brew uninstall --formula -- icu4c@77"])
         for p in row["members"]:
@@ -78,7 +78,7 @@ class Reading(Base):
     def test_beside_real_updates(self):
         self.old("leftover", "rar", "formula", "needed")
         row = self.collect()[BREW]
-        self.assertEqual((row["count"], row["summary"]), (9, "9 packages, 2 leftovers, 3 no longer offered"))
+        self.assertEqual((row["count"], row["summary"]), (9, "9 packages"))
         self.assertNotIn("button", row)
         self.assertEqual(row["does"], ["brew upgrade -- ffmpeg gh jq ripgrep aom x265 libpng openssl@3", "brew upgrade --cask -- maccy",
                                        "brew uninstall --formula -- icu4c@76", "brew uninstall --formula -- icu4c@77"])
@@ -272,7 +272,7 @@ class Remove(Base):
         self.collect()
         self.assertEqual(self.remove("formula:youtube-dl")[0], 0)
         row = self.row(BREW)
-        self.assertEqual((row["status"], row["action"], row["count"], row["summary"]), ("ok", "update", 9, "9 packages, 1 no longer offered"))
+        self.assertEqual((row["status"], row["action"], row["count"], row["summary"]), ("ok", "update", 9, "9 packages"))
         self.assertEqual([p["name"] for p in row["members"] if p.get("remove")], ["rar"])
 
     def test_refusals_send_nothing(self):

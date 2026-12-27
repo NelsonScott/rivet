@@ -628,7 +628,8 @@ class Unreachable(unittest.TestCase):
     def test_a_refused_key_is_a_failure_with_the_fix(self):
         rows, entry, _ = one(MAC, "", rc=255, err="user@laptop: Permission denied (publickey,password).")
         self.assertEqual((rows["_host"]["status"], entry["status"]), ("failed", "failed"))
-        self.assertIn("ssh-copy-id laptop", rows["_host"]["hint"])
+        self.assertEqual(rows["_host"]["hint"], "Cannot log in. Run ssh-copy-id laptop once in a terminal on this PC.")
+        self.assertEqual(rows["_host"]["ssh_said"], "user@laptop: Permission denied (publickey,password).")
 
     def test_an_unknown_host_key_is_a_failure_with_the_fix(self):
         rows, _, _ = one(MAC, "", rc=255, err="Host key verification failed.")
