@@ -122,6 +122,7 @@ input{font-family:var(--font)}
 .dropdown button:hover{background:var(--btn-hover)}
 .dropdown .sep{height:1px;background:var(--line);margin:6px 4px}
 .dropdown .hint{font-size:11px;color:var(--fg-4);padding:6px 12px 4px;letter-spacing:.1em;font-weight:800}
+.dropdown .ver-note{font-size:11.5px;color:var(--fg-3);padding:8px 12px 4px;margin-top:6px;border-top:1px solid var(--line);white-space:nowrap}
 .dropdown kbd{margin-left:auto;font:600 10.5px var(--mono);color:var(--fg-4)}
 
 /* ---------- summary bar ---------- */
@@ -276,6 +277,7 @@ input{font-family:var(--font)}
   box-shadow:0 24px 60px rgba(0,0,0,.45),0 0 0 1px var(--window-ring);overflow:hidden;display:flex;flex-direction:column;color:var(--fg)}
 .modal-h{display:flex;align-items:center;gap:12px;padding:18px 22px 14px;border-bottom:1px solid var(--line)}
 .modal-h .t{font-size:16px;font-weight:800;letter-spacing:-.01em}
+.modal-h .ver-note{font-size:12px;color:var(--fg-2);margin-top:1px}
 .modal-h .btn.icon{margin-left:auto;width:32px;height:32px}
 .modal-b{flex:1;overflow-y:auto;padding:8px 24px 28px}
 .set-h{font-size:11px;font-weight:800;letter-spacing:.14em;color:var(--fg-2);margin:22px 2px 8px}
@@ -617,6 +619,11 @@ input{font-family:var(--font)}
 .ew-run.fail .no-claude{color:var(--red-text);margin-left:auto}
 .st-line .st-seg.bad:not(.st-link){color:var(--red-text);font-weight:600}
 @media (max-width:1180px){ .health-banner{padding:12px 20px} }
+/* newer code on disk than this window runs (2026-12-27 j): one quiet line above the list */
+.newer-line{display:flex;align-items:center;gap:14px;padding:8px 28px;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--fg-2)}
+.newer-line .nl-text{flex:1;min-width:0}
+.newer-line b{color:var(--fg);font-weight:700}
+@media (max-width:1180px){ .newer-line{padding:8px 20px} }
 .st-body{min-width:0}
 .st-line{font-size:15px;font-weight:700;letter-spacing:-.01em;line-height:1.4}
 .st-sep{color:var(--fg-4);margin:0 2px;white-space:pre}

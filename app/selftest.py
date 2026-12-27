@@ -136,6 +136,12 @@ def machine_password(rows, core, mapt):
     b, out = fresh([RIGHT], [mpw])
     b.handle(json.dumps({"cmd": "otherUpdate", "id": mpw["id"]}))
     check(not b.applying and calls() == [], "Update opens the box first, nothing has started")
+    restarts = []
+    b.on_restart_app = lambda: restarts.append(1)
+    refused = lambda out: [m.get("refused") for m in out if m.get("type") == "version"][-1:]
+    HELD = ["a password was asked for and its update has not run yet"]
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    check(b._asking and refused(out) == HELD, "Restart Rivet is refused while the box is open (%s)" % refused(out))
     ends(b, out)
     check(calls() == ["--check-password machine:laptop:brew --password-stdin right", "--other-update machine:laptop:brew --password-stdin right"],
           "checked once, then the run gets it on stdin, never as an argument (%s)" % calls())
@@ -244,7 +250,15 @@ def machine_password(rows, core, mapt):
     b, out = fresh([RIGHT], [mpw])
     b.handle(json.dumps({"cmd": "machinePassword", "ids": [mpw["id"]]}))
     wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
+    b.on_restart_app = lambda: restarts.append(1)
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    wait_for(lambda: restarts, 150)
+    check(not b._asking and not b.busy and refused(out) == HELD and restarts == [],
+          "Restart Rivet is refused while a typed password waits for its run (%s)" % refused(out))
     check(b._pw == {"laptop": canary} and b._pw_tick() is False and b._pw is None, "typed, and then no run came: forgotten by the clock")
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    wait_for(lambda: restarts, 1000)
+    check(restarts == [1], "and then Rivet can restart")
 
     # the password is in nothing the bridge said or wrote
     found = [f for d, _s, fs in os.walk(TMP) for f in fs if canary in open(os.path.join(d, f), errors="replace").read()]
@@ -257,6 +271,10 @@ def check(ok, what):
     print(("  ok   " if ok else "  FAIL ") + what)
     if not ok:
         FAIL.append(what)
+
+
+def Gio_file(path):
+    return U.Gio.File.new_for_path(path)
 
 
 def types(msgs):
@@ -274,7 +292,8 @@ def run():
     out = []
     b = U.Bridge(out.append)
     b.handle(json.dumps({"cmd": "ready"}))
-    check(types(out) == ["settings", "caps", "state"], "ready pushes settings, caps (2026-11-01), then state")
+    check(types(out) == ["settings", "caps", "state", "version"],
+          "ready pushes settings, caps (2026-11-01), state, then version (2026-12-27 j)")
     check(out[0]["settings"] == U.DEFAULT_SETTINGS, "defaults match the contract: %s" % out[0]["settings"])
     check(out[2]["state"]["status"] == "error", "missing state.json surfaces as status=error")
 
@@ -1556,6 +1575,72 @@ def run():
             os.environ.pop(k, None)
         else:
             os.environ[k] = v
+
+    # -------------------------------------------------- version, newer on disk (2026-12-27 j)
+    print("\nversion: what this window runs, newer code on disk, Restart Rivet:")
+    versions = lambda msgs: [m for m in msgs if m.get("type") == "version"]
+    saved = U.VERSION.identity, U.VERSION.describe, U.LOADED, U.LAUNCHER
+    ident = lambda c: {"source": "git", "version": "0.2.0", "release": None, "build": None, "commit": c * 40, "shallow": False}
+    on_disk = [ident("a")]
+    U.LOADED = ident("a")
+    U.VERSION.identity = lambda *_a: on_disk[0]
+    U.VERSION.describe = lambda i, *_a: {"text": "0.2.0.%d (%s)" % ("_abc".index(i["commit"][0]), i["commit"][:7]),
+                                         "build": "_abc".index(i["commit"][0])}
+    try:
+        out = []
+        b = U.Bridge(out.append)
+        restarts = []
+        b.on_restart_app = lambda: restarts.append(1)
+        b.handle(json.dumps({"cmd": "ready"}))
+        wait_for(lambda: b._health is None, 8000)
+        v = versions(out)[-1]["version"]
+        check(v == {"text": "0.2.0.1 (aaaaaaa)", "started_at": U.STARTED_AT, "disk": None}, "same code on disk: %s" % v)
+        out.clear()
+        b.check_version()
+        check(out == [], "a focus with nothing new says nothing")
+        on_disk[0] = ident("b")
+        b.check_version()
+        b.check_version()
+        check(len(versions(out)) == 1 and versions(out)[0]["version"]["disk"] == {"text": "0.2.0.2 (bbbbbbb)", "newer": True}
+              and versions(out)[0]["version"]["text"] == "0.2.0.1 (aaaaaaa)",
+              "the checkout moved on: said once, and the window still names the code it loaded")
+        out.clear()
+        os.makedirs(U.STATE_DIR, exist_ok=True)
+        on_disk[0] = ident("c")
+        tmp_f = Gio_file(U.STATE_DIR + "/.x.tmp")
+        b._on_dir_changed(None, tmp_f, Gio_file(U.STATE_FILE), U.Gio.FileMonitorEvent.RENAMED)
+        check([m["version"]["disk"]["text"] for m in versions(out)] == ["0.2.0.3 (ccccccc)"], "state.json changed: looked at again")
+        for attr, val, why in (("_applying", True, "an update is running"), ("_other", {"id": "x"}, "an update is running"),
+                               ("_batch", {"ids": []}, "an update is running"), ("_held_watch", object(), "an update is running"),
+                               ("_doctor", {"done": False}, "a fix is running"), ("_collect_proc", object(), "a check is running")):
+            old = getattr(b, attr)
+            setattr(b, attr, val)
+            out.clear()
+            b.handle(json.dumps({"cmd": "restartApp"}))
+            wait_for(lambda: restarts, 150)
+            check(versions(out)[-1].get("refused") == why and not restarts, "no restart while %s is set: %s" % (attr, why))
+            setattr(b, attr, old)
+        U.LAUNCHER = os.path.join(TMP, "no-launcher")
+        out.clear()
+        b.handle(json.dumps({"cmd": "restartApp"}))
+        check("missing" in versions(out)[-1].get("refused", ""), "a missing launcher keeps the window open and says so")
+        U.LAUNCHER = saved[3]
+        b.handle(json.dumps({"cmd": "restartApp"}))
+        wait_for(lambda: restarts, 1000)
+        check(restarts == [1], "idle: the window is asked to restart, once")
+        out.clear()
+        on_disk[0] = ident("a")
+        b.check_version()
+        check(versions(out)[-1]["version"]["disk"] is None, "back to the same commit: the line goes")
+        keep, U.VERSION = U.VERSION, None
+        try:
+            out = []
+            U.Bridge(out.append).handle(json.dumps({"cmd": "ready"}))
+            check(versions(out)[-1]["version"]["text"] == "unknown version", "no version module: the app works, version unknown")
+        finally:
+            U.VERSION = keep
+    finally:
+        U.VERSION.identity, U.VERSION.describe, U.LOADED, U.LAUNCHER = saved
 
     # -------------------------------------------------------------- garbage
     print("\nrobustness:")

@@ -10,12 +10,14 @@ defined in CONTRACT.md:
 Everything that is not GTK lives in `Bridge`, so the command dispatcher can be
 exercised without opening a window (see app/selftest.py).
 
-Usage: rivet-updater [--demo]
+Usage: rivet-updater [--demo] [--version]
+  --version  (the launcher answers it: backend/app_version.py)
   --demo  use app/ui/sample-state.json when there is no real state.json, and
           default the apply command to `rivet-apply --dry-run` (falling back to
           a built-in fake event stream when rivet-apply is not installed yet).
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -94,6 +96,28 @@ STEAM_FOCUS_GAP_S = 5        # focus re-checks: at most one per this many second
 STEAM_QUIT_WAIT_S = 5        # after Quit Steam: how long Steam may take to leave `flatpak ps`
 
 
+def _load_app_version():
+    """backend/app_version.py by path: app/ is not on the backend's import path. None when it is
+    missing or broken; the app then has no version to show and is otherwise the same."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "rivet_app_version", os.path.join(os.path.dirname(HERE), "backend", "app_version.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception as exc:  # noqa: BLE001
+        print("[rivet] no version: %r" % exc, file=sys.stderr, flush=True)
+        return None
+
+
+# 2026-12-27 j: read ONCE, here, while this very code is being loaded. On a git checkout the files move
+# on under an open window; what the window says about itself must stay what it runs.
+VERSION = _load_app_version()
+LOADED = VERSION.identity() if VERSION else None
+STARTED_AT = datetime.now().astimezone().isoformat(timespec="seconds")
+LAUNCHER = os.path.join(HERE, "rivet-updater")
+
+
 def log(*a):
     print("[rivet]", *a, file=sys.stderr, flush=True)
 
@@ -161,6 +185,10 @@ class Bridge:
         self._steam = None           # the running Steam-only re-check, if any (2026-11-10)
         self._steam_last = -1e9      # monotonic start of the last one (focus debounce)
         self._steam_after = False    # a Quit Steam re-check waits for a blocker to end
+        self.on_restart_app = None   # injected by the window: close and start again from disk
+        self._version = None         # {text, build} of the code this process loaded
+        self._disk = None            # identity of other code on disk, None while it is the same
+        self._disk_info = None       # what the page is told about it
 
     BUSY_MSG = "Not now: another operation is still running. Wait for it to finish."
     NO_CLAUDE = ("Fix it needs Claude Code: install it (claude.com/claude-code), run `claude` once "
@@ -425,6 +453,7 @@ class Bridge:
             Gio.FileMonitorEvent.MOVED_IN,
             Gio.FileMonitorEvent.RENAMED,
         ):
+            self.check_version()
             if self._collect_again:
                 return                 # the old check's list; the fresh check's is on its way
             if self.applying or self.doctor_active:
@@ -463,8 +492,72 @@ class Bridge:
         self.push_settings()
         self.push_caps()
         self.push_state()
+        self.check_version(push=False)
+        self.push_version()
         self._health_spawn()          # a fresh look (a stat + a systemctl call), result pushed
         self._refresh_if_pre_boot()
+
+    # ----------------------------------------------- version, newer on disk (2026-12-27 j)
+    # Everything in the window (this file, the page) was read once at start; the backend CLIs are read
+    # at every run. So after the code on disk moved, an old window talks to new CLIs until it restarts.
+    # Looked at when the window opens, gains focus, or state.json changes: a few small file reads.
+    def check_version(self, push=True):
+        """Did the code on disk move since this process loaded its own? Tells the page when that changed."""
+        if not VERSION:
+            return
+        now = VERSION.identity()
+        disk = now if VERSION.moved(LOADED, now) else None
+        if disk == self._disk:
+            return
+        self._disk, self._disk_info = disk, None
+        if disk:
+            mine, other = self._loaded_version(), VERSION.describe(disk)
+            newer = None if None in (mine["build"], other["build"]) else other["build"] > mine["build"]
+            self._disk_info = {"text": other["text"], "newer": newer}
+            log("version: running %s, on disk %s" % (mine["text"], other["text"]))
+        if push:
+            self.push_version()
+
+    def _loaded_version(self):
+        if self._version is None:
+            self._version = VERSION.describe(LOADED) if VERSION else {"text": "unknown version", "build": None}
+        return self._version
+
+    def push_version(self, refused=None):
+        v = {"text": self._loaded_version()["text"], "started_at": STARTED_AT, "disk": self._disk_info}
+        self.push(dict({"type": "version", "version": v}, **({"refused": refused} if refused else {})))
+
+    def restart_blocker(self):
+        """Why the app must not restart now, or None. A restart drops the pipes of everything it started."""
+        if self.applying or self._held_watch is not None or self._batch is not None or self._other is not None:
+            return "an update is running"
+        if self._asking or self._pw is not None:
+            # the box is open, or what was typed waits for its run (between the box and the first row)
+            return "a password was asked for and its update has not run yet"
+        if self.doctor_running:
+            return "a fix is running"
+        if self._collect_proc is not None or self._health is not None:
+            return "a check is running"
+        return None
+
+    def cmd_restartApp(self, _msg):
+        """Restart Rivet itself (never the computer: that is `restart`)."""
+        why = self.restart_blocker()
+        if not why and not os.access(LAUNCHER, os.X_OK):
+            why = "%s is missing" % LAUNCHER
+        if why:
+            log("restart Rivet: not now, %s" % why)
+            self.push_version(refused=why)
+        elif self.on_restart_app:
+            GLib.idle_add(self._restart_app_now)       # not from inside WebKit's callback
+
+    def _restart_app_now(self):
+        why = self.restart_blocker()                   # a message handled in between may have started something
+        if why:
+            self.push_version(refused=why)
+        else:
+            self.on_restart_app()
+        return False
 
     def _refresh_if_pre_boot(self):
         """A state.json written before the current boot describes the previous
@@ -2404,6 +2497,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
         self.webview = None
         self.bridge = None
         self._hidden_while_busy = False
+        self.restart_env = None        # set by restart_app: main() starts the app again with it
 
     def do_activate(self):
         if self.win:
@@ -2412,7 +2506,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
             log("activate: Rivet is already open; raising its window")
             self._hidden_while_busy = False
             self.win.present()
-            self._recheck_steam()
+            self._on_focus()
             return
         self.build()
         self.win.present()
@@ -2467,6 +2561,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
         self.bridge = Bridge(self.push, confirm=self.confirm, demo=self.demo)
         self.bridge.on_busy_changed = self._on_busy_changed
         self.bridge.ask_password = self._ask_password
+        self.bridge.on_restart_app = self.restart_app
         self.bridge.start_monitor()
         if HAVE_ADW:
             self._apply_adw_scheme(self.bridge.settings.get("theme", "system"))
@@ -2501,7 +2596,27 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
 
     def _on_active(self, win, _pspec):
         if win.is_active():
-            self._recheck_steam()
+            self._on_focus()
+
+    def _on_focus(self):
+        self._recheck_steam()
+        if self.bridge:
+            self.bridge.check_version()
+
+    def restart_app(self):
+        """Close this window the normal way; main() then turns this process into the launcher on disk."""
+        env = dict(os.environ)
+        try:
+            # without a token from the window that was clicked, GNOME opens the new one behind the others
+            token = self.win.get_display().get_app_launch_context().get_startup_notify_id(None, [])
+            if token:
+                env["XDG_ACTIVATION_TOKEN"] = token
+        except Exception as exc:  # noqa: BLE001 - only the focus depends on it
+            log("restart Rivet: no activation token: %s" % exc)
+        log("restart Rivet: closing this window")
+        self.restart_env = env
+        self.win.close()
+        self.quit()
 
     def _recheck_steam(self):
         """Opened or back in focus: is Steam still what state.json says? (2026-11-10; the bridge
@@ -2564,7 +2679,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
             # QA only: a window in the headless session never becomes active, so focus cannot
             # move away and back; this runs what a real focus change runs
             log("qa: focus")
-            self._recheck_steam()
+            self._on_focus()
             return
         if msg.get("cmd") == "qaPassword" and os.environ.get("RIVET_QA_JS"):
             # QA only (never without a driver script): type into the native box and press a button of it
@@ -2684,7 +2799,19 @@ def main(argv=None):
     if HAVE_ADW:
         Adw.init()
     app = RivetApp(demo=demo)
-    return app.run(argv)
+    rc = app.run(argv)
+    if app.restart_env is not None:
+        # exec, not a second process: this one (its D-Bus name, its window) is gone for certain before the
+        # new one looks for a running Rivet, and the launcher above keeps waiting on the same pid.
+        args = [LAUNCHER] + (["--demo"] if demo else []) + argv[1:]
+        log("restart Rivet: starting %s" % " ".join(args))
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)      # Python ignores it, and exec would pass that on
+        try:
+            os.execve(LAUNCHER, args, app.restart_env)
+        except OSError as exc:
+            log("restart Rivet: could not start %s: %s" % (LAUNCHER, exc))
+            return 1
+    return rc
 
 
 if __name__ == "__main__":

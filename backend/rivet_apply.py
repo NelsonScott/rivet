@@ -58,6 +58,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import LOG_DIR, STATE_PATH, LineStream, emit_line, now_iso, open_log, root_prefix, root_refusal  # noqa: E402
+import app_version  # noqa: E402
 import flatpak_nvidia  # noqa: E402
 
 AKMOD_CACHE = Path(os.environ.get("RIVET_AKMOD_CACHE", "/var/cache/akmods/nvidia"))
@@ -1591,6 +1592,7 @@ RESTART_TAG = "ha:_restart"     # elsewhere_apply.RESTART_ID, without importing 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="rivet-apply", description=__doc__)
+    app_version.add_argument(ap)
     ap.add_argument("--plan", metavar="FILE", help="plan.json with {'items': [ids]}")
     ap.add_argument("--dry-run", action="store_true",
                     help="emit a realistic fake event stream; change nothing")

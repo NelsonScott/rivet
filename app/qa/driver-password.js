@@ -56,6 +56,9 @@
   then(() => { check(st().ewTicked.has(APT) && !st().selected.size, 'only the NAS row is ticked'); q('[data-action="update-now"]').click(); });
   then(() => check(!st().ewBatch && !!st().ewPwThen, 'Update now asks first; nothing has started'), 5);
   both(win, 'password-box-ticked');
+  // 2026-12-27 j: Restart Rivet would throw the question away
+  then(() => post({ cmd: 'restartApp' }));
+  until(() => /did not restart: a password was asked for/.test((st().toast || {}).msg || ''), 'Restart Rivet is refused while the box is open', () => check(!!st().ewPwThen, 'the question is still there'));
   then(() => type('', 'cancel'));
   until(() => runOf(APT) && runOf(APT).classList.contains('skipped') && !st().ewBatch, 'Skip: only that row is left out', () => {
     log('skipped: ' + txt('.st', runOf(APT)));

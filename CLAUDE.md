@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 532 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 545 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -191,4 +191,9 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   `machines_left.at_machine` says being there helps. A removal the machine stops on its password ends
   `needs_you` + `needs_password`; the app then asks and runs the same Remove / Clean up again with it. QA: `FAKE_SSH_OLD` / `FAKE_SSH_REMOVE`, `test_machines_remove`, e2e
   `other-machines-remove`.
+- Version (2026-12-27 j, `backend/app_version.py`): the only place that works it out; `identity()` (file
+  reads, at load and on focus) and `describe()` (words, runs `git rev-list --count` on THAT commit). The
+  number is spec/metainfo version + commit count, nothing to bump per commit. Restart Rivet execs the
+  launcher on disk; anything new that runs a child process belongs in `Bridge.restart_blocker`.
+  QA: `test_app_version`, selftest "version", e2e `newer` (a scratch checkout, a real restart).
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

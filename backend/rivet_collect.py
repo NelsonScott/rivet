@@ -42,6 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import app_version  # noqa: E402
 import elsewhere as elsewhere_mod  # noqa: E402
 import holds  # noqa: E402
 import notify  # noqa: E402
@@ -323,6 +324,7 @@ class ElsewhereRun:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="rivet-collect", description=__doc__)
+    app_version.add_argument(ap)
     ap.add_argument("--no-llm", action="store_true", help="skip the triage model entirely")
     ap.add_argument("--quiet", action="store_true", help="no stderr chatter (for systemd)")
     ap.add_argument("--force-triage", action="store_true", help="ignore the verdict cache")
