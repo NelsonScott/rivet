@@ -37,7 +37,7 @@ an eye on the software GNOME Software never sees.
 - Other machines: a Mac or a Debian box you can reach over ssh gets its own short list
   (macOS and Homebrew updates, the Tailscale app, apt packages, a restart that is
   waiting, whether the box patches itself), each rated like the rest. Read-only unless
-  you switch updating on for a machine: then Rivet can run its Homebrew, Tailscale and
+  you switch updating on for a machine: then Rivet can run its Homebrew and
   apt updates over ssh, and checks afterwards that things still work.
 - A Home Assistant core update has its release notes read first: every breaking change
   between your version and the new one is checked against the integrations your Home
@@ -151,17 +151,21 @@ Optional parts, shown only when present:
   {"host": "laptop", "label": "MacBook", "kind": "mac", "apply": true, "hold_when_unwell": true}
   ```
 
-  Then its Homebrew, Tailscale (the standalone app) and apt rows get an Update button
+  Then its Homebrew and apt rows get an Update button
   and a checkbox for Update now. Update shows the exact commands first when the row is
   yellow or red, upgrades exactly the packages in the row, and shows the output as it
   comes. apt needs a user who may run `sudo` without a password on that machine;
   otherwise Rivet says so and installs nothing. Afterwards Rivet reads the machine
   again and checks that things still work (Homebrew's services still started, no
-  broken links; Tailscale running and answering; no half-installed package or newly
+  broken links; no half-installed package or newly
   failed service): if something is off the row says "Updated, but ..." and Rivet
   repairs nothing. It never installs macOS itself, never restarts or shuts down
   another machine, and never puts these rows in "Update the safe ones".
   `"hold_when_unwell": true` leaves that machine alone while this PC reports a problem.
+
+  Tailscale on a Mac is only ever shown: the Mac app has no update command (it updates
+  from its own menu), so the row says whether the app is set to install its own updates
+  and where to click at the Mac.
 
 ## Claude Code, optional
 
