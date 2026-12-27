@@ -282,7 +282,7 @@ def check_password(ssh: str, host: str) -> tuple[str, str]:
 
 def remote(em, ssh: str, host: str, script: str, args: list[str], timeout: float, *, plain: bool = False) -> dict:
     """Run one script on the other machine, its output streamed as progress lines.
-    -> {rc, began, marks, lines, last}; `began` False = the script never started (ssh's own
+    -> {rc, began, marks, lines, last}, plus `password` when it was not right (then rc is 77); `began` False = the script never started (ssh's own
     words are in `lines`, nothing was shown). When rivet-apply holds the machine's password
     (2026-12-27 h) the script gets it, checked first; `plain` = this step does not need it."""
     res = {"rc": 1, "began": False, "marks": [], "lines": [], "last": ""}
@@ -291,7 +291,7 @@ def remote(em, ssh: str, host: str, script: str, args: list[str], timeout: float
         ok, said = check_password(ssh, host)
         if ok != MP.OK:
             res.update(rc=77, lines=[{MP.WRONG: "wrong password", MP.DENIED: "this user may not do that there"}
-                                     .get(ok, said or "the password could not be checked")])
+                                     .get(ok, said or "the password could not be checked")], password=ok)
             return res
         script, secret = MP.wrap(script), MP.line()
     try:
@@ -382,6 +382,15 @@ def _services(sec: dict | None) -> dict | None:
     return {str(x.get("name")): str(x.get("status") or "?") for x in doc if isinstance(x, dict)}
 
 
+def _users(sec: dict | None) -> dict:
+    """The same list -> {name: the user it runs as}; {} = no readable answer."""
+    raw = "\n".join((sec or {}).get("services") or [])
+    try:
+        return {str(x.get("name")): x.get("user") for x in json.loads(raw[raw.index("["):]) if isinstance(x, dict)}
+    except ValueError:
+        return {}
+
+
 def _missing(sec: dict | None) -> list | None:
     if sec is None or "missing-done" not in sec:
         return None
@@ -390,7 +399,7 @@ def _missing(sec: dict | None) -> list | None:
 
 def brew_before(ssh: str, m: dict) -> dict:
     sec = ask(ssh, m, BREW_CHECK_SCRIPT, ["before"], CHECK_TIMEOUT_S)
-    return {"services": _services(sec), "missing": _missing(sec)}
+    return {"services": _services(sec), "users": _users(sec), "missing": _missing(sec)}
 
 
 def brew_after(ssh: str, m: dict, before: dict, formulae: list[str], said: list | None = None) -> dict:
@@ -408,8 +417,11 @@ def brew_after(ssh: str, m: dict, before: dict, formulae: list[str], said: list 
     else:
         ran = sorted(n for n, s in was.items() if s == "started")
         down = [n for n in ran if now.get(n) != "started"]
-        fix.update(ran=ran, old=[n for n in ran if n in formulae], restart=[n for n in ran if n in down or n in formulae])
-        problems.extend(f"the Homebrew service {n} is not running any more (it says {now.get(n, 'gone')})" for n in down)
+        off, users = [n for n in ran if n in down or n in formulae], _users(sec)
+        root = [n for n in off if "root" in (users.get(n), (before.get("users") or {}).get(n))]
+        fix.update(ran=ran, old=[n for n in ran if n in formulae], restart=[n for n in off if n not in root], by_hand=root, since=now_iso())
+        there = {n: f"; it runs as root there, so it needs you at {m['label']}" for n in root}
+        problems.extend(f"the Homebrew service {n} is not running any more (it says {now.get(n, 'gone')})" + there.get(n, "") for n in down)
         if ran and not down:
             checked.append(f"{M.plural(len(ran), 'service')} still running")
         elif not ran:
@@ -417,7 +429,7 @@ def brew_after(ssh: str, m: dict, before: dict, formulae: list[str], said: list 
         # seen on the first real run (2026-12-27): brew does not restart a service it upgrades, so
         # it goes on running the old version (from a folder brew has since removed). Said, not done.
         notes.extend(f"{n} still runs the version from before the upgrade until it is restarted "
-                     f"(brew services restart {n})" for n in ran if n in formulae and n not in down)
+                     f"(brew services restart {n})" + there.get(n, "") for n in ran if n in formulae and n not in down)
     gone_before, gone = before.get("missing"), _missing(sec)
     if gone is None:
         skipped.append(f"missing dependencies ({late})")
@@ -444,7 +456,7 @@ def brew_after(ssh: str, m: dict, before: dict, formulae: list[str], said: list 
         problems.append(f"{f} was installed but is not in use: " + (f"{target} is in the way and is not Homebrew's"
                         if target else "Homebrew could not link it") + f" (brew link --overwrite {f})")
     ac = verdict(checked, problems, skipped, notes)
-    if any(fix.get(k) for k in machines_fix.KINDS):
+    if any(fix.get(k) for k in (*machines_fix.KINDS, "by_hand")):
         ac["fix"] = {k: v for k, v in fix.items() if v or k in ("ran", "missing")}
     return ac
 
@@ -483,6 +495,8 @@ def apt_after(ssh: str, m: dict, before: set | None, sec: dict, rows: list) -> d
 def _end(em, it: dict, row: dict, result: str, msg: str, **extra) -> int:
     ok = result == "updated"
     import machines_fix
+    if "after_check" not in row and machines_fix.is_open(it):
+        row["after_check"] = it["after_check"]
     machines_fix.mark(row)                      # may Fix it be offered (2026-12-27 i)
     em.emit(STEP, "ok" if ok else "fail", 100, msg, None)
     EA.patch_state(row)
@@ -717,6 +731,8 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
                                else MR.kept_words(cl["kept"]))
     else:
         ac = apt_after(ssh, m, before, sec, rows)
+    import machines_fix
+    ac = machines_fix.with_earlier(ssh, m, it, ac)          # 2026-12-27 i: a problem from an earlier run stays
     if not left:
         # packages Rivet did not try (stuck at this version) may still be behind: then the row stays
         still = next((r for r in rows if r.get("id") == it["id"] and r.get("status") == "ok"), None)

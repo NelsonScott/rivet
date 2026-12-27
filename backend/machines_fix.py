@@ -12,27 +12,33 @@ lists by kind in `after_check.fix`. One click on Fix it, never by itself and nev
 
 Rules of this file:
 - Homebrew only, and only where machines.json says "apply": true. macOS, a restart, apt and
-  everything that needs root are refused; a step that turns out to want the password ends
-  `needs_you` with `needs_password: true`.
+  everything that needs root are refused. An install that wants the password ends `needs_you` with
+  `needs_password: true`, and is tried again when a click brings the password (machines_password.py).
+  A service that runs as root needs the owner at that machine: Rivet has no root command for it.
 - What is sent is SCRIPTS: constant text, the names as quoted arguments, each through NAME_RE.
 - Nothing is uninstalled or deleted. A file in the way of a link is moved to
   ~/moved-by-rivet/<date-time>/ on that machine, and put back when the link still fails. A file
   that belongs to another Homebrew package is never touched.
 - A service that was not running before the update is never started.
 - "Fixed" is what a second look says, not what a command returned.
+- A problem is never hidden while it is there: the collector keeps an open one on the row
+  (still_open) until the same read-only look says it is gone. A machine that is silent keeps it.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import io
 import json
 import os
 import re
 import shutil
+import time
 
 import elsewhere_apply as EA
 import machines as M
 import machines_apply as MA
 import machines_left as ML
+import machines_password as MP
 from common import STATE_PATH, now_iso
 from common import run as sh_run
 from elsewhere_apply import Refused
@@ -57,7 +63,8 @@ done
 if [ -z "$B" ]; then echo "Homebrew is not installed here."; exit 127; fi
 """
 
-# read-only: services, missing, and for each formula in "$@" "<name> <linked: yes|no> <link test exit code>"
+# read-only: services, missing, for each formula in "$@" "<name> <linked: yes|no, or gone> <link test
+# exit code>", and how long each process has been running (pid and age only: was a service restarted since)
 LOOK_SCRIPT = _HEAD + r"""
 P=$("$B" --prefix)
 printf "@@RIVET services\n"
@@ -68,10 +75,15 @@ printf "@@RIVET missing-done\n"
 printf "@@RIVET formulae\n"
 for f in "$@"; do
   k=no
+  if [ ! -d "$P/Cellar/${f##*/}" ]; then echo "$f gone 0"; continue; fi
   if [ -e "$P/var/homebrew/linked/${f##*/}" ]; then k=yes; fi
   "$B" linkage --test -- "$f" >/dev/null 2>&1 </dev/null
   echo "$f $k $?"
 done
+printf "@@RIVET info\n"
+"$B" services info --all --json 2>/dev/null </dev/null
+printf "@@RIVET ps\n"
+ps -axo pid=,etime= 2>/dev/null
 printf "@@RIVET end\n"
 """
 
@@ -181,23 +193,35 @@ def deps_of(missing: list) -> list[str]:
 
 def retriable(row: dict) -> list[str]:
     """The packages of a run that did not go in and that another try could still help."""
-    if (row.get("last_run") or {}).get("result") not in ("failed", "partial", "fix_failed") or row.get("status") != "ok":
+    if (row.get("last_run") or {}).get("result") not in ("failed", "partial", "fix_failed") or row.get("status") != "ok" or row.get("as_of"):
         return []
     return _ok_names([p.get("name") for p in row.get("members") or []
-                      if isinstance(p, dict) and p.get("stuck") not in NOT_RETRIED])
+                      if isinstance(p, dict) and not p.get("password") and p.get("stuck") not in NOT_RETRIED])
 
 
 def wants_password(row: dict) -> list[str]:
-    if row.get("status") != "ok":
+    """The packages a run left behind because only the machine's password was missing."""
+    if row.get("status") != "ok" or (row.get("last_run") or {}).get("result") not in ("failed", "partial", "needs_you", "fix_failed"):
         return []
-    return [p["name"] for p in row.get("members") or [] if isinstance(p, dict) and p.get("stuck") == MA.PASSWORD]
+    return [p["name"] for p in row.get("members") or []
+            if isinstance(p, dict) and (p.get("password") is True or p.get("stuck") == MA.PASSWORD)]
+
+
+def is_open(row: dict) -> bool:
+    """Did the last look leave something that is still to be put right, and that can be looked at again?"""
+    ac = row.get("after_check")
+    if not isinstance(ac, dict):
+        return False
+    if MA.thing_of(row) == "apt":
+        return bool(_units(ac))
+    return MA.thing_of(row) == "brew" and any(_fx(row).get(k) for k in (*KINDS, "by_hand", "final"))
 
 
 def mark(row: dict) -> dict:
     """`can_fix` on the row: "steps" (Rivet can do it itself), "claude" (only Claude can look into
     it), or absent. The page shows Fix it for exactly that, so a clean row has no button."""
     row.pop("can_fix", None)
-    if row.get("source") != "machine" or MA.thing_of(row) != "brew":
+    if row.get("source") != "machine" or MA.thing_of(row) != "brew" or row.get("as_of"):
         return row
     fx = _fx(row)
     if any(_list(fx, k) for k in STEPS):
@@ -214,9 +238,11 @@ def refusal(it: dict) -> str | None:
         return f"{name}: Rivet never installs macOS or restarts another machine; it needs you at {label}."
     if thing != "brew":
         return f"{name}: a repair on {label} needs root there, so it needs you at {label}."
-    if it.get("status") not in ("ok", "updated"):
+    if it.get("as_of"):
+        return f"{label} did not answer at the last check. Check again first."
+    if it.get("status") not in ("ok", "updated") and not is_open(it):
         return f"{name} on {label} has nothing to fix (check again first)."
-    if not mark(dict(it)).get("can_fix") and not (wants_password(it) and (it.get("last_run") or {}).get("result")):
+    if not mark(dict(it)).get("can_fix") and not wants_password(it):
         return f"{name} on {label} has nothing Rivet could fix."
     return None
 
@@ -235,26 +261,39 @@ def _where(it: dict, state: dict | None) -> tuple[dict, str]:
 
 
 # --------------------------------------------------------------------------- looking
-def look(ssh: str, m: dict, fx: dict) -> tuple[dict | None, str | None]:
+def _age(text: str) -> int | None:
+    """ps's etime ("14-22:53:32", "01:02:03", "00:07") in seconds."""
+    m = re.fullmatch(r"(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)", text)
+    return None if m is None else sum(int(x or 0) * n for x, n in zip(m.groups(), (86400, 3600, 60, 1)))
+
+
+def _ages(sec: dict) -> dict:
+    """{service: seconds it has been running}. pid 1 is the machine itself: nothing is older than that."""
+    ps = {w[0]: _age(w[1]) for w in (ln.split() for ln in sec.get("ps") or []) if len(w) == 2}
+    raw = "\n".join(sec.get("info") or [])
+    try:
+        info = json.loads(raw[raw.index("["):])
+    except ValueError:
+        info = []
+    out = {str(x.get("name")): ps.get(str(x.get("pid"))) for x in info if isinstance(x, dict)}
+    out[""] = ps.get("1")
+    return out
+
+
+def look(ssh: str, m: dict, fx: dict, *, run=sh_run, timeout: float | None = None) -> tuple[dict | None, str | None]:
     """The machine now -> (facts, None) or (None, why it did not answer)."""
-    names = _ok_names(_list(fx, "link") + _list(fx, "linkage") + list(fx.get("final") or {}))
-    cp = sh_run(MA.ssh_argv(ssh, m["host"], LOOK_SCRIPT, names), timeout=max(1, int(MA.CHECK_TIMEOUT_S)))
+    names = _ok_names(_list(fx, "link") + _list(fx, "linkage") + list(fx.get("final") or {}) + _list(fx, "restart") + _list(fx, "by_hand"))
+    cp = run(MA.ssh_argv(ssh, m["host"], LOOK_SCRIPT, names), timeout=max(1, int(timeout or MA.CHECK_TIMEOUT_S)))
     sec = M.split_sections(cp.stdout or "")
     if MA.BEGIN not in sec:
         _status, why = M.classify(cp.returncode, cp.stderr or "", {}, m["host"], MA.CHECK_TIMEOUT_S)
         return None, str(why).rstrip(".")
-    users = {}
-    try:
-        raw = "\n".join(sec.get("services") or [])
-        users = {str(x.get("name")): x.get("user") for x in json.loads(raw[raw.index("["):]) if isinstance(x, dict)}
-    except ValueError:
-        pass
     forms = {}
     for ln in sec.get("formulae") or []:
         w = ln.split()
         if len(w) == 3:
-            forms[w[0]] = (w[1] == "yes", w[2] == "0")
-    return {"services": MA._services(sec), "users": users, "missing": MA._missing(sec), "formulae": forms}, None
+            forms[w[0]] = (w[1] == "yes", w[2] == "0", w[1] != "gone")
+    return {"label": m["label"], "services": MA._services(sec), "users": MA._users(sec), "ages": _ages(sec), "missing": MA._missing(sec), "formulae": forms}, None
 
 
 def judge(fx: dict, facts: dict, work: "Work | None" = None) -> dict:
@@ -263,41 +302,55 @@ def judge(fx: dict, facts: dict, work: "Work | None" = None) -> dict:
     tried, renewed = (work.tried, work.renewed) if work else ({}, set())
     checked, problems, notes, left = [], [], [], {k: [] for k in KINDS}
     ran, old, svc = _list(fx, "ran"), _list(fx, "old"), facts["services"]
-    password, final = [], {}
+    password, final, by_hand = [], {}, []
+    here = f"so it needs you at {facts['label']}"
+    gone = lambda f: not facts["formulae"].get(f, (False, False, True))[2]      # no longer installed: nothing to put right  # noqa: E731
     also = lambda key: f"; {tried[key]}" if key in tried else ""               # noqa: E731
     if svc is None:
         if ran:
             problems.append("Homebrew did not say which services run")
-            left["restart"] = _list(fx, "restart")
+            left["restart"], by_hand = _list(fx, "restart"), _list(fx, "by_hand")
     else:
+        try:
+            since = _dt.datetime.fromisoformat(str(fx.get("since"))).timestamp()
+        except ValueError:
+            since = None
+        for n in old:                        # restarted by hand, or with the whole machine, since the update
+            ages = [a for a in (facts["ages"].get(n), facts["ages"].get("")) if a is not None]
+            if since and ages and min(ages) + 2 < time.time() - since:
+                renewed = renewed | {n}
         for n in ran:
-            root = facts["users"].get(n) == "root" or n in (work.password if work else ())
+            root = facts["users"].get(n) == "root" or n in _list(fx, "by_hand") and n in svc or n in (work.root if work else ())
+            why = f"; it runs as root there, {here}" if root else f"; Homebrew does not list it there, {here}" if n not in svc else ""
             if svc.get(n) != "started":
+                if n not in svc and gone(n):
+                    continue
                 how = "does not stay up after a restart" if ("restart", n) in tried else "is not running any more"
-                problems.append(f"the Homebrew service {n} {how} (it says {svc.get(n, 'gone')})")
-                (password if root else left["restart"] if n in svc else []).append(n)
+                problems.append(f"the Homebrew service {n} {how} (it says {svc.get(n, 'gone')})" + why)
+                (by_hand if why else left["restart"]).append(n)
             elif n in old and n not in renewed:
                 notes.append(f"{n} still runs the version from before the upgrade until it is restarted "
-                             f"(brew services restart {n})")
-                (password if root else left["restart"]).append(n)
+                             f"(brew services restart {n})" + why)
+                (by_hand if root else left["restart"]).append(n)
         if ran and all(svc.get(n) == "started" for n in ran):
             checked.append(f"{M.plural(len(ran), 'service')} still running")
     if facts["missing"] is None:
         if _list(fx, "install"):
             problems.append("Homebrew did not say whether anything is missing")
-            left["install"] = _list(fx, "install")
+            left["install"], password = _list(fx, "install"), _list(fx, "password")
     else:
         new = [x for x in facts["missing"] if x not in _list(fx, "missing")]
         for x in new:
             why = next((tried[("install", d)] for d in deps_of([x]) if ("install", d) in tried), None)
             problems.append(f"Homebrew now reports a missing dependency ({x[:120]})" + (f"; {why}" if why else ""))
-        asks = work.password if work else []
-        left["install"] = [d for d in deps_of(new) if d not in asks]
-        password += [d for d in deps_of(new) if d in asks]
+        left["install"] = deps_of(new)
+        password = [d for d in left["install"] if d in (work.password if work else _list(fx, "password"))]
         if not new:
             checked.append("nothing missing")
     known = dict(fx.get("final") or {}, **(work.final if work else {}))
     for f in dict.fromkeys(_list(fx, "link") + list(known)):
+        if gone(f):
+            continue
         if facts["formulae"].get(f, (False, False))[0]:
             checked.append(f"{f} is linked")
         elif f in known:
@@ -307,20 +360,120 @@ def judge(fx: dict, facts: dict, work: "Work | None" = None) -> dict:
             problems.append(f"{f} is installed but not in use: Homebrew has not linked it" + also(("link", f)))
             left["link"].append(f)
     for f in _list(fx, "linkage"):
+        if gone(f):
+            continue
         if not facts["formulae"].get(f, (False, False))[1]:
             problems.append(f"{f} has broken library links")
             left["linkage"].append(f)
         else:
             checked.append(f"no broken links in {f}")
     ac = MA.verdict(checked, problems, [], notes)
-    if any(left.values()) or password or final:
+    if any(left.values()) or by_hand or final:
         ac["fix"] = dict({k: v for k, v in left.items() if v}, ran=ran, missing=_list(fx, "missing"),
                          old=[n for n in old if n not in renewed])
+        if ac["fix"]["old"] and fx.get("since"):
+            ac["fix"]["since"] = fx["since"]
+        if by_hand:
+            ac["fix"]["by_hand"] = by_hand
         if password:
             ac["fix"]["password"] = password
         if final:
             ac["fix"]["final"] = final
     return ac
+
+
+# --------------------------------------------------------------------------- an open problem stays (the collector's side)
+UNIT = re.compile(r"^the unit (\S+) failed after the update$")
+
+
+def _units(ac: dict) -> list[str]:
+    return [m.group(1) for m in (UNIT.match(str(p)) for p in ac.get("problems") or []) if m]
+
+
+def _again(row: dict, ac: dict) -> dict:
+    """The row with a newer look; what Fix it did before stays in the details."""
+    past = row.get("after_check") or {}
+    return dict(row, after_check=dict(ac, **{k: past[k] for k in ("did", "earlier") if past.get(k)}))
+
+
+def relook(ssh: str, m: dict, row: dict, *, run=sh_run, timeout: float | None = None) -> dict | None:
+    """`after_check` for what was still open on this row, from a read-only look now. None = the
+    machine did not say (all of) it, so nothing may be called right."""
+    ac, fx = row.get("after_check") or {}, _fx(row)
+    if MA.thing_of(row) == "apt":
+        cp = run(MA.ssh_argv(ssh, m["host"], MA.APT_CHECK_SCRIPT, []), timeout=max(1, int(timeout or MA.POLL_TIMEOUT_S)))
+        failed = MA._failed_units(M.split_sections(cp.stdout or ""))
+        if failed is None:
+            return None
+        return _again(row, MA.verdict([], [p for p in ac["problems"] if (UNIT.match(p) or [0, None])[1] in failed], []))["after_check"]
+    fx = dict(fx, ran=_list(fx, "restart") + _list(fx, "by_hand"))         # only what was open, not everything that ran
+    facts, _why = look(ssh, m, fx, run=run, timeout=timeout)
+    if facts is None or (fx["ran"] and facts["services"] is None) or (_list(fx, "install") and facts["missing"] is None) \
+            or any(f not in facts["formulae"] for f in _ok_names([*_list(fx, "link"), *_list(fx, "linkage"), *(fx.get("final") or {})])):
+        return None
+    if facts["missing"]:
+        facts["missing"] = [ln for ln in facts["missing"] if set(deps_of([ln])) & set(_list(fx, "install"))]
+    return _again(row, judge(fx, facts))["after_check"]
+
+
+def _joined(ac: dict, old: dict) -> dict:
+    """A new after-check plus what an earlier one left open."""
+    out = dict(ac, problems=list(dict.fromkeys(ac["problems"] + old["problems"])), notes=list(dict.fromkeys(ac["notes"] + old["notes"])))
+    out["ok"] = not out["problems"]
+    a, b = ac.get("fix") or {}, old.get("fix") or {}
+    if a or b:
+        fx = {k: list(dict.fromkeys(_list(a, k) + _list(b, k))) for k in (*KINDS, "ran", "missing", "old", "password", "by_hand")}
+        out["fix"] = dict({k: v for k, v in fx.items() if v or k in ("ran", "missing")},
+                          **{k: v for k, v in (("since", a.get("since") or b.get("since")),
+                                               ("final", dict(b.get("final") or {}, **(a.get("final") or {})))) if v})
+    past = _list(old, "earlier") + _list(old, "did")
+    return dict(out, earlier=past) if past else out
+
+
+def with_earlier(ssh: str, m: dict, it: dict, ac: dict) -> dict:
+    """After another update: what an earlier one left open does not get lost under the new after-check."""
+    if not is_open(it):
+        return ac
+    row, new = it, ac.get("fix") or {}
+    if MA.thing_of(it) == "brew":                           # what the new check names itself is not said twice
+        known = {n for k in (*KINDS, "by_hand") for n in _list(new, k)}
+        fx = {k: ([x for x in v if x not in known] if k in (*KINDS, "by_hand") else v) for k, v in _fx(it).items()}
+        row = dict(it, after_check=dict(it["after_check"], fix=fx))
+    return _joined(ac, relook(ssh, m, row) or row["after_check"])
+
+
+def still_open(ctx, ssh: str, m: dict, prev: dict | None, rows: list, answered: bool) -> list:
+    """machines.check_one: the rows of this check, with every problem an update left behind that is
+    not known to be gone. A row that has nothing else to say comes back for it. Never raises."""
+    for old in (prev or {}).get("items") or []:
+        if not isinstance(old, dict) or old.get("machine") != m["id"] or not is_open(old):
+            continue
+        ac = None
+        try:
+            if answered and ctx.left() > 3:
+                ac = relook(ssh, m, old, run=ctx.run, timeout=ctx.left(60))
+        except Exception:  # noqa: BLE001 - an odd answer is no answer: the problem stays
+            ac = None
+        if ac is not None and not is_open(dict(old, after_check=ac)):
+            continue
+        row = next((r for r in rows if r.get("id") == old["id"]), None)
+        if row is None:
+            row = {k: v for k, v in old.items() if k not in ("can_update", "ask", "does", "button", "password", "as_of", "manual")}
+            row.update(status="updated", command=None, members=[], count=0, machine_label=m["label"], host=m["host"])
+            if not answered:
+                row["as_of"] = old.get("as_of") or old.get("checked_at")
+            rows.append(row)
+        row["after_check"] = ac or old["after_check"]
+        if (old.get("last_run") or {}).get("result") in ("fix_failed", "needs_you") and (ac or {}).get("problems") == old["after_check"].get("problems"):
+            row["last_run"] = old["last_run"]
+        elif ac is not None:
+            row.pop("last_run", None)
+        if ac is not None:
+            row["checked_at"] = now_iso()
+        row.pop("can_fix", None)
+        if m.get("apply") is True and answered:
+            mark(row)
+    return rows
 
 
 # --------------------------------------------------------------------------- the three steps
@@ -343,13 +496,18 @@ class Work:
         self.tried: dict = {}                # (kind, name) -> why it did not help
         self.renewed: set = set()            # services restarted in this run
         self.final: dict = {}                # formula -> why nothing here may touch it
-        self.password: list[str] = []
+        self.password: list[str] = []        # packages whose install asked for the machine's password
+        self.root: list[str] = []            # services Homebrew would only restart as root
         self.lost: str | None = None
+        self.denied: str | None = None       # the password was wrong, or this user may not use it
 
-    def _send(self, what: str, script: str, args: list[str], shown: str) -> dict:
+    def _send(self, what: str, script: str, args: list[str], shown: str, *, plain: bool = True) -> dict:
         self.em.emit(STEP, "progress", None, what, f"{self.m['host']} $ {shown}")
-        res = MA.remote(_As(self.em), self.ssh, self.m["host"], script, args, STEP_TIMEOUT_S)
-        if not res["began"] or res["rc"] == 255:
+        res = MA.remote(_As(self.em), self.ssh, self.m["host"], script, args, STEP_TIMEOUT_S, plain=plain)
+        if res.get("password"):              # checked before the step, and not right: the step was not sent
+            self.denied = res["password"]
+            self.lost = MP.sentence(self.denied, self.m["label"], res["lines"][0] if self.denied in (MP.LOST, MP.FAILED) else "")
+        elif not res["began"] or res["rc"] == 255:
             self.lost = f"the connection to {self.m['label']} was lost"
         elif res["rc"] == 124:
             self.lost = f"Homebrew on {self.m['label']} did not finish in time and was cut off here"
@@ -359,12 +517,18 @@ class Work:
         said = next((ln for ln in res["lines"] if re.match(r"(?i)error: ", ln)), res["last"])
         return re.sub(r"(?i)^error: ", "", said)[:140].rstrip(". ") or f"brew exited {res['rc']}"
 
-    def install(self, names: list[str]) -> None:
+    def install(self, names: list[str], known: list[str] = ()) -> None:
+        """`known`: the ones that asked for the password before; without it they are not tried again."""
+        if not MP.held():
+            for n in known:
+                self.tried[("install", n)] = f"installing it needs the password of {self.m['label']}"
+            self.password.extend(known)
+            names = [n for n in names if n not in known]
         names = _ok_names(names)
         if not names or self.lost:
             return
         res = self._send(f"Installing {M.names(names)} on {self.m['label']}…", INSTALL_SCRIPT, names,
-                         f"brew install --formula -- {' '.join(names)}")
+                         f"brew install --formula -- {' '.join(names)}", plain=False)
         if res["rc"] == 0:
             self.did.append(f"installed {M.names(names, 6)}")
         elif not self.lost:
@@ -418,7 +582,7 @@ class Work:
             if n in codes:
                 self.tried[("restart", n)] = "a restart did not help"
         if any(WANTS_PASSWORD.search(ln) for ln in res["lines"]):
-            self.password.extend(n for n in names if codes.get(n) != "0")
+            self.root.extend(n for n in names if codes.get(n) != "0")
 
     def settle(self, facts: dict) -> None:
         """A restart is a thing done only when the service is up after it."""
@@ -430,7 +594,7 @@ class Work:
     def steps(self, fx: dict, only: str | None = None) -> None:
         for kind in STEPS:                   # a service may need the dependency, or the link
             if only in (None, kind):
-                getattr(self, kind)(_list(fx, kind))
+                getattr(self, kind)(_list(fx, kind), *([_list(fx, "password")] if kind == "install" else []))
 
 
 # --------------------------------------------------------------------------- the ending
@@ -471,7 +635,7 @@ def conclude(em, row: dict, *, said: str | None = None, extra: str | None = None
     Claude could not help."""
     ac = row.get("after_check") or {}
     fx, did, label = _fx(row), ac.get("did") or [], row.get("machine_label") or "that machine"
-    open_ = list(ac.get("problems") or []) + (list(ac.get("notes") or []) if _list(fx, "restart") or _list(fx, "password") else [])
+    open_ = list(ac.get("problems") or []) + (list(ac.get("notes") or []) if _list(fx, "restart") or _list(fx, "by_hand") else [])
     behind = retriable(row)
     if behind:
         why = next((p.get("stuck") for p in row["members"] if p["name"] == behind[0]), None)
@@ -482,11 +646,15 @@ def conclude(em, row: dict, *, said: str | None = None, extra: str | None = None
         note = said if said and said.startswith("Fixed:") else "Fixed: " + (done or "everything Rivet checks is in order; nothing had to be changed")
         return _end(em, row, "fixed", note[:400], fix=fix)
     tail = f". Done: {done}" if done else ""
-    others = [p for p in open_ if not any(n in p for n in _list(fx, "password"))]
-    if secret and not others:
-        note = f"{M.names(secret)} on {label} needs the password of {label}"
-        return _end(em, row, "needs_you", (note + tail)[:400], password=True, fix=fix)
-    note = said if said and said.startswith("Not fixed:") else "Not fixed: " + _sentence(others or open_)
+    about = lambda p, names: any(re.search(rf"(?<![\w@.+-]){re.escape(n)}(?![\w@+-])", p) for n in names)      # noqa: E731
+    there = [p for p in open_ if about(p, _list(fx, "by_hand"))]           # a root service: nothing Rivet could send
+    others = [p for p in open_ if p not in there and not about(p, _list(fx, "password"))]
+    asks = f"{M.names(secret)} on {label} {'needs' if len(secret) == 1 else 'need'} the password of {label}" if secret else ""
+    if (secret or there) and not others:
+        note = "; ".join(x for x in (asks, _sentence(there)) if x)
+        note = note if secret else note[:1].upper() + note[1:]
+        return _end(em, row, "needs_you", (note + tail)[:500], password=bool(secret), fix=fix)
+    note = said if said and said.startswith("Not fixed:") else "Not fixed: " + "; ".join(x for x in (_sentence(others), asks, _sentence(there)) if x)
     return _end(em, row, "fix_failed", (note + (f" ({extra})" if extra else "") + tail)[:500], password=bool(secret), fix=fix)
 
 
@@ -505,8 +673,23 @@ def _lost(em, row: dict, work: Work, why: str) -> int:
     """The machine went away. The open points stay on the row, so Fix it can be pressed again."""
     ac = dict(row.get("after_check") or MA.verdict([], [], [], []))
     done = "; ".join(work.did)
-    note = f"Not fixed: {why}" + (f". Done before that: {done}; Rivet could not check it" if done else "")
-    return _end(em, _with(row, ac, (ac.get("did") or []) + work.did), "fix_failed", note)
+    said = why if work.denied else f"Not fixed: {why}"
+    note = said + (f". Done before that: {done}; Rivet could not check it" if done else "")
+    return _end(em, _with(row, ac, (ac.get("did") or []) + work.did),
+                "needs_you" if work.denied in (MP.WRONG, MP.DENIED) else "fix_failed", note, password=work.denied == MP.WRONG)
+
+
+def _more(row: dict) -> bool:
+    """Is something open that needs no password? If not, there is nothing to try without one, nor to ask Claude."""
+    fx = _fx(row)
+    return bool(retriable(row)) or any(x not in _list(fx, "password") for k in KINDS for x in _list(fx, k))
+
+
+class _Quiet(_As):
+    """Another run inside a Fix it: its lines are shown, its ending is not the ending."""
+
+    def done(self, *_a, **_kw):
+        pass
 
 
 def run(em, it: dict, state: dict | None) -> tuple[int | None, dict]:
@@ -519,11 +702,17 @@ def run(em, it: dict, state: dict | None) -> tuple[int | None, dict]:
     if past.get("did"):                     # an earlier click: its work stays in the details (where a file went)
         it = dict(it, after_check=dict({k: v for k, v in past.items() if k != "did"},
                                        earlier=_list(past, "earlier") + _list(past, "did")))
-    if not any(_list(fx, k) for k in KINDS) and not retriable(it):
+    if not MP.held() and not _more(it):
         return conclude(em, dict(it)), it                  # only a password is missing: nothing is sent
+    work = Work(em, ssh, m)
+    if MP.held():
+        em.emit(STEP, "start", 0, f"Checking the password of {label}…", None)
+        ok, said = MA.check_password(ssh, m["host"])
+        if ok != MP.OK:
+            work.denied = ok
+            return _lost(em, it, work, MP.sentence(ok, label, said)), it
     em.emit(STEP, "start", 0, f"Looking at {label}…", None)
     facts, why = look(ssh, m, fx)
-    work = Work(em, ssh, m)
     if facts is None:
         return _lost(em, it, work, f"could not reach {label} over ssh ({why}); nothing was changed"), it
     ac = judge(fx, facts)                                   # what is still wrong NOW, not when the update ended
@@ -536,12 +725,24 @@ def run(em, it: dict, state: dict | None) -> tuple[int | None, dict]:
         work.settle(facts)
         ac = judge(fx, facts, work)
     row = _with(it, ac, work.did)
-    left = _fx(row)
-    if (any(_list(left, k) for k in KINDS) or retriable(row)) and claude_here():
+    if MP.held() and wants_password(row):                   # what the last update left out for want of the password
+        EA.patch_state(mark(dict(row)))
+        try:
+            retry(_Quiet(em), row, state, wants_password(row), "went in with the password")
+        except Refused as exc:
+            em.emit(STEP, "progress", None, str(exc)[:200], None)
+        row = _row(it["id"])
+        fx = _fx(row)
+        facts, why = look(ssh, m, fx)
+        if facts is None:
+            return _lost(em, row, Work(em, ssh, m), f"{label} stopped answering ({why})"), row
+        row = _again(row, judge(fx, facts))
+    MP.forget()                                             # nothing after this needs it, Claude least of all
+    more = _more(row)
+    if more and claude_here():
         EA.patch_state(mark(dict(row)))                     # the tools read the row from state.json
         return None, row
-    needs = (any(_list(left, k) for k in KINDS) or bool(retriable(row))) and not claude_here()
-    return conclude(em, row, extra="with Claude Code installed, Fix it can look further" if needs else None), row
+    return conclude(em, row, extra="with Claude Code installed, Fix it can look further" if more else None), row
 
 
 # --------------------------------------------------------------------------- Claude's part (other_fix.py)
@@ -613,9 +814,9 @@ def logs(it: dict) -> list[str]:
     return out
 
 
-def retry(em, it: dict, state: dict | None) -> int:
+def retry(em, it: dict, state: dict | None, names: list[str] | None = None, how: str = "went in on the second try") -> int:
     """The packages of the last run that did not go in, once more, through machines_apply.run."""
-    names = retriable(it)
+    names = retriable(it) if names is None else names
     if not names:
         raise Refused("nothing is left that another try could help.")
     members = [{k: v for k, v in p.items() if k != "stuck"} for p in it["members"] if p.get("name") in names]
@@ -626,13 +827,14 @@ def retry(em, it: dict, state: dict | None) -> int:
     row = _row(it["id"])
     ac = dict(row.get("after_check") or (it.get("after_check") or MA.verdict([], [], [], [])))
     new, both = ac.get("fix") or {}, {}
-    for k in KINDS + ("ran", "missing", "old", "password"):
+    for k in KINDS + ("ran", "missing", "old", "password", "by_hand"):
         both[k] = list(dict.fromkeys(_list(before, k) + _list(new, k)))
+    both["since"] = new.get("since") or before.get("since")
     both["final"] = dict(before.get("final") or {}, **(new.get("final") or {}))
     ac["fix"] = {k: v for k, v in both.items() if v or k in ("ran", "missing")}
     went = [n for n in names if n not in {p.get("name") for p in row.get("members") or []} or row.get("status") == "updated"]
     if went:
-        did = did + [f"{M.names(went, 6)} went in on the second try"]
+        did = did + [f"{M.names(went, 6)} {how}"]
     EA.patch_state(mark(_with(row, ac, did)))
     return rc
 

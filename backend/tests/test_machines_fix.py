@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -20,11 +21,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_machines_apply as T  # noqa: E402  (sets the scratch state and config dirs)
 
 import machines_apply as MA  # noqa: E402
+import machines as M  # noqa: E402
 import machines_fix as MF  # noqa: E402
+import machines_password as MP  # noqa: E402
 import other_fix as OF  # noqa: E402
 
 BREW, APT, BACKEND, SCRATCH = T.BREW, T.APT, T.BACKEND, T.SCRATCH
-KEYS = ("FAKE_SSH_FIX", "RIVET_CLAUDE_BIN", "RIVET_FIX_CANNED", "RIVET_FIX_SESSION", "RIVET_FIX_TOOL_CMD")
+KEYS = ("FAKE_SSH_FIX", "RIVET_CLAUDE_BIN", "RIVET_FIX_CANNED", "RIVET_FIX_SESSION", "RIVET_FIX_TOOL_CMD", "FAKE_SSH_PASSWORD", "FAKE_SSH_SUDO")
+PW = "c4nary-fix-pw"
 
 
 class Base(T.Base):
@@ -38,6 +42,7 @@ class Base(T.Base):
 
     def tearDown(self):
         self.D.CLAUDE_CANDIDATES = self.cands
+        MP.forget()
         for k in KEYS:
             os.environ.pop(k, None)
         super().tearDown()
@@ -63,6 +68,20 @@ class Base(T.Base):
         em = T.Em()
         rc = OF.run(em, rid, self.state())
         return rc, em
+
+    def fix_with(self, pw, rid=BREW, **env):
+        """The same click with a password, as `rivet-apply --other-fix ID --password-stdin` holds it."""
+        MP.hold(pw)
+        return self.fix(rid, FAKE_SSH_PASSWORD=PW, **env)
+
+    def check(self, **env):
+        """The next hourly check: the real collector, given the list as it is now."""
+        os.environ.update(env)
+        doc = self.state()
+        ctx = T.Ctx(deadline=time.monotonic() + 30, env=dict(os.environ), prev=doc["elsewhere"])
+        doc["elsewhere"] = T.E.collect(doc["elsewhere"], registry=[("machine", "Other machines", lambda _c: M.collect(ctx, self.cfg), 45, 0)])
+        MF.STATE_PATH.write_text(json.dumps(doc))
+        return next((i for i in doc["elsewhere"]["items"] if i["id"] == BREW), None)
 
     def done(self, em):
         return em.final["other"]["result"], em.final["summary"]
@@ -217,20 +236,104 @@ class Safety(Base):
         self.assertNotIn("can_fix", self.row(BREW))
         self.refused(BREW, "nothing Rivet could fix")
 
-    def test_a_root_service_needs_the_password(self):
+    def test_a_root_service_needs_you_there_and_no_password_helps(self):
         self.broken("service")
         rc, em = self.fix(FAKE_SSH_FIX="root")
-        self.assertEqual((rc, self.done(em)[0], em.final["other"]["needs_password"]), (1, "needs_you", True))
-        self.assertEqual(self.writes(), [])
+        self.assertEqual((rc, self.done(em)[0], self.writes()), (1, "needs_you", []))
+        self.assertNotIn("needs_password", em.final["other"])
         run = self.row(BREW)["last_run"]
-        self.assertEqual((run["result"], run["needs_password"], run["note"]),
-                         ("needs_you", True, "postgresql@17 on MacBook needs the password of MacBook"))
-        self.assertNotIn("can_fix", self.row(BREW))
+        self.assertNotIn("needs_password", run)
+        self.assertEqual((run["result"], run["note"]), ("needs_you", "The Homebrew service postgresql@17 is not running any more "
+                         "(it says error); it runs as root there, so it needs you at MacBook"))
+        self.assertNotIn("can_fix", self.row(BREW))            # nothing a click could do
+
+    def test_a_root_service_seen_right_after_the_update_has_no_button(self):
+        row = self.broken("service,rootservice")
+        self.assertNotIn("can_fix", row)
+        self.assertEqual(row["after_check"]["fix"]["by_hand"], ["postgresql@17"])
+        self.assertIn("so it needs you at MacBook", row["after_check"]["problems"][0])
+        self.refused(BREW, "nothing Rivet could fix")
 
     def test_an_install_that_asks_for_the_password(self):
         self.broken("missing")
         rc, em = self.fix(FAKE_SSH_FIX="password")
         self.assertEqual((rc, em.final["other"].get("needs_password"), self.done(em)[0]), (1, True, "needs_you"), em.final)
+        self.assertEqual(self.done(em)[1], "x265 on MacBook needs the password of MacBook.")
+        self.assertEqual(self.row(BREW)["after_check"]["fix"]["password"], ["x265"])
+        self.log.write_text("")
+        rc, em = self.fix()                                    # without it the same step is not tried again
+        self.assertEqual((rc, em.final["other"]["needs_password"], self.traffic()), (1, True, []))
+
+    def test_with_the_password_the_install_goes_in(self):
+        self.broken("missing,service")
+        rc, em = self.fix(FAKE_SSH_FIX="password")
+        self.assertEqual(self.done(em), ("needs_you", "x265 on MacBook needs the password of MacBook. Done: restarted postgresql@17."))
+        self.log.write_text("")
+        rc, em = self.fix_with(PW)
+        self.assertEqual((rc, *self.done(em)), (0, "fixed", "Fixed: installed x265."))
+        self.assertEqual([x for x in self.traffic() if x.startswith(("APPLY", "PASSWORD"))], ["PASSWORD check right", "APPLY fix-install x265"])
+        self.assertNotIn("can_fix", self.row(BREW))
+        self.assertFalse(MP.held())                            # forgotten once the steps are done
+        for f in [MF.STATE_PATH, self.log, self.world, *OF.LOG_DIR.glob("*")]:
+            self.assertNotIn(PW, f.read_text(), f)
+        self.assertNotIn(PW, json.dumps(em.events + [em.final]))
+
+    def test_only_an_install_ever_gets_the_password(self):
+        self.broken("service,unlinked")
+        seen, real = [], MA.remote
+
+        def spy(em, ssh, host, script, args, timeout, *, plain=False):
+            seen.append((next(k for k, s in MF.SCRIPTS.items() if s == script), plain))
+            return real(em, ssh, host, script, args, timeout, plain=plain)
+        MA.remote = spy
+        try:
+            self.assertEqual(self.fix_with(PW)[0], 0)
+        finally:
+            MA.remote = real
+        self.assertEqual(seen, [("fix-link", True), ("fix-restart", True)])
+
+    def test_a_wrong_password_is_not_a_lost_connection(self):
+        self.broken("missing")
+        self.fix(FAKE_SSH_FIX="password")
+        for sudo, pw, text, again in (("ok", "nope", "Wrong password for MacBook; nothing was changed.", True),
+                                      ("denied", PW, "The user Rivet logs in as on MacBook is not allowed to install software there; "
+                                       "nothing was changed.", False)):
+            self.log.write_text("")
+            rc, em = self.fix_with(pw, FAKE_SSH_SUDO=sudo)
+            self.assertEqual((rc, *self.done(em), em.final["other"].get("needs_password", False)), (1, "needs_you", text, again))
+            self.assertEqual(self.writes(), [])
+            self.assertEqual(self.row(BREW)["can_fix"], "steps")
+
+    def test_a_step_that_ends_77_reads_the_same(self):
+        """remote() itself refuses the password (it was right a moment ago): said as that, not as a lost link."""
+        self.broken("missing")
+        self.fix(FAKE_SSH_FIX="password")
+        self.log.write_text("")
+        real = MA.check_password
+        answers = [(MP.OK, ""), (MP.WRONG, "")]
+        MA.check_password = lambda *_a: answers.pop(0)
+        try:
+            rc, em = self.fix_with(PW)
+        finally:
+            MA.check_password = real
+        self.assertEqual((*self.done(em), em.final["other"]["needs_password"]),
+                         ("needs_you", "Wrong password for MacBook; nothing was changed.", True))
+        self.assertNotIn("connection", em.final["summary"])
+        self.assertEqual(self.writes(), [])
+
+    def test_the_link_lost_while_the_password_is_checked(self):
+        self.broken("missing")
+        self.fix(FAKE_SSH_FIX="password")
+        rc, em = self.fix_with(PW, FAKE_SSH_SUDO="lostcheck")
+        self.assertEqual((rc, self.done(em)[0]), (1, "not_fixed"))
+        self.assertIn("did not answer while the password was checked", self.done(em)[1])
+
+    def test_a_package_left_out_for_the_password_goes_in_with_it(self):
+        self.broken("service", brew="sudo")
+        rc, em = self.fix_with(PW)
+        self.assertEqual((rc, *self.done(em)), (0, "fixed", "Fixed: restarted postgresql@17; maccy went in with the password."))
+        self.assertEqual(self.writes(), ["APPLY fix-restart postgresql@17", "APPLY brew cask maccy"])
+        self.assertEqual(sum(1 for e in em.events if e["step"] == "done"), 0)          # one ending: em.final
 
     def test_only_a_password_is_missing_nothing_is_sent(self):
         row = self.broken("", brew="sudo")
@@ -312,6 +415,12 @@ class WithClaude(Base):
         rc, em, seen = self.claude(["state"], True, "Fixed: x")
         self.assertEqual((rc, seen), (0, None))
 
+    def test_claude_is_not_asked_when_only_the_password_is_missing(self):
+        self.broken("missing,service")
+        os.environ["FAKE_SSH_FIX"] = "password"
+        rc, em, seen = self.claude(["state"], True, "Fixed: x")
+        self.assertEqual((rc, self.done(em)[0], seen), (1, "needs_you", None))
+
     def test_broken_links_only_claude_can_look_into(self):
         self.assertEqual(self.broken("link")["can_fix"], "claude")
         rc, em = self.fix()                                     # and without Claude Code it says so
@@ -339,6 +448,130 @@ class WithClaude(Base):
         self.D.CLAUDE_CANDIDATES = [str(BACKEND / "rivet_apply.py")]                   # any file: it is never run
         rc = OF.run(em, BREW, self.state(), dry=True)
         self.assertEqual((rc, em.final["other"]["result"], self.traffic()), (0, "dry_run", []), em.final)
+
+
+class ItStays(Base):
+    """A problem is never hidden while it is there (2026-12-27 i, second part): the next checks keep it."""
+
+    def test_the_next_check_keeps_the_problem_and_its_button(self):
+        self.broken("service")
+        self.log.write_text("")
+        for _ in range(3):
+            row = self.check()
+            self.assertEqual((row["status"], row["can_fix"], row["action"]), ("updated", "steps", None))
+            self.assertIn("postgresql@17 is not running any more (it says error)", row["after_check"]["problems"][0])
+        self.assertEqual(self.writes(), [])                    # a check only looks
+        rc, em = self.fix()
+        self.assertEqual((rc, self.done(em)[0]), (0, "fixed"))
+        self.assertIsNone(self.check())                        # clean and nothing behind: no row
+
+    def test_put_right_at_the_machine_it_goes_by_itself(self):
+        self.broken("service,unlinked,missing,link")
+        self.assertEqual(len(self.check()["after_check"]["problems"]), 4)
+        row = self.check(FAKE_SSH_AFTER="unlinked")
+        self.assertEqual((len(row["after_check"]["problems"]), row["after_check"]["fix"]["link"]), (1, ["gh"]))
+        self.assertIsNone(self.check(FAKE_SSH_AFTER=""))
+
+    def test_a_silent_machine_keeps_it_without_a_button(self):
+        self.broken("service")
+        for _ in range(2):
+            row = self.check(FAKE_SSH_DOWN="laptop")
+            self.assertIn("postgresql@17", row["after_check"]["problems"][0])
+            self.assertTrue(row["as_of"])
+            self.assertNotIn("can_fix", row)
+        self.assertRegex(OF.refusal(row, BREW), "did not answer at the last check")
+        row = self.check(FAKE_SSH_DOWN="")
+        self.assertEqual(row["can_fix"], "steps")
+        self.assertNotIn("as_of", row)
+        self.check(FAKE_SSH_DOWN="laptop")                     # longer than old rows are kept: still there
+        doc = self.state()
+        for i in doc["elsewhere"]["items"]:
+            i["as_of"] = i["checked_at"] = "2026-11-01T09:00:00-05:00"
+        MF.STATE_PATH.write_text(json.dumps(doc))
+        self.assertIn("postgresql@17", self.check()["after_check"]["problems"][0])
+
+    def test_a_look_that_is_cut_off_calls_nothing_right(self):
+        self.broken("service")
+        os.environ["FAKE_SSH_AFTER"] = ""
+        self.assertIn("postgresql@17", self.check(FAKE_SSH_FIX="nolook")["after_check"]["problems"][0])
+        self.assertIsNone(self.check(FAKE_SSH_FIX=""))
+
+    def test_a_row_with_new_packages_carries_it_too(self):
+        self.broken("service")
+        world = json.loads(self.world.read_text())
+        world["brew_done"].remove("jq")
+        self.world.write_text(json.dumps(world))
+        row = self.check()
+        self.assertEqual((row["status"], row["action"], row["count"], row["can_fix"]), ("ok", "update", 1, "steps"))
+        # updating the rest does not lose it either: the service did not run before THIS update
+        os.environ["FAKE_SSH_BREW"] = "ok"
+        self.apply(BREW)
+        row = self.row(BREW)
+        self.assertEqual((row["can_fix"], row["after_check"]["ok"], len(row["after_check"]["problems"])), ("steps", False, 1))
+
+    def test_an_update_that_fails_keeps_it(self):
+        self.broken("service")
+        world = json.loads(self.world.read_text())
+        world["brew_done"].remove("jq")
+        self.world.write_text(json.dumps(world))
+        self.check()
+        os.environ["FAKE_SSH_BREW"] = "fail"
+        self.apply(BREW)
+        self.assertIn("postgresql@17", self.row(BREW)["after_check"]["problems"][0])
+        self.assertEqual(self.row(BREW)["can_fix"], "steps")
+
+    def test_a_service_on_the_old_version_until_it_is_restarted(self):
+        self.broken("oldservice")
+        ac = self.row(BREW)["after_check"]
+        ac["fix"]["since"] = MF._dt.datetime.fromtimestamp(time.time() - 3600).astimezone().isoformat()
+        self.tamper(BREW, after_check=ac)
+        row = self.check()
+        self.assertEqual((row["can_fix"], row["after_check"]["ok"], len(row["after_check"]["notes"])), ("steps", True, 1))
+        self.assertIsNone(self.check(FAKE_SSH_FIX="byhand"))   # its process is younger than the update
+
+    def test_a_service_that_was_uninstalled_is_no_problem(self):
+        self.broken("service")
+        self.assertIsNone(self.check(FAKE_SSH_FIX="removed"))
+
+    def test_a_root_service_stays_without_a_button(self):
+        self.broken("service,rootservice")
+        row = self.check(FAKE_SSH_FIX="root")
+        self.assertNotIn("can_fix", row)
+        self.assertIn("needs you at MacBook", row["after_check"]["problems"][0])
+        self.assertIsNone(self.check(FAKE_SSH_AFTER=""))
+
+    def test_where_a_file_went_is_still_there(self):
+        self.broken("service,unlinked")
+        self.fix(FAKE_SSH_FIX="stubborn")
+        self.assertIn("moved-by-rivet", self.check()["after_check"]["did"][0])
+
+    def test_switched_off_it_is_shown_and_not_offered(self):
+        self.broken("service")
+        self.config(apply=False)
+        row = self.check()
+        self.assertIn("postgresql@17", row["after_check"]["problems"][0])
+        self.assertNotIn("can_fix", row)
+
+    def test_a_clean_update_costs_no_extra_look(self):
+        self.broken("")
+        self.assertIsNone(self.check())
+        self.assertEqual(sum(1 for x in self.traffic() if " laptop " in x and "-G" not in x), 1)
+
+    def test_a_debian_unit_stays_until_it_no_longer_fails(self):
+        os.environ.update(FAKE_SSH_AFTER="unit")
+        self.collect()
+        self.apply(APT)
+        get = lambda: next((i for i in self.state()["elsewhere"]["items"] if i["id"] == APT), None)      # noqa: E731
+        self.check()
+        self.assertEqual((get()["status"], get()["after_check"]["problems"]), ("updated", ["the unit docker.service failed after the update"]))
+        self.assertNotIn("can_fix", get())
+        self.check(FAKE_SSH_UP="")
+        self.assertEqual(len(get()["after_check"]["problems"]), 1)
+        self.check(FAKE_SSH_UP="nas", FAKE_SSH_AFTER="")
+        self.assertIsNone(get())
+
+    def test_ages(self):
+        self.assertEqual([MF._age(x) for x in ("14-22:53:32", "01:02:03", "00:07", "?")], [1292012, 3723, 7, None])
 
 
 class TheLinkScript(unittest.TestCase):
@@ -454,9 +687,9 @@ class WriteCommands(unittest.TestCase):
 
     WRITES = {'"$B" services restart "$n" 2>&1 </dev/null', '"$B" install --formula -- "$@" 2>&1 </dev/null',
               '"$B" link -- "$f" 2>&1 </dev/null', 'mkdir -p "$D/SUB"', 'mv -n "$p" "$D/$r"', 'mv -n "$D/$r" "$p"'}
-    READS = {"export": None, "printf": None, "echo": None, "[": None, "exit": None, "tail": None, "sleep": None, "set": ("-f",),
+    READS = {"export": None, "printf": None, "echo": None, "[": None, "exit": None, "tail": None, "ps": ("-axo",), "sleep": None, "set": ("-f",),
              "readlink": None, "dirname": None, "date": ("+%Y-%m-%d-%H%M%S",), "continue": None, "break": None, "command": ("-v",)}
-    BREW_READS = ('"$B" --prefix', '"$B" services list --json', '"$B" missing', '"$B" linkage --test',
+    BREW_READS = ('"$B" --prefix', '"$B" services info --all --json', '"$B" services list --json', '"$B" missing', '"$B" linkage --test',
                   '"$B" link --overwrite --dry-run -- "$f"')
 
     def writes(self, script):

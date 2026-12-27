@@ -869,10 +869,11 @@ class Privilege(unittest.TestCase):
         starts is ssh with one of its constant scripts, nothing else."""
         src = (BACKEND / "machines_fix.py").read_text()
         self.assertNotRegex(src.split('SYSTEM = """')[0], r"\bsudo\b|\bpkexec\b|\bdoas\b|root_prefix|\bsu -")
-        starts = re.findall(r"(?:LineStream|sh_run|subprocess\.\w+|MA\.remote)\((.{0,90})", src)
-        self.assertEqual(len(starts), 3)
+        starts = re.findall(r"(?:LineStream|sh_run|subprocess\.\w+|MA\.remote|= run)\((.{0,90})", src)
+        self.assertEqual(len(starts), 4)
         for call in starts:
             self.assertRegex(call, r"^MA\.ssh_argv\(ssh, m\[\"host\"\], (LOOK|LOGS)_SCRIPT, names\)|"
+                                   r"^MA\.ssh_argv\(ssh, m\[\"host\"\], MA\.APT_CHECK_SCRIPT, \[\]\)|"
                                    r"^_As\(self\.em\), self\.ssh, self\.m\[\"host\"\], script, args", call)
 
     def test_dnf_asks_through_the_daemon_without_config_overrides(self):

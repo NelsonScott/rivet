@@ -42,13 +42,15 @@ next read shows what a real machine would. The story per tool:
                     (brew services gives no list) | unlinked (gh installs but a file that is not
                     Homebrew's sits in bin/, so it is not linked) | oldservice (a service of jq,
                     which is being upgraded, runs before and after) | unit (a unit fails after
-                    apt) | reboot (apt leaves a restart waiting)
+                    apt) | rootservice (postgresql@17 runs as root) | reboot (apt leaves a restart waiting)
     FAKE_SSH_FIX    what Fix it meets (2026-12-27 i, backend/machines_fix.py), comma separated; without
                     it every step works: stubborn (a restarted service says error again) | keg (the
                     file in gh's way belongs to another package) | nolink (brew link fails, the
                     file goes back) | noinstall (the dependency has no bottle) | password (the
-                    install wants the password) | root (postgresql@17 runs as root) | drop (the link
-                    is lost during the restart) | gone (nothing answers after the first step)
+                    install wants the password; with the right one it works) | root (postgresql@17 runs as root) | drop (the link
+                    is lost during the restart) | gone (nothing answers after the first step) | nolook (the
+                    look is cut off) | removed (postgresql@17 was uninstalled there) | byhand (jq's
+                    service was restarted there by hand)
     FAKE_SSH_DOWN   hosts that do not answer right now, comma separated (connect timed out)
     FAKE_SSH_SLOW   seconds to sleep per output line (app QA: the run is visible)
 
@@ -225,7 +227,8 @@ def brew_check() -> None:
     print("@@RIVET begin\n@@RIVET services")
     if "noservices" not in AFTER:
         print(json.dumps([{"name": "dnsmasq", "status": "none", "user": None},
-                          {"name": "postgresql@17", "status": "error" if off("service") else "started", "user": "me",
+                          {"name": "postgresql@17", "status": "error" if off("service") else "started",
+                           "user": "root" if "rootservice" in AFTER else "me",
                            "exit_code": 1 if off("service") else 0},
                           {"name": "syncthing", "status": "started", "user": "me", "exit_code": 0}]
                          # oldservice: a service of a formula that is being upgraded (it keeps running)
@@ -282,9 +285,13 @@ def fix_look() -> None:
     up = bool(st.get("brew_done"))
     off = lambda what, step: what in AFTER and up and not fix_done(step)          # noqa: E731
     pg = "error" if off("service", "restart postgresql@17") else "started"
+    if "nolook" in FIX:
+        print("@@RIVET begin\n@@RIVET services")                  # cut off: nothing may be called right
+        sys.exit(255)
     print("@@RIVET begin\n@@RIVET services")
-    print(json.dumps([{"name": "dnsmasq", "status": "none", "user": None},
-                      {"name": "postgresql@17", "status": pg, "user": "root" if "root" in FIX else "me"},
+    gone = "removed" in FIX                                      # postgresql@17 was uninstalled there
+    print(json.dumps([{"name": "dnsmasq", "status": "none", "user": None}]
+                     + ([] if gone else [{"name": "postgresql@17", "status": pg, "user": "root" if "root" in FIX else "me"}]) + [
                       {"name": "syncthing", "status": "started", "user": "me"}]
                      + ([{"name": "jq", "status": "started", "user": "me"}] if "oldservice" in AFTER else [])))
     print("@@RIVET missing")
@@ -292,7 +299,13 @@ def fix_look() -> None:
         print("ffmpeg: x265")
     print("@@RIVET missing-done\n@@RIVET formulae")
     for n in ARGS:
+        if gone and n == "postgresql@17":
+            print(n, "gone", 0)
+            continue
         print(n, "no" if n == "gh" and off("unlinked", "link gh") else "yes", 1 if n == "ffmpeg" and off("link", "") else 0)
+    # pid 1 = the machine: up for 20 days; jq's service since before the update, or restarted there by hand
+    print("@@RIVET info\n" + json.dumps([{"name": "jq", "pid": 501}, {"name": "dnsmasq", "pid": None}]))
+    print("@@RIVET ps\n    1 20-04:05:06\n  501 " + ("00:09" if "byhand" in FIX else "3-01:02:03"))
     print("@@RIVET end")
 
 
@@ -307,7 +320,7 @@ def fix_step(what: str) -> None:
         if "noinstall" in FIX:
             say(f"Error: {ARGS[0]}: no bottle available!")
             sys.exit(1)
-        if "password" in FIX:
+        if "password" in FIX and not ROOT:
             say("sudo: a password is required")
             sys.exit(1)
         for n in ARGS:
