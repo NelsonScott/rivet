@@ -132,7 +132,7 @@ def turn_on(em, it: dict, m: dict, ssh: str) -> int:
     import machines_apply as MA
     label = m["label"]
     em.emit(MA.STEP, "start", 0, f"Turning on Tailscale's automatic updates on {label}…", f"{m['host']} $ {WRITE}")
-    res = MA.remote(em, ssh, m["host"], AUTO_ON_SCRIPT, [], TIMEOUT_S)
+    res = MA.remote(em, ssh, m["host"], AUTO_ON_SCRIPT, [], TIMEOUT_S, plain=True)   # never with a password
     if not res["began"]:
         return MA._fail(em, it, MA.not_sent(res, m, TIMEOUT_S))
     said = next((x[5:].strip() for x in res["marks"] if x.startswith("auto=")), None)

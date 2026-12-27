@@ -167,7 +167,7 @@ if "--other-update" in sys.argv and sys.argv[sys.argv.index("--other-update") + 
     srv.stop()
     sys.exit(rc)
 
-if "--other-update" in sys.argv and sys.argv[sys.argv.index("--other-update") + 1].startswith("machine:"):
+if any(f in sys.argv and sys.argv[sys.argv.index(f) + 1].startswith("machine:") for f in ("--other-update", "--check-password")):
     # Another machine (2026-12-27 b): the REAL rivet-apply (machines_apply.py) with
     # backend/fixtures/fake_ssh.py as ssh; the config and the fake machines' state are the ones
     # qa/fake-collect.py (machines-apply) left in the scratch state dir. Stories (2026-12-27 e, the
@@ -179,6 +179,8 @@ if "--other-update" in sys.argv and sys.argv[sys.argv.index("--other-update") + 
                RIVET_MACHINES_FILE=os.path.join(sd, "qa-machines.json"),
                FAKE_SSH_STATE=os.path.join(sd, "fake-ssh-world.json"), FAKE_SSH_LOG=os.path.join(sd, "fake-ssh.log"),
                FAKE_SSH_UP="nas", FAKE_SSH_SLOW="0.3", FAKE_SSH_BREW="disabled,sudo", FAKE_SSH_AFTER="unit")
+    if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-password":    # 2026-12-27 h: the right one is FAKE_SSH_PASSWORD
+        env.update(FAKE_SSH_AFTER="", FAKE_SSH_APT="nosudo")
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
 
 if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "other-hacs" \

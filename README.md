@@ -137,7 +137,7 @@ Optional parts, shown only when present:
   ]}
   ```
 
-  Rivet logs in with your ssh key only (it never types a password and never accepts a
+  Rivet logs in with your ssh key only (it never logs in with a password and never accepts a
   new host key: run `ssh laptop` once yourself first) and runs one fixed, read-only
   script per machine at every check: no sudo, no `apt update`, nothing installed. The
   one thing it refreshes is Homebrew's own package list (`brew update`, about once a
@@ -154,16 +154,17 @@ Optional parts, shown only when present:
   Then its Homebrew and apt rows get an Update button
   and a checkbox for Update now. Update shows the exact commands first when the row is
   yellow or red, upgrades exactly the packages in the row, and shows the output as it
-  comes. apt needs a user who may run `sudo` without a password on that machine;
-  otherwise Rivet says so and installs nothing. Afterwards Rivet reads the machine
+  comes. Some steps need that machine's password (an app with its own installer, or apt
+  where `sudo` asks for one): Rivet then opens a password box, checks what you typed once,
+  uses it for that one run and forgets it. It is never saved, logged or put in a command.
+  Afterwards Rivet reads the machine
   again and checks that things still work (Homebrew's services still started, no
   broken links; no half-installed package or newly
   failed service): if something is off the row says "Updated, but ..." and Rivet
   repairs nothing. It never installs macOS itself, never restarts or shuts down
   another machine, and never puts these rows in "Update the safe ones".
   `"hold_when_unwell": true` leaves that machine alone while this PC reports a problem.
-  A package Rivet could not update (Homebrew disabled it, its installer asks for the
-  password) is remembered and not offered again until a newer version appears or a
+  A package Rivet could not update (Homebrew disabled it, for example) is remembered and not offered again until a newer version appears or a
   month has passed; the row says which ones need you at the machine, and why.
 
   Tailscale on a Mac has no update command; the app updates itself. When it is set to,

@@ -42,6 +42,14 @@ next read shows what a real machine would. The story per tool:
                     Turning automatic updates on is remembered in FAKE_SSH_STATE, like an upgrade.
                     "Behind for 15 days" is not told here: the test ages machines-tailscale.json.
 
+The machine's password (2026-12-27 h, backend/machines_password.py): FAKE_SSH_PASSWORD is the right one.
+A script that carries a password gets it on stdin and nowhere else (this fake fails when it sees it in
+its arguments). FAKE_SSH_LOG then has `PASSWORD check right | wrong | denied` per attempt.
+    FAKE_SSH_SUDO   ok (default) | denied (this user is not in the sudoers file) | lostcheck (the link
+                    drops while the password is checked) | lost (it drops after the step got the password)
+                    | installer (the password is right and the app's installer fails for its own reason)
+                    | echo (a tool prints the password back: Rivet must hide it)
+
 There is no Tailscale update story (2026-12-27 c): the Mac app has no update command, so a script
 that tries one is a bug and ends this fake with exit 64.
 """
@@ -70,6 +78,12 @@ script, rest = words[2], words[3:]
 assert not rest or rest[0] == "rivet", rest
 ARGS = rest[1:]
 STATE = os.environ.get("FAKE_SSH_STATE")
+RIGHT, SUDO = os.environ.get("FAKE_SSH_PASSWORD", ""), os.environ.get("FAKE_SSH_SUDO", "ok")
+PW = sys.stdin.readline().rstrip("\n") if "read -r RIVET_PW" in script else None
+if PW and (any(PW in a for a in sys.argv) or any(PW in v for k, v in os.environ.items() if k != "FAKE_SSH_PASSWORD")):
+    sys.stderr.write("fake ssh: the password is on a command line or in the environment\n")
+    sys.exit(64)
+ROOT = PW is not None and PW == RIGHT and "SUDO_ASKPASS" in script          # this step can become root
 TS_OLD = "1.90.2"
 
 
@@ -169,6 +183,25 @@ def brew_check() -> None:
     print("@@RIVET end")
 
 
+def lost() -> None:
+    sys.stderr.write(f"client_loop: send disconnect: Broken pipe\nConnection to {host} closed by remote host.\n")
+    sys.exit(255)
+
+
+def password_check() -> None:
+    """machines_password.CHECK_SCRIPT: one attempt, nothing runs."""
+    assert not ARGS and "sudo -S -k" in script and "upgrade" not in script and "apt-get" not in script, ARGS
+    say("@@RIVET begin")
+    if SUDO == "lostcheck":
+        lost()
+    how = "wrong" if PW != RIGHT or not RIGHT else "denied" if SUDO == "denied" else "right"
+    if os.environ.get("FAKE_SSH_LOG"):
+        with open(os.environ["FAKE_SSH_LOG"], "a") as fh:
+            fh.write(f"PASSWORD check {how}\n")
+    say("@@RIVET " + {"wrong": "pw-wrong", "denied": "pw-denied", "right": "pw-ok"}[how])
+    sys.exit(0 if how == "right" else 77)
+
+
 def brew_apply() -> None:
     kind, names = ARGS[0], ARGS[1:]
     assert kind in ("formula", "cask") and names, ARGS
@@ -205,6 +238,22 @@ def brew_apply() -> None:
             continue
         if "silentcask" in stories and kind == "cask":
             continue                                # a disabled cask: brew says nothing about it, exit 0
+        if "sudo" in stories and kind == "cask" and ROOT:
+            say(f"==> Running installer for {n} with `sudo` (which may request your password)...")
+            if SUDO == "lost":
+                lost()
+            if SUDO == "echo":
+                say(f"installer: debug: got {PW} from the helper")
+            if SUDO == "installer":
+                say(f"Error: {n}: Failure while executing; `/usr/bin/sudo -u root -A -E LOGNAME=me USER=me USERNAME=me -- "
+                    f"/usr/sbin/installer -pkg /opt/homebrew/Caskroom/{n}/9.9/{n}.pkg -target /` exited with 1. "
+                    "Here's the output:")
+                say("installer: Error - the package is damaged")
+                rc = 1
+                continue
+            say("installer: The upgrade was successful.")
+            done.add(n)
+            continue
         if "sudo" in stories and kind == "cask":
             say(f"==> Running installer for {n} with `sudo` (which may request your password)...")
             say("sudo: a terminal is required to read the password; either use the -S option to read from "
@@ -261,11 +310,11 @@ def tailscale_auto_on() -> None:
 
 
 def apt_apply() -> None:
-    assert ARGS and "sudo -n true" in script, ARGS
+    assert ARGS and ("sudo -A true" if PW is not None else "sudo -n true") in script, ARGS
     note("apt")
     say("@@RIVET begin")
     story = os.environ.get("FAKE_SSH_APT", "ok")
-    if story == "nosudo":
+    if story == "nosudo" and not ROOT:
         say("@@RIVET nosudo")
         sys.exit(77)
     say("Reading package lists...")
@@ -295,6 +344,8 @@ if "update --yes" in script or "Tailscale update" in script:
     sys.exit(64)
 elif host == "laptop" and "defaults write" in script:
     tailscale_auto_on()
+elif "RIVET_PW" in script and "SUDO_ASKPASS" not in script:
+    password_check()
 elif host == "laptop" and "upgrade --cask" in script:
     brew_apply()
 elif host == "laptop" and "services list --json" in script:

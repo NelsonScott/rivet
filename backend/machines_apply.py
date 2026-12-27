@@ -41,6 +41,7 @@ import elsewhere as E
 import elsewhere_apply as EA
 import machines as M
 import machines_left as ML
+import machines_password as MP
 import machines_tailscale as MT
 from common import STATE_DIR, LineStream, now_iso
 from common import run as sh_run
@@ -130,9 +131,10 @@ def _names(it: dict, members: list) -> list[str]:
     return out
 
 
-def plan(it: dict) -> dict:
+def plan(it: dict, *, password: bool = False) -> dict:
     """What Update would run for this row: {thing, runs, names, does, ask}. Refused for every row
-    that is never updated from here, and for one Rivet cannot rebuild exactly."""
+    that is never updated from here, and for one Rivet cannot rebuild exactly. `password`
+    (2026-12-27 h): the machine's password is at hand, so the packages that need it are in."""
     name = it.get("name") or it.get("id")
     label = it.get("machine_label") or "that machine"
     thing = thing_of(it)
@@ -168,6 +170,11 @@ def plan(it: dict) -> dict:
     members = [p for p in members if not (isinstance(p, dict) and p.get("stuck"))]
     if not members:
         raise Refused(f"{name} on {label}: what is left could not be updated from here; it needs you at {label}.")
+    if not password:
+        members = [p for p in members if not (isinstance(p, dict) and p.get("password"))]
+        if not members:
+            raise Refused(f"{name} on {label}: what is left needs the password of {label}; "
+                          "press Update in Rivet's window, which asks for it.")
     if thing == "brew":
         formulae = _names(it, [p for p in members if isinstance(p, dict) and not p.get("cask")])
         casks = _names(it, [p for p in members if not isinstance(p, dict) or p.get("cask")])
@@ -190,10 +197,10 @@ def offer(rows: list, m: dict) -> None:
     if m.get("apply") is not True:
         return
     for it in rows:
-        for k in ("can_update", "ask", "does"):
+        for k in ("can_update", "ask", "does", "password"):
             it.pop(k, None)
         try:
-            p = plan(it)
+            p = plan(it, password=True)
         except Refused:
             continue
         if (p["thing"] == "apt") != (m.get("kind") == "debian"):
@@ -201,6 +208,10 @@ def offer(rows: list, m: dict) -> None:
         it.update(can_update=True, ask=bool(p["ask"]), does=p["does"])
         if p["thing"] == "tailscale":
             MT.offered(it)
+            continue                    # never asks for a password: it writes one setting as the user
+        asks = [q["name"] for q in it["members"] if q.get("password") and not q.get("stuck")]
+        if asks:                    # 2026-12-27 h: the app asks for the password before it runs this row
+            it["password"] = {"names": asks, "only": len(asks) == len(p["names"])}
 
 
 # --------------------------------------------------------------------------- may it run now
@@ -247,18 +258,32 @@ def ssh_argv(ssh: str, host: str, script: str, args: list[str]) -> list[str]:
             " ".join(["sh -c " + shlex.quote(script), "rivet", *(shlex.quote(a) for a in args)])]
 
 
-def remote(em, ssh: str, host: str, script: str, args: list[str], timeout: float) -> dict:
+def check_password(ssh: str, host: str) -> tuple[str, str]:
+    """2026-12-27 h: the held password, tried once on that machine -> machines_password.check()."""
+    return (MP.OK, "") if MP.checked(host) else MP.check(ssh_argv(ssh, host, MP.CHECK_SCRIPT, []), host)
+
+
+def remote(em, ssh: str, host: str, script: str, args: list[str], timeout: float, *, plain: bool = False) -> dict:
     """Run one script on the other machine, its output streamed as progress lines.
     -> {rc, began, marks, lines, last}; `began` False = the script never started (ssh's own
-    words are in `lines`, nothing was shown)."""
+    words are in `lines`, nothing was shown). When rivet-apply holds the machine's password
+    (2026-12-27 h) the script gets it, checked first; `plain` = this step does not need it."""
     res = {"rc": 1, "began": False, "marks": [], "lines": [], "last": ""}
+    secret = None
+    if MP.held() and not plain:
+        ok, said = check_password(ssh, host)
+        if ok != MP.OK:
+            res.update(rc=77, lines=[{MP.WRONG: "wrong password", MP.DENIED: "this user may not do that there"}
+                                     .get(ok, said or "the password could not be checked")])
+            return res
+        script, secret = MP.wrap(script), MP.line()
     try:
-        ls = LineStream(ssh_argv(ssh, host, script, args), timeout=timeout)
+        ls = LineStream(ssh_argv(ssh, host, script, args), timeout=timeout, stdin_text=secret)
     except OSError as exc:
         res.update(rc=127, lines=[f"cannot run {ssh}: {exc}"])
         return res
     for raw in ls.lines():
-        for chunk in re.split(r"[\r\n]", raw):
+        for chunk in re.split(r"[\r\n]", MP.scrub(raw)):
             line = chunk.strip()
             if not line:
                 continue
@@ -298,6 +323,8 @@ def how_it_ended(tool: str, res: dict, cap: float, label: str) -> str:
         return f"{tool} did not finish within {EA._dur(cap)} and was cut off here (it may still be running on {label})"
     if not res["began"]:
         return f"the connection to {label} was lost before {tool} could be started again"
+    if res["rc"] == 255:
+        return f"the connection to {label} was lost while {tool} ran (it may still be running there)"
     return f"{tool} exited {res['rc']}" + (f" ({res['last'][:160]})" if res["last"] else "")
 
 
@@ -441,6 +468,8 @@ def _end(em, it: dict, row: dict, result: str, msg: str, **extra) -> int:
 def _fail(em, it: dict, why: str, *, result: str = "failed", row: dict | None = None, **extra) -> int:
     row = dict(row if row is not None else it)
     row["last_run"] = {"at": now_iso(), "result": result, "note": why}
+    if extra.get("needs_password") is True:             # 2026-12-27 h: the app offers it again, with the password
+        row["last_run"]["needs_password"] = True
     return _end(em, it, row, result, why, **extra)
 
 
@@ -466,7 +495,7 @@ def _updated(em, it: dict, what: str, ac: dict, *, installed=None, summary: str 
                    last_run={"at": now_iso(), "result": "updated", "note": msg if not ac["ok"] else None})
         return _end(em, it, row, "updated", msg, after_check=ac)
     row = EA.updated_row(it, installed, result="updated", note=msg if not ac["ok"] else None)
-    for k in ("can_update", "ask", "does"):
+    for k in ("can_update", "ask", "does", "password"):
         row.pop(k, None)
     row.update(command=None, after_check=ac)
     if summary:
@@ -530,7 +559,7 @@ def reasons(lines: list, names: list[str]) -> dict:
     return out
 
 
-DISABLED, PASSWORD = "Homebrew disabled it", "its installer asks for the Mac's password"
+DISABLED, PASSWORD = "Homebrew disabled it", ML.PASSWORD
 
 
 def why_left(lines: list, name: str, thing: str) -> str:
@@ -541,7 +570,8 @@ def why_left(lines: list, name: str, thing: str) -> str:
     if thing == "brew" and any("has been disabled" in ln for ln in mine):
         return DISABLED
     root = APT_SHOWN.split()[0]             # the word brew uses too when a cask's installer wants root
-    if thing == "brew" and any(root in ln and ("Running installer for" in ln or
+    # with the password at hand (2026-12-27 h) those lines are normal, and the installer failed for its own reason
+    if thing == "brew" and not MP.held() and any(root in ln and ("Running installer for" in ln or
                                                ("Failure while executing" in ln and "installer" in ln))
                                for ln in mine):
         return PASSWORD
@@ -565,7 +595,7 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
     for kind, group in p["runs"]:
         if not group:
             continue
-        res = remote(em, ssh, m["host"], script, ([kind] if brew else []) + group, cap)
+        res = remote(em, ssh, m["host"], script, ([kind] if brew else []) + group, cap, plain=kind == "formula")
         if not res["began"]:
             if not sent:
                 return _fail(em, it, not_sent(res, m, cap))
@@ -575,10 +605,14 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
         whole = whole and res["rc"] not in (124, 255)       # cut off or the link lost: not the package's fault
         said.extend(res["lines"])
         if NOSUDO in res["marks"]:
-            return _fail(em, it, f"{label} asks for a password before it lets its user install packages, so Rivet "
-                         f"cannot do this from here. Nothing was installed. Run it at the machine, as root: "
-                         f"apt-get install --only-upgrade {' '.join(names[:3])}{' …' if n > 3 else ''}",
-                         result="needs_you")
+            # 2026-12-27 h: remembered, so from now on Update asks for the password first
+            latest = {q["name"]: q.get("latest") for q in it["members"]}
+            ML.record(m["id"], p["thing"], {x: (latest.get(x), ML.APT_PASSWORD) for x in names}, [])
+            row = dict(it, members=[dict(q, password=True) if q["name"] in names else q for q in it["members"]])
+            offer([row], m)
+            return _fail(em, it, f"{label} asks for a password before it lets its user install packages. "
+                         f"Nothing was installed. Press Update again and Rivet asks for the password of {label}",
+                         result="needs_you", row=E.decide_action(row), needs_password=True)
     ended = how_it_ended(tool, res, cap, label)
     em.emit(STEP, "progress", 90, f"Reading {label} again to see what it says now…", None)
     status, sec, why = reread(ssh, m)
@@ -611,8 +645,13 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
         if keep:
             rows, _ = read_rows()                           # the row as it is offered from now on
     if not done:
+        only_pw = whole and all(whys[x] in ML.PASSWORDS for x in left)          # 2026-12-27 h
         said_why = reasons(said, names)
         first = next(iter(said_why.values()), None)
+        if only_pw:
+            return _fail(em, it, f"Nothing was updated on {label}: {M.names(left, 6)} {'needs' if len(left) == 1 else 'need'} "
+                         f"the password of {label}. Press Update and Rivet asks for it",
+                         result="needs_you", row=_fresh(it, rows, m), left=left, needs_password=True)
         return _fail(em, it, f"nothing was updated on {label}: {ended}" + (f". {first}" if first and first not in ended else ""),
                      row=_fresh(it, rows, m), left=left)
     em.emit(STEP, "progress", 95, f"Checking that things still work on {label}…", None)
@@ -628,11 +667,17 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
                         summary=f"{M.plural(n, 'package')} updated",
                         still=_fresh(it, rows, m) if still else None)
     # some went in, some did not: each one named, with what the tool said about it
+    # 2026-12-27 h: what only wants the password is not "needs you at": Update asks for it
+    asks = [x for x in left if whys[x] in ML.PASSWORDS]
+    rest = [x for x in left if x not in asks]
     note = (f"Updated {len(done)} of {M.plural(n, 'package')} on {label}{_but(ac)}. "
-            f"Not updated, needs you at {label}: {_named_list(left, whys)}. {check_line(ac)}").strip()
+            + (f"Not updated, needs you at {label}: {_named_list(rest, whys)}. " if rest else "")
+            + (f"Not updated, needs the password of {label}: {M.names(asks, 6)}. " if asks else "")
+            + check_line(ac)).strip()
     row = _fresh(it, rows, m)
     row["after_check"] = ac
-    return _fail(em, it, note.rstrip("."), result="partial", row=row, left=left, updated=done, after_check=ac)
+    return _fail(em, it, note.rstrip("."), result="partial", row=row, left=left, updated=done, after_check=ac,
+                 **({"needs_password": True} if asks else {}))
 
 
 # --------------------------------------------------------------------------- the entry point
@@ -640,7 +685,7 @@ def run(em, it: dict, state: dict | None, *, confirmed: bool = False) -> int:
     """One machine row. Raises Refused (elsewhere_apply.run turns it into `refused`, exit 2) before
     anything is sent; after that every ending is a done event with the row as it is now."""
     name, label = it.get("name") or it.get("id"), it.get("machine_label") or "that machine"
-    p = plan(it)
+    p = plan(it, password=MP.held())
     m = machine_for(it)
     if (p["thing"] == "apt") != (m["kind"] == "debian"):
         raise Refused(f"{name}: {m['label']} is a {m['kind']} machine in machines.json. Check again first.")
@@ -655,4 +700,39 @@ def run(em, it: dict, state: dict | None, *, confirmed: bool = False) -> int:
         raise Refused("ssh is not installed on this PC.")
     if p["thing"] == "tailscale":
         return MT.turn_on(em, it, m, ssh)
+    if MP.held():
+        em.emit(STEP, "start", 0, f"Checking the password of {m['label']}…", None)
+        ok, said = check_password(ssh, m["host"])
+        if ok != MP.OK:
+            return _fail(em, it, MP.sentence(ok, m["label"], said), result="needs_you" if ok in (MP.WRONG, MP.DENIED) else "failed",
+                         password=ok, **({"needs_password": True} if ok == MP.WRONG else {}))
     return run_packages(em, it, m, p, ssh)
+
+
+def run_check_password(em, item_id: str, state: dict | None) -> int:
+    """`rivet-apply --check-password ID --password-stdin` (2026-12-27 h): is this the password of that
+    row's machine? One attempt, nothing else runs, the row is not touched. done.other.password =
+    ok | wrong | denied | lost | failed."""
+    def end(ok: str, msg: str, rc: int) -> int:
+        em.done("ok" if rc == 0 else "fail", reboot_required=False, kmod_verified=None, summary=msg,
+                cause=None if rc == 0 else msg, other={"id": item_id, "result": "password", "item": None, "password": ok})
+        return rc
+    try:
+        it = EA.find_item(state or {}, item_id)
+        if it.get("source") != "machine":
+            raise Refused("That is not a row of another machine.")
+        if thing_of(it) == "tailscale":
+            raise Refused(f"{it.get('name')} needs no password.")
+        m = machine_for(it)
+        if m.get("hold_when_unwell") is True and unwell(state):
+            raise Refused(held_sentence(m["label"]) + ".")
+        ssh = os.environ.get("RIVET_SSH_BIN") or shutil.which("ssh")
+        if not ssh:
+            raise Refused("ssh is not installed on this PC.")
+        if not MP.held():
+            raise Refused("No password was given; nothing was changed.")
+    except Refused as exc:
+        return end(MP.FAILED, str(exc), 2)
+    ok, said = check_password(ssh, m["host"])
+    return end(ok, f"The password of {m['label']} is right." if ok == MP.OK else MP.sentence(ok, m["label"], said) + ".",
+               0 if ok == MP.OK else 1)

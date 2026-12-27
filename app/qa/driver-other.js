@@ -21,8 +21,9 @@
  *                   "needs you at MacBook"), the NAS on hold while
  *                   this PC is unwell and, once that is fixed, an apt run that leaves a failed unit
  *                   ("Updated, but ...", yellow, nothing repaired). 2026-12-27 e: the Homebrew run leaves the two
- *                   packages of the first real run (one disabled, one whose installer wants the password); the
- *                   row then has no Update, and Check now shows it still knows which and why.
+ *                   packages of the first real run (one disabled, one whose installer wants the password), and
+ *                   Check now shows it still knows which and why. h: the one that wants the password keeps its
+ *                   Update, which asks for it (driver-password.js runs that part).
  *   other-machines-tailscale (2026-12-27 f) a Mac whose Tailscale does not update itself: the row's one
  *               button turns that on, the row goes; still gone at the next check; behind for 15 days
  *               it is back, yellow, and says so. Light + dark.
@@ -602,11 +603,12 @@
       const r = runOf(BREW);
       log('brew run: [' + r.className + '] ' + txt('.st', r));
       check(r.classList.contains('needs'), 'two packages could not go in: the row ends amber, not red');
-      check(/Updated 7 of 9 packages on MacBook\. Not updated, needs you at MacBook: openssl@3 \(Homebrew disabled it\), maccy \(its installer asks for the Mac's password\)\./.test(txt('.st', r)), '7 of 9 updated, the two left named with a short reason each');
+      check(/Updated 7 of 9 packages on MacBook\. Not updated, needs you at MacBook: openssl@3 \(Homebrew disabled it\)\. Not updated, needs the password of MacBook: maccy\./.test(txt('.st', r)), '7 of 9 updated, the two left named: one needs you there, one only the password');
+      check(!r.querySelector('.ew-password'), '2026-12-27 h: no second button in the outcome: the row has Update, which asks');
       check(/Checked: 2 services still running, nothing missing, no broken links/.test(txt('.st', r)), 'the outcome says what was checked afterwards');
       check(!r.querySelector('.ew-fix'), 'no Fix it on a machine row');
-      // 2026-12-27 e: what could not go in is remembered: the row is read again and no longer offers it
-      check(txt('.ver', row(BREW)) === '2 packages' && !upd(BREW) && !cb(BREW) && txt('.ew-manual', row(BREW)) === 'Needs you at MacBook', 'the row is read again: 2 packages left, no Update, no checkbox, "Needs you at MacBook"');
+      // 2026-12-27 e: what could not go in is remembered; h: what only wants the password keeps its Update
+      check(txt('.ver', row(BREW)) === '2 packages, 1 of them needs you at MacBook' && !!upd(BREW) && !!cb(BREW), 'the row is read again: 2 packages left, Update for the one that needs the password');
       scrollTo(row(BREW), 70);
     });
     both('machines-apply-partial');
@@ -643,17 +645,17 @@
     until(() => !row(APT) && row(BREW) && !st().ewRuns[BREW] && !(st().doc.elsewhere.items.find(i => i.id === BREW) || {}).last_run, 'the check is back (the NAS has nothing left, the Homebrew row is new)', () => {
       const it = st().doc.elsewhere.items.find(i => i.id === BREW);
       log('after the re-check: ' + JSON.stringify({ action: it.action, manual: it.manual, summary: it.summary, stuck_count: it.stuck_count, reason: it.reason }));
-      check(!upd(BREW) && !cb(BREW) && !row(BREW).querySelector('.ew-copy') && txt('.ew-manual', row(BREW)) === 'Needs you at MacBook', 'after the re-check: still no Update, Copy or checkbox, "Needs you at MacBook"');
-      check(txt('.ver', row(BREW)) === '2 packages' && !!row(BREW).querySelector('.badge.patch'), '2 packages, green: nothing left that Rivet would run');
-      check(/2 packages Rivet could not update from here: maccy \(its installer asks for the Mac's password\), openssl@3 \(Homebrew disabled it\)\./.test(txt('.ew-hint', row(BREW))), 'the row says which and why');
+      check(!!upd(BREW) && !!cb(BREW) && /^Asks for the password of MacBook first\./.test(upd(BREW).title), 'after the re-check: still Update, and its title says it asks for the password');
+      check(txt('.ver', row(BREW)) === '2 packages, 1 of them needs you at MacBook' && !!row(BREW).querySelector('.badge.patch'), '2 packages, green');
+      check(/1 more needs you at MacBook: openssl@3 \(Homebrew disabled it\)\. maccy needs the password of MacBook; Rivet asks for it\./.test(txt('.ew-hint', row(BREW))), 'the row says which and why');
       row(BREW).click();
     });
     then(() => {
       const ex = q(`.ew-expand[data-id="${BREW}"]`), mem = ex ? [...ex.querySelectorAll('.ew-mem')] : [];
-      check(mem.length === 2 && mem.every(m => m.classList.contains('stuck')), 'the details list the 2 packages, both marked');
-      check(mem.length === 2 && txt('.t', mem[0]) === "needs you: its installer asks for the Mac's password" && txt('.t', mem[1]) === 'needs you: Homebrew disabled it', 'each with its sentence');
-      check(/Needs you at MacBook\. Rivet does not do this from here\./.test(ex ? ex.innerText : ''), 'WHAT TO DO: needs you at MacBook');
-      check(!/brew upgrade/.test(ex ? ex.innerText : ''), 'no command is shown for packages that cannot go in from here');
+      check(mem.length === 2 && !mem[0].classList.contains('stuck') && mem[1].classList.contains('stuck'), 'the details list the 2 packages, only the disabled one marked');
+      check(mem.length === 2 && /^asks for the password/.test(txt('.t', mem[0])) && txt('.t', mem[1]) === 'needs you: Homebrew disabled it', 'each with its sentence');
+      check(/Update asks for the password of MacBook, then runs this on MacBook over ssh/.test(ex ? ex.innerText : ''), 'WHAT TO DO: Update asks for the password first');
+      check(/brew upgrade --cask -- maccy/.test(ex ? ex.innerText : '') && !/brew upgrade[^\n]*openssl@3/.test(ex ? ex.innerText : ''), 'the command names only the package that can go in');
       scrollTo(row(BREW), 70);
     }, 3);
     both('machines-apply-stuck');

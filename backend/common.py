@@ -261,10 +261,19 @@ class LineStream:
     """
 
     def __init__(self, cmd: list[str], *, timeout: float, env: dict | None = None,
-                 cwd: str | None = None):
+                 cwd: str | None = None, stdin_text: str | None = None):
+        # stdin_text (2026-12-27 h): one short line the child reads first (less than a pipe holds,
+        # so this never blocks), then end of file
         self.proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
             text=True, bufsize=1, env=env, cwd=cwd)
+        if stdin_text is not None:
+            try:
+                with self.proc.stdin as fh:
+                    fh.buffer.write(stdin_text.encode())
+            except OSError:
+                pass                            # it ended before it read anything: its own words say why
         self.timeout = timeout
         self.deadline = time.monotonic() + timeout
         self.timed_out = False

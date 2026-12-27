@@ -151,6 +151,12 @@ class Bridge:
         self._doctor = None          # the running rivet-doctor process context, if any
         self._other = None           # the running Other-software update, if any
         self._batch = None           # "Update the safe ones": {ids, queue, ran, refused, stop}
+        # The password of another machine (2026-12-27 h, CONTRACT.md "With that machine's password"):
+        # typed into a native box (never the page), kept here only until the run it was typed for is over.
+        self.ask_password = None     # injected by the window: ask(spec, answer) -> the box
+        self._asking = False         # a box is open
+        self._pw = None              # for a ticked run: {machine id: password, or None = skipped}
+        self._pw_retry = {}          # row id -> (msg, flag) of a run that ended "needs the password"
         self._health = None          # the running `rivet-doctor health` process, if any
         self._steam = None           # the running Steam-only re-check, if any (2026-11-10)
         self._steam_last = -1e9      # monotonic start of the last one (focus debounce)
@@ -1520,7 +1526,175 @@ class Bridge:
     # `rivet-apply --other-update ID`. The UI sends only the row id; rivet-apply rebuilds
     # the command from state.json. Streamed as {"type":"other","event":ev}, own buffer.
     def cmd_otherUpdate(self, msg):
+        need = self._password_need(self._row(msg.get("id")))
+        if need and self._batch is None:
+            return self._with_password(msg, "--other-update", need)
         return self._other_spawn(msg, "--other-update")
+
+    # ---- the password of another machine (2026-12-27 h) ----
+    # Why a GTK box and not the page: the page is a web view that renders text from package lists,
+    # advisories and other machines, and everything it sends is a JSON message. The password never
+    # enters it: this side reads the GTK entry and writes it to rivet-apply's stdin, nothing else.
+    WRONG_TRIES = 2                  # the box is shown again once after a wrong one; each is ONE attempt there
+
+    def _row(self, rid):
+        doc = self.load_state() or {}
+        return next((i for i in ((doc.get("elsewhere") or {}).get("items") or [])
+                     if isinstance(i, dict) and i.get("id") == rid), None)
+
+    @staticmethod
+    def _password_need(it):
+        """{"names": [...], "only": bool} when Update on this row needs its machine's password."""
+        p = it.get("password") if it and it.get("source") == "machine" and it.get("action") == "update" else None
+        return p if isinstance(p, dict) and isinstance(p.get("names"), list) and p["names"] else None
+
+    def _ask(self, rid, spec, done):
+        """The box, and the one check of what was typed. done(result, password, why): `ok` with a
+        password that is right, else cancel | without | failed (`why` = the sentence for the row)."""
+        if self.ask_password is None or self._asking:
+            done("failed", None, "Rivet cannot ask for a password right now; nothing was changed.")
+            return
+        self._asking = True
+        tries = [0]
+
+        def end(result, pw=None, why=None):
+            self._asking = False
+            box[0].close()
+            done(result, pw, why)
+
+        def answer(kind, pw=None):
+            if kind != "ok":
+                end(kind)
+                return
+            tries[0] += 1
+            box[0].busy("Checking the password on %s…" % spec["label"])
+            self._check_password(rid, pw, lambda how, why: checked(pw, how, why))
+
+        def checked(pw, how, why):
+            if how == "ok":
+                end("ok", pw)
+            elif how == "wrong" and tries[0] < self.WRONG_TRIES:
+                box[0].again("Wrong password. Nothing was changed. You can try once more.")
+            else:
+                end("failed", None, why)
+        box = [self.ask_password(spec, answer)]
+
+    def _apply_argv(self, *args):
+        env_cmd = os.environ.get("RIVET_APPLY_CMD")
+        return (shlex.split(env_cmd) if env_cmd else [APPLY_BIN]) + list(args)
+
+    @staticmethod
+    def _give(proc, password):
+        """The password down a child's stdin, then end of file. Not logged, not kept."""
+        pipe = proc.get_stdin_pipe()
+        try:
+            pipe.write_all((password + "\n").encode(), None)
+        except GLib.Error as exc:
+            log("the child did not take its input: %s" % exc.message)
+        try:
+            pipe.close(None)
+        except GLib.Error:
+            pass
+
+    def _check_password(self, rid, password, cb):
+        """`rivet-apply --check-password ID --password-stdin` -> cb(ok | wrong | denied | lost | failed, why)."""
+        argv = self._apply_argv("--check-password", rid, "--password-stdin")
+        log("password check: %s" % " ".join(argv))
+        try:
+            proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE
+                                      | Gio.SubprocessFlags.STDERR_SILENCE)
+        except GLib.Error as exc:
+            GLib.idle_add(lambda: (cb("failed", "could not start %s: %s" % (argv[0], exc.message)), False)[1])
+            return
+        self._track(proc)
+
+        def ended(p, res):
+            how, why = "failed", "The password could not be checked; nothing was changed."
+            try:
+                _ok, out, _err = p.communicate_utf8_finish(res)
+                ev = json.loads((out or "").strip().splitlines()[-1])
+                how, why = str((ev.get("other") or {}).get("password") or "failed"), ev.get("summary") or why
+            except (GLib.Error, ValueError, IndexError, AttributeError) as exc:
+                log("password check: no answer (%s)" % type(exc).__name__)
+            finally:
+                self._release(p)
+            log("password check: %s" % how)
+            cb(how, why)
+        proc.communicate_utf8_async(password + "\n", None, ended)      # its stdin, then end of file
+
+    def _with_password(self, msg, flag, need=None):
+        """One row's own button: ask, check, run. Cancel runs nothing."""
+        rid = str(msg.get("id") or "")
+        it = self._row(rid) or {}
+        if self.busy or self._batch is not None or self._asking:
+            self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False)
+            return False
+        label = it.get("machine_label") or "that machine"
+        names = (need or {}).get("names") or []
+        spec = {"label": label, "names": names, "row": it.get("name") or rid, "rest": bool(need) and not need.get("only"), "batch": False}
+
+        def done(result, pw, why):
+            if result == "ok":
+                self._other_spawn(msg, flag, secret=pw)
+            elif result == "without":
+                self._other_spawn(msg, flag)
+            else:
+                self._other_push_done(rid, why or "Cancelled; nothing was changed.",
+                                      result="cancelled" if result == "cancel" else "failed", clear=False)
+        self._ask(rid, spec, done)
+        return True
+
+    def cmd_otherPassword(self, msg):
+        """The button "... with the password of <label>" on a run that ended asking for it: the same
+        run again, exactly as it was started (whatever its flag), now with the password."""
+        rid = str(msg.get("id") or "")
+        again = self._pw_retry.get(rid)
+        if again is None:
+            self._other_push_done(rid, "Run it again first; Rivet no longer knows which step asked.", result="refused", clear=False)
+            return False
+        return self._with_password(again[0], again[1], self._password_need(self._row(rid)))
+
+    def cmd_machinePassword(self, msg):
+        """Before "Update now" with ticked rows: ask for what they need up front, once per machine, so
+        nobody has to wait for the question. Ends with {"type": "password", "ids"}, whatever was
+        answered: a skipped machine only leaves out the packages that need it."""
+        ids = [str(i) for i in (msg.get("ids") or [])[:50]]
+        self._pw = None                          # a new run asks anew
+        self._ask_many(ids, lambda: self.push({"type": "password", "ids": ids}))
+
+    def _ask_many(self, ids, then):
+        todo = {}
+        for rid in ids:
+            it = self._row(rid)
+            need = self._password_need(it)
+            if need and it.get("machine") not in (self._pw or {}):
+                t = todo.setdefault(it.get("machine"), {"rid": rid, "label": it.get("machine_label") or "that machine", "names": []})
+                t["names"] += need["names"]
+        if not todo:
+            then()
+            return
+        if self._pw is None:
+            self._pw = {}
+            GLib.timeout_add_seconds(30, self._pw_tick)
+        mid, t = next(iter(todo.items()))
+
+        def done(result, pw, why):
+            if self._pw is None:
+                self._pw = {}
+            self._pw[mid] = pw if result == "ok" else None
+            if result == "failed":
+                self.push_error(why)
+            self._ask_many(ids, then)
+        self._ask(t["rid"], {"label": t["label"], "names": t["names"], "row": "", "rest": True, "batch": True}, done)
+
+    def _pw_tick(self):
+        """Nothing that was typed outlives its run: also when the run it was typed for never came."""
+        if self._pw is None:
+            return False
+        if self.busy or self._batch is not None or self._asking:
+            return True
+        self._pw = None
+        return False
 
     # Fix it on a failed row (CONTRACT.md, 2026-11-01): one `rivet-apply --other-fix ID`
     # (a bounded claude -p run, see backend/other_fix.py), streamed exactly like an Update.
@@ -1561,7 +1735,7 @@ class Bridge:
             return False
         return self._other_spawn(msg, "--other-remove")
 
-    def _other_spawn(self, msg, flag):
+    def _other_spawn(self, msg, flag, secret=None):
         rid = str(msg.get("id") or "")
         if not rid or len(rid) > 300:
             return False
@@ -1587,11 +1761,14 @@ class Bridge:
             # 2026-11-10: HA core installs only with this (the row's confirmation, or ticked for
             # Update now); rivet-apply refuses core without it. Harmless for any other row.
             argv.append("--confirmed")
+        if secret is not None:
+            argv.append("--password-stdin")
         log("other %s: %s" % ({"--other-remove": "remove", "--other-fix": "fix", "--ha-restart": "restart"}
                               .get(flag, "update"), " ".join(argv)))
         try:
             proc = Gio.Subprocess.new(
-                argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE)
+                argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE
+                | (Gio.SubprocessFlags.STDIN_PIPE if secret is not None else Gio.SubprocessFlags.NONE))
         except GLib.Error as exc:
             self._other_push_done(rid, "could not start %s: %s" % (argv[0], exc.message), clear=False)
             return False
@@ -1599,6 +1776,10 @@ class Bridge:
         self._track(proc)
         ctx = {"proc": proc, "buf": b"", "done": False, "id": rid, "last": None, "restart": False}
         self._other = ctx
+        self._pw_retry.pop(rid, None)
+        ctx["again"] = (dict(msg), flag)
+        if secret is not None:
+            self._give(proc, secret)
         self._other_read(proc.get_stdout_pipe(), ctx)
         return True
 
@@ -1662,6 +1843,11 @@ class Bridge:
             return
         doc = self.load_state() or {}
         rows = {i.get("id"): i for i in ((doc.get("elsewhere") or {}).get("items") or []) if isinstance(i, dict)}
+        if ticked and any(self._password_need(rows.get(rid)) and rows[rid].get("machine") not in (self._pw or {}) for rid in ids):
+            # normally asked before Update now began (cmd_machinePassword); else now, before the first row.
+            # Every machine it needs has an answer afterwards, so this happens once.
+            self._ask_many(ids, lambda: self.cmd_otherUpdateMany(msg, waited))
+            return
         b = {"ids": ids, "queue": [], "ran": [], "refused": [], "skipped": [], "stop": False, "restart": False,
              "restarted": False, "ha_down": None, "ticked": ticked, "refresh": False}
         for rid in ids:
@@ -1705,6 +1891,7 @@ class Bridge:
                 return False
         if b["stop"] or not b["queue"]:
             self._batch = None
+            self._pw = None                     # the run they were typed for is over
             self._push_batch({"ids": b["ids"], "ran": b["ran"], "refused": b["refused"], "skipped": b["skipped"],
                               "stopped": bool(b["stop"] and b["queue"])})
             if b.get("refresh"):
@@ -1721,10 +1908,20 @@ class Bridge:
                                   "was sent. Check again when it is back.", result="skipped", clear=False)
             GLib.idle_add(self._batch_next)
             return False
+        it = self._row(rid)
+        need, secret = self._password_need(it), None
+        if need:
+            secret = (self._pw or {}).get(it.get("machine"))
+            if secret is None and need.get("only"):
+                b["skipped"].append(rid)
+                self._other_push_done(rid, "Skipped: it needs the password of %s." % (it.get("machine_label") or "that machine"),
+                                      result="skipped", clear=False)
+                GLib.idle_add(self._batch_next)
+                return False
         b["ran"].append(rid)
         # ticking HA core was its confirmation (the page asks before it ticks it); other rows need none
-        if not self.cmd_otherUpdate({"id": rid, "confirmed": b.get("ticked") is True
-                                     and rid in (b.get("core") or []) + (b.get("asked") or [])}):
+        if not self._other_spawn({"id": rid, "confirmed": b.get("ticked") is True
+                                  and rid in (b.get("core") or []) + (b.get("asked") or [])}, "--other-update", secret=secret):
             # it never started (busy, spawn error): its done is already pushed, go on
             GLib.idle_add(self._batch_next)
         return False
@@ -1775,12 +1972,22 @@ class Bridge:
             ev.setdefault("other", {"id": ctx["id"], "result": "failed", "item": None})
             if isinstance(ev.get("other"), dict) and ev["other"].get("restart_pending") and ev.get("status") == "ok":
                 ctx["restart"] = True
+            if self._wants_password(ev):
+                self._pw_retry[ctx["id"]] = ctx["again"]
             if isinstance(ev.get("other"), dict) and ev["other"].get("unreachable"):
                 ctx["ha_down"] = str(ev.get("cause") or "unreachable")[:160]
         elif ev.get("msg") or ev.get("log"):
             ctx["last"] = ev.get("msg") or ev.get("log")
         ev.setdefault("other_id", ctx["id"])
         self.push({"type": "other", "event": ev})
+
+    @staticmethod
+    def _wants_password(ev):
+        """A machine run that stopped on that machine's password says `needs_password: true` in its done
+        event (at the top, in `other`, or in the row's last_run: any of the three counts)."""
+        o = ev.get("other") if isinstance(ev.get("other"), dict) else {}
+        item = o.get("item") if isinstance(o.get("item"), dict) else {}
+        return True in (ev.get("needs_password"), o.get("needs_password"), (item.get("last_run") or {}).get("needs_password"))
 
     def _other_exit(self, proc, res, ctx):
         try:
@@ -2054,6 +2261,120 @@ class Bridge:
 
 
 # ---------------------------------------------------------------- GTK shell
+class PasswordBox:
+    """The password of another machine, typed into a GTK entry inside Rivet's window (2026-12-27 h).
+    answer(kind, password): ok | cancel | without. The box stays open while the password is checked
+    (busy), can say it was wrong (again), and forgets what was typed when it closes."""
+
+    def __init__(self, win, spec, answer):
+        self.answer, self.open, self.checking, self.gone = answer, True, False, False
+        label, names = spec["label"], spec["names"]
+        what = ", ".join(names[:3]) + (" and %d more" % (len(names) - 3) if len(names) > 3 else "")
+        if spec["batch"]:
+            text = "%s asks for its password before it installs %s. Skip leaves out only that." % (label, what)
+        elif what:
+            text = "%s asks for its password before it installs %s." % (label, what)
+        else:
+            text = "%s on %s stopped because that machine asks for its password." % (spec["row"], label)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=24, margin_bottom=20,
+                      margin_start=24, margin_end=24)
+        title = Gtk.Label(label="Password for %s" % label, wrap=True)
+        title.add_css_class("title-2")
+        box.append(title)
+        for line in (text, "Type the password you log in to %s with. Rivet uses it for this one run and does not save it." % label):
+            box.append(Gtk.Label(label=line, wrap=True, max_width_chars=44, justify=Gtk.Justification.CENTER))
+        self.entry = Gtk.PasswordEntry(show_peek_icon=True, activates_default=False)
+        self.entry.connect("activate", lambda _e: self.press("ok"))
+        self.entry.connect("changed", lambda _e: self._sync())
+        box.append(self.entry)
+        self.note = Gtk.Label(wrap=True, max_width_chars=44, visible=False, justify=Gtk.Justification.CENTER)
+        self.spin = Gtk.Spinner(visible=False)
+        row = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        row.append(self.spin)
+        row.append(self.note)
+        box.append(row)
+        btns = Gtk.Box(spacing=8, homogeneous=True)
+        self.btns = {}
+        for kind, text in [("cancel", "Skip" if spec["batch"] else "Cancel")] \
+                + ([("without", "Update the rest")] if spec["rest"] and not spec["batch"] else []) \
+                + [("ok", "Continue")]:
+            b = Gtk.Button(label=text)
+            b.connect("clicked", lambda _b, k=kind: self.press(k))
+            self.btns[kind] = b
+            btns.append(b)
+        self.btns["ok"].add_css_class("suggested-action")
+        box.append(btns)
+        if HAVE_ADW and hasattr(Adw, "Dialog"):
+            self.dlg = Adw.Dialog(title="Password for %s" % label, content_width=420)
+            self.dlg.set_child(box)
+            self.dlg.set_can_close(True)
+            self.dlg.connect("closed", lambda _d: self._closed())
+            self.dlg.set_focus(self.entry)
+            self.dlg.present(win)
+        else:  # pragma: no cover - no libadwaita
+            self.dlg = Gtk.Window(title="Rivet", transient_for=win, modal=True, resizable=False)
+            self.dlg.set_child(box)
+            self.dlg.connect("close-request", lambda _d: (self._closed(), False)[1])
+            self.dlg.present()
+        self.entry.grab_focus()
+        self._sync()
+
+    def _sync(self):
+        self.btns["ok"].set_sensitive(not self.checking and bool(self.entry.get_text()))
+
+    def _say(self, text, bad=False):
+        self.note.set_label(text)
+        self.note.set_visible(bool(text))
+        (self.note.add_css_class if bad else self.note.remove_css_class)("error")
+
+    def press(self, kind):
+        if not self.open or self.checking or (kind == "ok" and not self.entry.get_text()):
+            return
+        if kind == "ok":
+            self.answer("ok", self.entry.get_text())
+        else:
+            self.answer(kind)
+
+    def _lock(self, on):
+        self.checking = on
+        self.spin.set_visible(on)
+        self.spin.set_spinning(on)
+        self.entry.set_sensitive(not on)
+        for b in self.btns.values():
+            b.set_sensitive(not on)
+        if hasattr(self.dlg, "set_can_close"):
+            self.dlg.set_can_close(not on)          # the check ends by itself, within half a minute
+        self._sync()
+
+    def busy(self, text):
+        self._say(text)
+        self._lock(True)
+
+    def again(self, text):
+        self._lock(False)
+        self.entry.set_text("")
+        self._say(text, bad=True)
+        self.entry.grab_focus()
+
+    def close(self):
+        if not self.open:
+            return
+        self.open = False
+        self.entry.set_text("")
+        if self.gone:
+            return
+        if hasattr(self.dlg, "force_close"):
+            self.dlg.force_close()
+        else:  # pragma: no cover
+            self.dlg.destroy()
+
+    def _closed(self):
+        """Escape, or the window manager: the same as Cancel."""
+        if self.open:
+            self.gone = True
+            self.answer("cancel")
+
+
 class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
     def __init__(self, demo=False):
         # QA only: a driver instance must not hand itself over to an already-running
@@ -2130,6 +2451,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
 
         self.bridge = Bridge(self.push, confirm=self.confirm, demo=self.demo)
         self.bridge.on_busy_changed = self._on_busy_changed
+        self.bridge.ask_password = self._ask_password
         self.bridge.start_monitor()
         if HAVE_ADW:
             self._apply_adw_scheme(self.bridge.settings.get("theme", "system"))
@@ -2229,7 +2551,44 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
             log("qa: focus")
             self._recheck_steam()
             return
+        if msg.get("cmd") == "qaPassword" and os.environ.get("RIVET_QA_JS"):
+            # QA only (never without a driver script): type into the native box and press a button of it
+            box = getattr(self, "_pw_box", None)
+            log("qa: password box: %s%s" % (msg.get("press"), "" if box and box.open else " (no box is open)"))
+            if box and box.open:
+                box.entry.set_text(str(msg.get("text") or ""))
+                box.press(str(msg.get("press") or "ok"))
+            return
+        if msg.get("cmd") == "qaWindow":
+            self._qa_window(str(msg.get("name") or "window"))
+            return
         self.bridge.handle(raw)
+
+    def _ask_password(self, spec, answer):
+        self._pw_box = PasswordBox(self.win, spec, answer)
+        return self._pw_box
+
+    def _qa_window(self, name, tries=40):
+        """QA only: PNG of the whole window with what GTK draws over the page (the password box)."""
+        outdir = os.environ.get("RIVET_QA_SHOTS")
+        if not (outdir and os.environ.get("RIVET_QA_JS")):
+            return
+        path = os.path.join(outdir, re.sub(r"[^A-Za-z0-9_.-]", "_", name) + ".png")
+        try:
+            w, h = self.win.get_width(), self.win.get_height()
+            snap = Gtk.Snapshot()
+            Gtk.WidgetPaintable.new(self.win).snapshot(snap, w, h)
+            node = snap.to_node()
+            if node is None and tries:              # between two frames there is nothing to draw yet
+                self.win.queue_draw()
+                GLib.timeout_add(25, lambda: (self._qa_window(name, tries - 1), False)[1])
+                return
+            self.win.get_renderer().render_texture(node, None).save_to_png(path)
+            box = getattr(self, "_pw_box", None)
+            log("qa window: %s (password box: %s)" % (path, "open, says: %s" % (box.note.get_label() or "nothing")
+                                                      if box and box.open else "closed"))
+        except Exception as exc:
+            log("qa window failed: %r" % exc)
 
     def _qa_shot(self, name):
         """QA only (RIVET_QA_JS + RIVET_QA_SHOTS=<dir>): PNG of the real WebKit view."""

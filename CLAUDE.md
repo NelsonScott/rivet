@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 449 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 497 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -175,4 +175,11 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   records nothing; a run where nothing went in and the tool failed records only "Homebrew disabled
   it" / "its installer asks for the Mac's password". By hand, run a test module only with scratch
   `RIVET_STATE_DIR` AND `RIVET_CONFIG_DIR`: `test_abuse` otherwise opens the real machines.json.
+- That machine's password (2026-12-27 h, `backend/machines_password.py`): a step that needs root on
+  another machine asks for its password in a native GTK box (`PasswordBox`, never the page), sends it
+  over stdin only (`rivet-apply --password-stdin`, ssh's stdin, a FIFO for `sudo -A`), tries it once
+  first and forgets it. Packages that only wanted the password are `password: true`, not `stuck`. A new
+  write step gets it by running through `machines_apply.remote()` and ending with `needs_password: true`.
+  QA: `test_machines_password` (canary scan, line pins), selftest "machine password", e2e
+  `other-machines-password`.
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

@@ -67,6 +67,179 @@ def wait_for(pred, timeout_ms=4000):
         GLib.Source.remove(i) if GLib.MainContext.default().find_source_by_id(i) else None
 
 
+def machine_password(rows, core, mapt):
+    """The password of another machine (2026-12-27 h): the bridge asks in a native box (faked here),
+    has it checked once, gives it to rivet-apply's stdin, and forgets it."""
+    print("\nother machines: a step that needs that machine's password:")
+    canary, keep = "c4nary-selftest 'x'", os.environ.get("RIVET_APPLY_CMD")
+    fake, calls_log = os.path.join(TMP, "fake-pw.py"), os.path.join(TMP, "pw-calls.log")
+    with open(fake, "w") as fh:
+        fh.write("import hashlib, json, os, sys\n"
+                 "a = sys.argv[1:]\n"
+                 "pw = sys.stdin.readline().rstrip('\\n') if '--password-stdin' in a else None\n"
+                 "rest = sys.stdin.read() if pw is not None else ''\n"
+                 "right = pw is not None and hashlib.sha256(pw.encode()).hexdigest() == %r\n"
+                 "word = '' if pw is None else ' right' if right and not rest else ' wrong'\n"
+                 "open(%r, 'a').write(' '.join(a) + word + '\\n')\n"
+                 "ev = lambda **k: print(json.dumps(dict({'ts': None, 'pct': None, 'msg': None, 'log': None}, **k)), flush=True)\n"
+                 "if a[0] == '--check-password':\n"
+                 "    how = os.environ.get('FAKE_PW_CHECK') or ('ok' if right else 'wrong')\n"
+                 "    ev(step='done', status='ok' if how == 'ok' else 'fail', summary='check says ' + how, other={'id': a[1], 'result': 'password', 'password': how})\n"
+                 "    sys.exit(0 if how == 'ok' else 1)\n"
+                 "if a[0] in ('--other-remove', '--other-fix') and pw is None:\n"
+                 "    ev(step='done', status='fail', summary='it wants the password', other={'id': a[1], 'result': 'needs_you', 'item': {'id': a[1], 'last_run': {'needs_password': True}}})\n"
+                 "    sys.exit(1)\n"
+                 "ev(step='done', status='ok', summary='done', other={'id': a[1], 'result': 'updated', 'item': None})\n"
+                 % (__import__("hashlib").sha256(canary.encode()).hexdigest(), calls_log))
+    os.environ["RIVET_APPLY_CMD"] = "%s %s" % (sys.executable, fake)
+    mpw = {"id": "machine:laptop:brew", "source": "machine", "name": "Homebrew", "machine": "laptop", "machine_label": "MacBook",
+           "status": "ok", "severity": "patch", "action": "update", "confirm": False, "password": {"names": ["maccy"], "only": True}}
+    mixed = dict(mpw, id="machine:nas:apt", machine="nas", machine_label="NAS", password={"names": ["curl"], "only": False})
+    gone = dict(mpw, id="machine:laptop:rar", action=None, password=None)
+
+    class Box:
+        """What PasswordBox is to the bridge; `script` = the answers it gives, one per question."""
+        made = []
+
+        def __init__(self, spec, answer):
+            self.spec, self.answer, self.said, self.closed = spec, answer, [], 0
+            Box.made.append(self)
+            self.next()
+
+        def next(self):
+            kind, pw = Box.script.pop(0)
+            GLib.idle_add(lambda: (self.answer(kind, pw) if pw is not None else self.answer(kind), False)[1])
+
+        def busy(self, text):
+            self.said.append(text)
+
+        def again(self, text):
+            self.said.append(text)
+            self.next()
+
+        def close(self):
+            self.closed += 1
+
+    def fresh(script, items):
+        U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0}, "elsewhere": {"items": items}})
+        open(calls_log, "w").close()
+        out, Box.made, Box.script = [], [], list(script)
+        b = U.Bridge(out.append)
+        b.ask_password = Box
+        return b, out
+    calls = lambda: [c for c in open(calls_log).read().split("\n") if c]
+    dones = lambda out: [m["event"] for m in out if m.get("type") == "other" and m["event"].get("step") == "done"]
+    ends = lambda b, out, n=1: wait_for(lambda: len(dones(out)) >= n and not b.applying, 6000)
+    RIGHT, WRONG = ("ok", canary), ("ok", "n0t-it")
+    everything = []
+
+    b, out = fresh([RIGHT], [mpw])
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": mpw["id"]}))
+    check(not b.applying and calls() == [], "Update opens the box first, nothing has started")
+    ends(b, out)
+    check(calls() == ["--check-password machine:laptop:brew --password-stdin right", "--other-update machine:laptop:brew --password-stdin right"],
+          "checked once, then the run gets it on stdin, never as an argument (%s)" % calls())
+    check(Box.made[0].spec["label"] == "MacBook" and Box.made[0].spec["names"] == ["maccy"] and Box.made[0].closed == 1 and not b._asking,
+          "the box knew what it asks for and is closed")
+    check(canary not in repr(vars(b)) and b._pw is None, "the bridge keeps nothing of it after the run")
+    everything += out
+
+    b, out = fresh([WRONG, RIGHT], [mpw])
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": mpw["id"]}))
+    ends(b, out)
+    check([c.split()[0] + " " + c.split()[-1] for c in calls()] == ["--check-password wrong", "--check-password right", "--other-update right"]
+          and any("Wrong password. Nothing was changed. You can try once more." == s for s in Box.made[0].said) and len(Box.made) == 1,
+          "a wrong one: the same box says so and takes one more (%s)" % calls())
+    everything += out
+
+    b, out = fresh([WRONG, WRONG, RIGHT], [mpw])
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": mpw["id"]}))
+    ends(b, out)
+    check(len(calls()) == 2 and all(c.startswith("--check-password") for c in calls()) and dones(out)[0]["other"]["result"] == "failed"
+          and Box.made[0].closed == 1, "wrong twice: it stops there, nothing ran, no third attempt")
+    everything += out
+
+    os.environ["FAKE_PW_CHECK"] = "denied"
+    b, out = fresh([RIGHT, RIGHT], [mpw])
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": mpw["id"]}))
+    ends(b, out)
+    check(len(calls()) == 1 and dones(out)[0]["summary"] == "check says denied", "a user who may not do that there: said at once, not asked again")
+    del os.environ["FAKE_PW_CHECK"]
+
+    b, out = fresh([("cancel", None)], [mpw])
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": mpw["id"]}))
+    ends(b, out)
+    check(calls() == [] and dones(out)[0]["other"]["result"] == "cancelled", "Cancel: nothing ran")
+
+    b, out = fresh([("without", None)], [mixed])
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": mixed["id"]}))
+    ends(b, out)
+    check(calls() == ["--other-update machine:nas:apt"] and Box.made[0].spec["rest"] is True, "Update the rest: the run goes without a password")
+
+    b, out = fresh([RIGHT], [mapt])
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": mapt["id"]}))
+    ends(b, out)
+    check(Box.made == [] and calls() == ["--other-update machine:nas:apt"], "a row that needs no password never asks")
+
+    ts = dict(mpw, id="machine:laptop:tailscale", action="turn_on")     # 2026-12-27 f; the stray field must not matter
+    b, out = fresh([RIGHT], [ts])
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": ts["id"]}))
+    ends(b, out)
+    check(Box.made == [] and calls() == ["--other-update machine:laptop:tailscale"], "a turn_on row never asks for a password")
+
+    # the seam: any machine run that ends `needs_password: true` can be run again with it, whatever its flag
+    for cmd, flag in (("otherRemove", "--other-remove"), ("otherFix", "--other-fix")):
+        b, out = fresh([RIGHT], [gone])
+        b.handle(json.dumps({"cmd": cmd, "id": gone["id"]}))
+        ends(b, out)
+        b.handle(json.dumps({"cmd": "otherPassword", "id": gone["id"]}))
+        ends(b, out, 2)
+        check(calls() == [flag + " machine:laptop:rar", "--check-password machine:laptop:rar --password-stdin right", flag + " machine:laptop:rar --password-stdin right"],
+              "%s that stopped on the password runs again with it (%s)" % (cmd, calls()))
+        n = len(calls())
+        b.handle(json.dumps({"cmd": "otherPassword", "id": gone["id"]}))
+        check(len(calls()) == n and dones(out)[-1]["other"]["result"] == "refused", "and only when a run asked for it")
+        everything += out
+
+    # Update now: asked once per machine, up front; Skip leaves out only what needs it
+    local = next(r for r in rows if r["id"] == "npm:a")
+    second = dict(mpw, id="machine:laptop:other")
+    b, out = fresh([RIGHT, ("cancel", None)], [local, core, mpw, second, mixed])
+    ids = [local["id"], mpw["id"], second["id"], mixed["id"]]
+    b.handle(json.dumps({"cmd": "machinePassword", "ids": ids}))
+    wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
+    check([x.spec["label"] for x in Box.made] == ["MacBook", "NAS"] and all(x.spec["batch"] for x in Box.made)
+          and Box.made[0].spec["names"] == ["maccy", "maccy"], "one box per machine, before anything runs")
+    check([m for m in out if m.get("type") == "password"] == [{"type": "password", "ids": ids}], "the page only hears that the asking is over")
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": ids}))
+    wait_for(lambda: any(m["event"].get("step") == "batch" for m in out if m.get("type") == "other") and not b.applying, 8000)
+    check(calls()[1:] == ["--other-update npm:a", "--other-update machine:laptop:brew --password-stdin right",
+                          "--other-update machine:laptop:other --password-stdin right", "--other-update machine:nas:apt"],
+          "the local row, both MacBook rows with the password, the NAS row without it: no second question (%s)" % calls())
+    check(len(Box.made) == 2 and b._pw is None and canary not in repr(vars(b)), "forgotten when the run is over")
+    everything += out
+    b, out = fresh([("cancel", None)], [local, mpw])
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [mpw["id"], local["id"]]}))
+    wait_for(lambda: any(m["event"].get("step") == "batch" for m in out if m.get("type") == "other") and not b.applying, 8000)
+    bt = next(m["event"]["batch"] for m in out if m.get("type") == "other" and m["event"].get("step") == "batch")
+    check(calls() == ["--other-update npm:a"] and bt["skipped"] == [mpw["id"]] and bt["ran"] == [local["id"]],
+          "skipped: only that row is left out, the rest runs (%s)" % bt)
+    b, out = fresh([RIGHT], [local, mpw])
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [mpw["id"], local["id"]]}))
+    wait_for(lambda: any(m["event"].get("step") == "batch" for m in out if m.get("type") == "other") and not b.applying, 8000)
+    check(Box.made == [] and calls() == ["--other-update npm:a"], "\"Update the safe ones\" never asks and never runs it")
+    b, out = fresh([RIGHT], [mpw])
+    b.handle(json.dumps({"cmd": "machinePassword", "ids": [mpw["id"]]}))
+    wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
+    check(b._pw == {"laptop": canary} and b._pw_tick() is False and b._pw is None, "typed, and then no run came: forgotten by the clock")
+
+    # the password is in nothing the bridge said or wrote
+    found = [f for d, _s, fs in os.walk(TMP) for f in fs if canary in open(os.path.join(d, f), errors="replace").read()]
+    check(canary not in json.dumps(everything) and "n0t-it" not in json.dumps(everything) and found == [],
+          "it is in no message to the page and in no file (%s)" % found)
+    os.environ["RIVET_APPLY_CMD"] = keep
+
+
 def check(ok, what):
     print(("  ok   " if ok else "  FAIL ") + what)
     if not ok:
@@ -1013,6 +1186,7 @@ def run():
     busy = [e for e in oevs() if e.get("step") == "done" and e.get("synthetic")]
     check(len(busy) == 1 and busy[0]["other_id"] == mbrew["id"] and busy[0]["other"]["result"] == "refused",
           "a second machine update while one runs is refused")
+    machine_password(rows, core, mapt)
     del os.environ["RIVET_COLLECT_CMD"]
     print("\nother software: a single integration install is followed by one HA restart; otherFix:")
     fake_claude = os.path.join(TMP, "claude")            # Fix it needs a claude to exist (never run here)
