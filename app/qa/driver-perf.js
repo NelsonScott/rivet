@@ -4,7 +4,11 @@
  *   render300_ms       a 300-update state pushed and laid out (median of 7)
  *   accordion300_ms    the routine accordion of that day opened (median of 7 opens)
  *   click300_ms        one checkbox click on that day, re-render included (median of 7)
- *   filter300_ms       one keystroke in the filter box on that day (median of 7), when there is one */
+ *   filter300_ms       one keystroke in the filter box on that day (median of 7), when there is one
+ * SCENARIO "scroll": puts the 300-update day up with the accordion open, says SCROLL READY and then only
+ * reports where each scroll came to rest ("scrolled=<px>"); app/qa/scroll-wheel.py turns the wheel.
+ * SCROLL_SLOW_MS (set by scripts/perf.sh from RIVET_PERF_SLOW): the same page made slow on purpose, a
+ * wheel handler that blocks that long, to prove the numbers react. */
 (function () {
   const out = (k, v) => console.log('[PERF] ' + k + '=' + v);
   const q = (s) => document.querySelector(s);
@@ -35,7 +39,15 @@
   const iv = setInterval(() => {
     if (wait > 0) { wait--; return; }
     if (Date.now() - t0 > 40000) { clearInterval(iv); console.log('[PERF] DRIVER TIMEOUT at stage ' + stage); return; }
-    if (stage === 0 && listed) {
+    if (stage === 0 && listed && SCENARIO === 'scroll') {
+      clearInterval(iv); push(day300());
+      if (!q('.routine-body') && q('.row.routine')) q('.row.routine').click();
+      let rest = null;
+      document.addEventListener('scroll', (e) => { clearTimeout(rest); rest = setTimeout(() => out('scrolled', e.target.scrollTop), 250); }, { capture: true, passive: true });
+      if (SCROLL_SLOW_MS) document.addEventListener('wheel', () => { const a = performance.now(); while (performance.now() - a < SCROLL_SLOW_MS); }, { passive: false });
+      out('rows_scroll', qa('.row').length);
+      setTimeout(() => console.log('[PERF] SCROLL READY'), 1000);
+    } else if (stage === 0 && listed) {
       out('rows_sample', qa('.row').length);
       stage = 1; wait = 5;
     } else if (stage === 1) {
