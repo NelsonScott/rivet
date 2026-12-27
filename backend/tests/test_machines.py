@@ -66,7 +66,7 @@ Software Update found the following new or updated software:
 SU_NONE = "Software Update Tool\n\nFinding available software\nNo new software available.\n"
 
 
-def mac_out(*, ts="1.90.2\nstandalone", brew=BREW, su=SU_TWO, list_age=0.5, auto="1", end=True, cut=None):
+def mac_out(*, ts="1.90.2\nstandalone\nauto=", brew=BREW, su=SU_TWO, list_age=0.5, auto="1", end=True, cut=None):
     sec = {"os": f"27.2.1\n26C80\narm64\n{int(NOW)}",
            "auto": f"AutomaticDownload=1\nAutomaticallyInstallMacOSUpdates={auto}\nCriticalUpdateInstall=1",
            "tailscale": ts}
@@ -322,8 +322,10 @@ class ReadOnly(unittest.TestCase):
     def test_copy_commands_are_built_from_the_config_only(self):
         rows, _, _ = one(MAC, mac_out(), resolve={"laptop": TAILNET_IP})
         self.assertEqual(rows["brew"]["command"], "ssh laptop /opt/homebrew/bin/brew upgrade")
-        self.assertEqual(rows["tailscale"]["command"],
-                         "ssh laptop /Applications/Tailscale.app/Contents/MacOS/Tailscale update --yes")
+        # 2026-12-27 c: the Mac app has no update command, so the row carries none
+        self.assertIsNone(rows["tailscale"]["command"])
+        for r in rows.values():
+            self.assertNotIn("Tailscale update", str(r.get("command")))
 
 
 class Mac(unittest.TestCase):
@@ -343,12 +345,38 @@ class Mac(unittest.TestCase):
         rows, _, _ = one(MAC, mac_out(), resolve={"laptop": TAILNET_IP})
         t = rows["tailscale"]
         self.assertEqual((t["installed"], t["latest"], t["severity"]), ("1.90.2", "1.90.8", "patch"))
-        self.assertEqual(t["risk"], "yellow")             # ssh rides on it
-        self.assertIn("through Tailscale", t["reason"])
+        # 2026-12-27 c: nothing to run. Green on a patch, also when ssh rides on Tailscale (a fact, no longer a colour)
+        self.assertEqual((t["risk"], t["via_tailscale"], t["self_installs"]), ("green", True, False))
+        self.assertEqual((t["command"], t["manual"]), (None, "Needs you at MacBook"))
+        self.assertEqual(t["reason"], "The Mac app has no update command. At MacBook: the Tailscale icon in the menu "
+                                      "bar, Settings, turn on Automatically install updates, or pick the update there.")
         rows, _, _ = one(MAC, mac_out(), resolve={"laptop": "laptop.lan"})
-        self.assertEqual(rows["tailscale"]["risk"], "green")
-        rows, _, _ = one(MAC, mac_out(), resolve={"laptop": "laptop.tail1234.ts.net"})
-        self.assertEqual(rows["tailscale"]["risk"], "yellow")
+        self.assertEqual((rows["tailscale"]["risk"], rows["tailscale"]["via_tailscale"]), ("green", False))
+
+    def test_tailscale_says_whether_the_app_installs_its_own_updates(self):
+        rows, _, _ = one(MAC, mac_out(ts="1.90.2\nstandalone\nauto=1"), resolve={"laptop": "laptop.lan"})
+        t = rows["tailscale"]
+        self.assertEqual((t["self_installs"], t["risk"], t["manual"], t["command"]), (True, "green", "Needs you at MacBook", None))
+        self.assertEqual(t["reason"], "Tailscale is set to install its own updates on MacBook and has not yet; "
+                                      "opening its menu there starts it.")
+        for ts in ("1.90.2\nstandalone\nauto=0", "1.90.2\nstandalone\nauto=", "1.90.2\nstandalone",       # an old read: no line
+                   "1.90.2\nstandalone\nauto=yes"):
+            rows, _, _ = one(MAC, mac_out(ts=ts), resolve={"laptop": "laptop.lan"})
+            self.assertIs(rows["tailscale"]["self_installs"], False, ts)
+            self.assertIn("has no update command", rows["tailscale"]["reason"])
+
+    def test_a_kept_tailscale_row_loses_the_command_that_never_worked(self):
+        at = M._dt.datetime.fromtimestamp(NOW - 3600).astimezone().isoformat()
+        old = {"id": "machine:laptop:tailscale", "machine": "laptop", "status": "ok", "checked_at": at,
+               "command": "ssh laptop /Applications/Tailscale.app/Contents/MacOS/Tailscale update --yes"}
+        kept = M.carried([old], {"id": "laptop", "label": "MacBook", "host": "laptop"}, NOW)
+        self.assertEqual((kept[0]["command"], kept[0]["manual"]), (None, "Needs you at MacBook"))
+
+    def test_tailscale_is_yellow_only_on_a_major_version(self):
+        rows, _, _ = one(MAC, mac_out(ts="0.98.1\nstandalone\nauto="), resolve={"laptop": "laptop.lan"})
+        self.assertEqual((rows["tailscale"]["severity"], rows["tailscale"]["risk"]), ("major", "yellow"))
+        rows, _, _ = one(MAC, mac_out(ts="1.88.0\nstandalone\nauto=1"), resolve={"laptop": TAILNET_IP})
+        self.assertEqual((rows["tailscale"]["severity"], rows["tailscale"]["risk"]), ("minor", "green"))
 
     def test_tailscale_current_app_store_or_missing_is_no_row(self):
         for ts in ("1.90.8\nstandalone", "1.90.2\nmas", ""):
@@ -641,7 +669,7 @@ class InTheDocument(unittest.TestCase):
                          [("laptop", "ok"), ("pi", "ok"), ("ghost", "unreachable")])
         by = {i["id"]: i for i in d["items"]}
         self.assertEqual(by["machine:laptop:brew"]["action"], "copy")
-        self.assertEqual(by["machine:laptop:tailscale"]["action"], "copy")
+        self.assertIsNone(by["machine:laptop:tailscale"]["action"])           # its own menu, at the Mac
         self.assertIsNone(by["machine:laptop:su-macos"]["action"])            # Needs you at the Mac
         self.assertEqual(by["machine:pi:apt"]["action"], "copy")
         self.assertIsNone(by["machine:ghost:_host"]["action"])
@@ -682,7 +710,9 @@ class InTheDocument(unittest.TestCase):
         self.assertEqual(ids, ["machine:backup-vault:_host", "machine:laptop:brew", "machine:laptop:su-command-line-tools-for-xcode",
                                "machine:laptop:su-macos", "machine:laptop:tailscale", "machine:nas:apt"])
         by = {i["id"]: i for i in first["items"]}
-        self.assertEqual(by["machine:laptop:tailscale"]["risk"], "yellow")        # `ssh -G` said a ts.net name
+        self.assertEqual(by["machine:laptop:tailscale"]["risk"], "green")         # a patch; nothing Rivet runs
+        self.assertIs(by["machine:laptop:tailscale"]["via_tailscale"], True)      # `ssh -G` said a ts.net name
+        self.assertIs(by["machine:laptop:tailscale"]["self_installs"], False)
         self.assertEqual(by["machine:laptop:brew"]["summary"], "9 packages")
         self.assertEqual(by["machine:nas:apt"]["risk"], "yellow")                 # left behind by its nightly run
         self.assertIn("ssh-copy-id backup@vault", by["machine:backup-vault:_host"]["hint"])

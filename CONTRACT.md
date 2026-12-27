@@ -1,5 +1,33 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-27 (c): Rivet never updates Tailscale on a Mac, and its row has no command.**
+> Why: the command does not exist on macOS. On a real Mac with the standalone app,
+> `Tailscale update --dry-run` answers "The 'update' command is not supported on this platform" and
+> exits 0; the app updates itself through its own menu and offers no command-line update. So the
+> Tailscale apply path of (b) was removed (not switched off): `rivet-apply --other-update
+> machine:<id>:tailscale` is `refused`, exit 2. The read-only row loses `command` (the Copy command
+> it carried since 2026-12-27 never worked), gets `manual: "Needs you at <label>"` and a new fact
+> `self_installs` (the app's own "Automatically install updates"), and is green on a patch or minor
+> and yellow only on a major version; `via_tailscale` stays as a fact and no longer sets the colour.
+> The Mac read script gained one read-only line (`defaults read io.tailscale.ipn.macsys
+> SUAutomaticallyUpdate`). Updating stays for two rows: Homebrew and apt.
+
+> **Changed 2026-12-27 (b): Other machines can be updated, switched OFF by default (all additive;
+> `backend/machines_apply.py`).** A machine entry in machines.json may carry `"apply": true` (bools
+> only; nothing else turns it on) and `"hold_when_unwell": true`; both land in
+> `elsewhere.machines[]`. With apply on, a machine that answered at this check gets `action:
+> "update"` on two rows only (three until (c) removed Tailscale the same day): Homebrew (`brew
+> upgrade` of exactly the listed packages) and apt on a box that does
+> not install them itself (`sudo -n … apt-get install --only-upgrade`). New row fields `does` (the
+> exact remote commands), `last_run` and `after_check`; `rivet-apply --other-update
+> machine:<id>:<thing>` runs it (results `updated`, `partial`, `needs_you`, `failed`, `refused`). Every
+> update is followed by a read-only look at whether things still work (`after_check`: services still
+> running, no broken links, no newly failed unit); a problem is said, never
+> repaired. macOS, Command Line Tools, a restart and every repair stay with the person at the
+> machine. Machine rows can be ticked for Update now (they run after the local rows), are never in the
+> safe set and never get Fix it. With apply off nothing changes. See "Other machines" under Other
+> software.
+
 > **Changed 2026-12-27: Other machines, read-only (all additive; `backend/machines.py`).** Other
 > software gains a source `machine`: the boxes listed in `~/.config/rivet/machines.json` are read over
 > ssh on every check (one fixed script per machine, key-based login only, no root, nothing installed).
@@ -617,7 +645,8 @@ and 12 other updates sat below the fold.
 - **Remove** (2026-11-01, supersedes "Remove?": do it like the others). See "Remove an unused add-on" below. A row that only says "nothing uses it yet"
   in `used_by` (from before (c), or an integration) without `unused: true` keeps a secondary
   **Remove in HA ↗** that opens `addon_link` (`openUrl`) and uninstalls nothing.
-- **Safe set** (UI and bridge use the same rule): `status: "ok"`, `action` `update` or
+- **Safe set** (UI and bridge use the same rule): `source` not `machine` (2026-12-27 b: another
+  machine is never swept in by "Update the safe ones"), `status: "ok"`, `action` `update` or
   `ha_install`, `confirm` false, `severity` not `major`, no `warning`, not `pulled`, `kind` not
   core/os/supervisor/firmware, AND (`severity: "patch"` OR `source: "podman"` OR (2026-11-01 c)
   `source: "ha"` with `kind` `addon`/`integration`, i.e. HA add-ons and integrations at any
@@ -817,7 +846,8 @@ never shows a digest. Per running image (`podman ps -a`, not `localhost/`):
 with **Update now**.
 - **Which rows.** Every row whose own button is **Update** / **Install in HA** has a checkbox
   (`.ew-row .cb[data-action="ew-tick"][data-id]`, the System rows' style and column): `status: "ok"`,
-  `action` `update` / `ha_install`, `kind` not os/supervisor/firmware (UI `ewTickable`, bridge
+  `action` `update` / `ha_install`, `kind` not os/supervisor/firmware (2026-12-27 b: a row of
+  another machine too, see "Other machines"; it runs after the local rows) (UI `ewTickable`, bridge
   `Bridge.other_tickable`, the same rule; HA core since the second 2026-11-10 change, see "Home
   Assistant core, investigated": ticking it opens its confirmation first). Open, Copy, runbook, Fix
   it, Remove and rebuilt rows have none; a card that has tickable rows gives the others an empty slot
@@ -998,8 +1028,10 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   On this PC it starts
   `ssh` and one GET of `https://pkgs.tailscale.com/stable/?mode=json`; nothing else.
   - `mac`: `sw_vers`; the three automatic-update keys of
-    `/Library/Preferences/com.apple.SoftwareUpdate`; `/Applications/Tailscale.app` version and whether
-    it is the standalone build (no `_MASReceipt`); `brew` (PATH, else `/opt/homebrew/bin`,
+    `/Library/Preferences/com.apple.SoftwareUpdate`; `/Applications/Tailscale.app` version, whether
+    it is the standalone build (no `_MASReceipt`) and, 2026-12-27 c, whether it installs its own
+    updates (`defaults read io.tailscale.ipn.macsys SUAutomaticallyUpdate`, printed as `auto=<value>`;
+    the line may be absent); `brew` (PATH, else `/opt/homebrew/bin`,
     `/usr/local/bin`): `brew leaves`, `brew outdated --json=v2`, and the age of its own package list
     (newest of its API cache and `FETCH_HEAD`); `softwareupdate -l`, last.
   - `debian`: `/etc/os-release`, `uname -r`, the device-tree model; `apt list --upgradable`; the
@@ -1020,19 +1052,26 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   apply `badge` (`restart | security`), `summary` (the text shown where a version would be, e.g.
   "174 packages"), `count`, `members` (`[{name, installed, latest, severity, leaf?, cask?, security?,
   core?, suite?}]`, 400 at most), `manual` (words shown where a button would be), `as_of`,
-  `self_handled`, `restart`, `via_tailscale`, `list_at`. `what` / `used_by` are written by machines.py
+  `self_handled`, `restart`, `via_tailscale`, `self_installs`, `list_at`. `what` / `used_by` are written by machines.py
   and never asked of the model (`know.needs_ai` is false for the source). `action` is `copy` (a
-  command to run yourself, e.g. `ssh laptop /opt/homebrew/bin/brew upgrade`) or null; never `update`,
-  so no row is tickable, safe or runnable. New top-level
+  command to run yourself, e.g. `ssh laptop /opt/homebrew/bin/brew upgrade`) or null; `update` only
+  on a machine whose config entry says `"apply": true` (see "Applying" below), and even then no row
+  is tickable or safe. New top-level
   `elsewhere.machines: [{id, label, kind, host, status: "ok | unreachable | failed", os, model, note,
   error, checked_at, reached_at, self_updating: {enabled, origins, reboot, reboot_time, last_run,
-  last_result} | {enabled, what}, rows, duration_ms}]`, in config order; absent when the source did
-  not run. `counts.stale` counts machine rows like any other; nothing reaches `summary`, `flags`, the
+  last_result} | {enabled, what}, rows, duration_ms, apply, hold_when_unwell}]`, in config order;
+  absent when the source did not run. `counts.stale` counts machine rows like any other; nothing reaches `summary`, `flags`, the
   notification or the top-bar badge.
 - **Rows and colours, Mac.** `tailscale` (standalone app older than the feed's `MacZipsVersion`):
-  yellow when `ssh -G <host>` resolves to a tailnet address or a `.ts.net` name ("Rivet reaches it
-  through Tailscale: if this update goes wrong, it is out of reach until someone is at it"), or on a
-  major version; else green. The App Store build, or a current one: no row; the feed unreadable: a
+  green on a patch or minor, yellow on a major version. Since 2026-12-27 c the row has no `command`
+  and no button (`action: null`, `manual: "Needs you at <label>"`): the Mac app has no update
+  command. `self_installs: true` when the read said `auto=1` (reason: "Tailscale is set to install
+  its own updates on <label> and has not yet; opening its menu there starts it."), else false
+  (`auto=0`, empty or no such line; reason: "The Mac app has no update command. At <label>: the
+  Tailscale icon in the menu bar, Settings, turn on Automatically install updates, or pick the
+  update there."). `via_tailscale` (`ssh -G <host>` resolves to a tailnet address or a `.ts.net`
+  name) is kept as a fact and no longer changes the colour. A row kept for an unreachable machine
+  from before this change loses its `command` the same way. The App Store build, or a current one: no row; the feed unreadable: a
   failed row. `su-<name>` per `softwareupdate -l` entry: red + `badge: security` when the title says
   Security (a Rapid Security Response), yellow + `badge: restart` when its action is restart, else
   green; always `manual: "Needs you at <label>"` (it asks for that machine's password; never
@@ -1067,15 +1106,119 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   (one `.ew-mem` per package, yours bold with "you installed it", "app", "security", "restart"). The
   filter also matches a member's name. A machine row whose machine is not in `elsewhere.machines`
   lands in a group "Other machines" (`m:`).
-- **Not yet.** Applying anything on another machine (`brew upgrade`, `tailscale update`, `apt-get
-  install --only-upgrade`) is a later, separate change with its own contract entry; macOS itself and
-  anything that restarts a machine will stay with the person at it.
+- **Applying** (2026-12-27 b, `backend/machines_apply.py`; OFF by default). Why: reading showed
+  what is stale; the cheap, reversible part of it should not need a terminal.
+  - **The switch.** A machine entry may carry `"apply": true`. Only the JSON boolean `true` counts
+    (`"yes"`, `1`, `"true"` are off); it lands in `elsewhere.machines[].apply`. Nothing else turns it
+    on: no setting, no bridge command, no environment variable. Off = everything above, unchanged.
+  - **Which rows get `action: "update"`.** Only with apply on, on a row with `status: "ok"` and no
+    `as_of` (the machine answered at THIS check), and only these two; each carries `does`, the exact
+    remote commands as a list of strings, and `confirm`:
+    - `machine:<id>:brew`: `brew upgrade -- <formulae>` and `brew upgrade --cask -- <casks>` for
+      exactly the row's `members`, by name. `confirm: true` when the row is yellow.
+    - `machine:<id>:apt` when not `self_handled`: `sudo -n env DEBIAN_FRONTEND=noninteractive apt-get
+      install --only-upgrade -y -- <names>` for the row's members. `confirm: true` when a `core`
+      member is among them.
+    A member name that does not match `^[A-Za-z0-9][A-Za-z0-9._+@/:-]{0,127}$` (no leading dash, no
+    shell character), or a row with more packages than `members` lists, keeps `copy`.
+  - **Never.** `tailscale` (2026-12-27 c: "<name>: the Mac app has no update command; it updates
+    from its own menu at <label>."), `su-*` rows (macOS, Command Line Tools: "Needs you at <label>"),
+    `softwareupdate`, `restart`, `self-update`, `dpkg`, `_host`, `_config`. No code path restarts or shuts down another
+    machine. `rivet-apply` ends these `refused`, exit 2, having started nothing.
+  - **`rivet-apply --other-update machine:<id>:<thing> [--confirmed]`.** Rebuilt from state.json AND
+    machines.json, never from the UI: the machine must be configured with apply on, the row's `host`
+    must equal the config entry's (the host used is the config's), the row must be one of the two
+    above, `ok`, without `as_of`, and a row with `confirm: true` needs `--confirmed`. Anything else is
+    `refused`, exit 2, nothing sent. The remote command is a fixed script per kind
+    (`machines_apply.BREW_SCRIPT`, `APT_SCRIPT`)
+    sent as `sh -c '<script>' rivet <args>` with the package names as separate, quoted arguments,
+    over the same `ssh -T -o BatchMode=yes …` line as reading. Events are the usual `step: "other"`
+    lines (the remote output streams as progress), `done.other = {id, result, item}`, and the row is
+    patched in state.json. Results: `updated` (exit 0), `partial`, `failed`, `needs_you` (exit 1),
+    `refused` (exit 2).
+    - *Unreachable before anything was sent* (the script's first line never arrived): fails at once,
+      "… nothing was changed".
+    - *Homebrew* (cap 30 min) runs with `HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1
+      NONINTERACTIVE=1` and stdin from /dev/null, so nothing can wait for a key or a password; the
+      formulae in one session, then the casks in a second one even when a formula failed. *apt* cap
+      20 min, stdin from /dev/null too.
+    - **Per package, by what the machine says afterwards.** After the run the machine is read again
+      with the collector's own read-only script (`machines.script_for`), and that answer decides,
+      not the exit code. Every member gone from the outdated list = `updated` (row `status:
+      "updated"`, `summary` "N packages updated"). Some gone, some left = `partial`: the row
+      becomes what the machine says now (the packages left, still with its Update button),
+      `last_run.note` "Updated 8 of 9 packages on MacBook. Not updated, needs you at MacBook: maccy
+      (… Operation not permitted)", each one left named with the tool's own line about it where
+      there is one (a cask macOS will not let ssh replace, an installer that wants a password, a
+      formula whose tap git could not fetch), `done.other.left` / `updated` list the names. None
+      gone = `failed` ("nothing was updated on <label>: brew exited 1 …"). No answer afterwards =
+      `failed` "could not confirm".
+    - *apt* first runs `sudo -n true`: without passwordless sudo the result is `needs_you` ("run it
+      at the machine"), nothing installed, no Fix it.
+  - **Does it still work (`after_check`).** Part of every machine update that changed something;
+    read-only commands in their own sessions (`BREW_CHECK_SCRIPT`, `APT_CHECK_SCRIPT`), a little recorded before the change and compared after it. On the row and in
+    `done.other`: `after_check: {ok, checked: [..], problems: [..], not_checked: [..], notes: [..],
+    at}`, every entry a plain phrase.
+    - Homebrew. Before: `brew services list --json` (the ones `started`) and `brew missing`. After:
+      each of those services is still `started`; `brew missing` prints nothing it did not print
+      before; `brew linkage --test` of each formula that upgraded exits 0. The whole after-look is
+      capped at 2 min (`RIVET_MACHINE_CHECK_S`): what it did not get to is `not_checked` ("broken
+      links (took too long)").
+      Two more, from the first run against a real Mac (2026-12-27 d: 174 packages, 171 went in, in
+      8 minutes): a formula brew installed but could not link, because a file that is not Homebrew's
+      sits where its command goes ("The `brew link` step did not complete successfully"), is a
+      problem: "gh was installed but is not in use: /opt/homebrew/bin/gh is in the way and is not
+      Homebrew's (brew link --overwrite gh)". It leaves the outdated list, so only brew's own words
+      during the upgrade say it. And a service whose formula was upgraded keeps running the old
+      version (brew does not restart it): a `notes` entry, "jq still runs the version from before
+      the upgrade until it is restarted (brew services restart jq)".
+    - apt. Before: `systemctl --failed --no-legend --plain`. After: `dpkg --audit` (from the
+      re-read) is empty and no unit is failed that was not failing before. A waiting restart is a
+      `notes` entry ("A restart is waiting on NAS; Rivet does not restart another machine").
+    - All fine: summary "Updated 9 packages on MacBook. Checked: 2 services still running, nothing
+      missing, no broken links." Something off: the row still ends `updated`, `after_check.ok:
+      false`, summary and `last_run.note` "Updated 9 packages on MacBook, but the Homebrew service
+      postgresql@17 is not running any more (it says error) (and 2 more, in the details)." There is
+      NO rollback, restart or repair, automatic or offered. `ok` means "no problem found" and only
+      that: a check that could not run is in `not_checked` and in the sentence ("Not checked: …"),
+      never in `checked`.
+  - **Hold while this PC is unwell.** A machine entry may carry `"hold_when_unwell": true` (bool
+    only; `elsewhere.machines[].hold_when_unwell`): for the box that watches this PC. Its Update is
+    then refused, and the page shows no Update button or checkbox and this sentence as the row's
+    hint, while `health.json` lists any check or state.json has `status: "error"`: "Not now: this PC
+    reported a problem, and <label> is set to be left alone until that is cleared". rivet-apply and
+    the page read the same two facts (`machines_apply.unwell`, `ewHeld`).
+  - **Ticked for Update now, never the safe set.** A machine row with `action: "update"` has the
+    checkbox of every other Update row (`Bridge.other_tickable`, `ewTickable`), unticked by default.
+    In a ticked batch machine rows run after every local row, one at a time, and before Home
+    Assistant core, which stays last. A row with `confirm: true` follows Home Assistant core's rule:
+    ticking it opens its confirmation first ("Tick for Update now"), and the bridge passes
+    `--confirmed` for it in the ticked batch. `source: "machine"` is never in the Safe set
+    (`Bridge.other_safe`, `ewSafe`). Fix it is not offered and `rivet-apply --other-fix` refuses a
+    machine row: no Claude run against another machine.
+  - **Privilege.** Nothing escalates on this PC. The word `sudo` exists only inside `APT_SCRIPT`'s
+    text (`test_abuse.Privilege`); `test_machines_apply.WriteCommands` pins the complete list of
+    write commands the six scripts may start (five lines) and that the three check scripts start
+    none, and `test_machines.ReadOnly` still covers the two read scripts.
+  - **UI.** **Update** on those rows (title = the commands). A row with `confirm` opens
+    `.ew-confirm.ew-machine-confirm` first: what and where, the reason line, `.cmd` with the exact
+    remote commands, **Cancel** / **Update** (sends `otherUpdate {id, confirmed: true}`). The run
+    streams in the row like any other; afterwards UPDATED with "Checked: …" in the details, a
+    yellow UPDATED and the hint "Updated, but <first problem>" when `after_check.ok` is false (the
+    rest in the details, `.ew-after`), or the failure with its log and no Fix it; `needs_you` and
+    `partial` are amber. `.ew-manual` "On hold" replaces the button of a held row.
 - QA: `backend/tests/test_machines.py` (config, the read-only audit of both scripts, the ssh command
   line, every row and colour above on canned answers, unreachable / carried rows / a week later /
   refused key / host key, one machine blowing up, and the real subprocess path through
   `backend/fixtures/fake_ssh.py`), `test_abuse.Privilege` (no escalation), e2e `other-machines`
   (fake-collect runs the real machines.py through fake_ssh.py; groups, status lines, colours, the
   Homebrew details, the filter, the strip, no Update anywhere, light + dark).
+  `backend/tests/test_machines_apply.py` (the switch, which rows, every refusal, every outcome through
+  the real subprocess path and a fake_ssh.py that keeps state, per-package outcomes, every
+  after-check and what it says when it could not run, the write-command pin), selftest "other
+  machines", e2e `other-machines-apply` (apply on for the fake laptop: Update buttons and
+  checkboxes, the confirmation, a Homebrew run with an app macOS refuses, a held machine, an apt
+  run that leaves a failed unit; Tailscale with no Update, no Copy and no checkbox).
 
 **Shell extension.** Unchanged and must stay so: it reads `groups`/`summary`, and `elsewhere` is
 neither, so Other software can never inflate the top-bar badge. (There is no flag for counting it; one
@@ -1180,9 +1323,10 @@ only inside a Fix it session. See "Fix it on a failed row".
 `rivet-apply --other-update <ID> [--confirmed]` (2026-10-31 b)
 : Updates ONE Other-software row of state.json as the user (npm / pipx / uv / cargo /
 `podman pull`, or HA `update.install` for an add-on or HACS integration, and since 2026-11-10 for
-HA core, which needs `--confirmed`). Events with `step: "other"`, `done.other = {id, result,
-item}`; exit 0 ok, 1 failed, 2 refused. See "Other software", "Update buttons", "Home Assistant
-core, investigated".
+HA core, which needs `--confirmed`; since 2026-12-27 b a `machine:` row of a machine with
+`"apply": true`, over ssh, see "Other machines", "Applying"). Events with `step: "other"`,
+`done.other = {id, result, item}`; exit 0 ok, 1 failed, 2 refused. See "Other software", "Update
+buttons", "Home Assistant core, investigated".
 
 `rivet-apply --plan <plan.json>`
 : plan.json = `{"items": ["dnf:kernel", "flatpak:org.freedesktop.Platform/x86_64/25.08", ...]}`.
@@ -1384,7 +1528,8 @@ The UI is proto/a adapted. JS calls Python with
 `done` while anything else runs; sets `applying` while it runs; events reach the UI as
 `{"type":"other","event":<event>}`, a process that ends without `done` gets a synthetic fail,
 `--demo` without RIVET_APPLY_CMD plays a canned run and changes nothing; 2026-11-10: `confirmed:
-true` (sent after the row's confirmation) appends `--confirmed`, which HA core needs),
+true` (sent after the row's confirmation) appends `--confirmed`, which HA core needs, and since
+2026-12-27 b a machine row with `confirm: true`),
 `otherUpdateMany {ids:[...]}` (2026-10-31 c: "Update the safe ones". Runs `otherUpdate`'s exact
 path for each id in turn, the next one only after the previous process has exited; each row
 streams its own `other` events as usual. Every id is checked against the row in state.json

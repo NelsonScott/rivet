@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 384 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 437 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -119,6 +119,26 @@ idle CPU 0. The real collector is not in it (dnf5, flatpak, the network; 2.2 s t
   `brew update` when Homebrew's list is over 20 h old, or 10 min on `rivet-collect --fresh` (what the
   app's Check now runs); its exit code is ignored, the list's age is read after. Homebrew and
   apt are ONE row each with members; an unreachable machine keeps its last rows a week. Rows carry
-  `risk` + `reason`, and their action is Copy or nothing: Rivet does not change another machine yet.
+  `risk` + `reason`, and their action is Copy or nothing unless the machine has `"apply": true`.
   QA: `backend/fixtures/fake_ssh.py`, e2e `other-machines`.
+- Updating another machine (2026-12-27 b, `backend/machines_apply.py`), OFF by default: only
+  `"apply": true` (a real bool) in the machine's machines.json entry gives its Homebrew
+  and apt rows `action: "update"`. `rivet-apply --other-update machine:<id>:<thing>`
+  rebuilds everything from state.json AND machines.json (host from the config, names through one
+  strict pattern, six constant scripts with the names as quoted arguments), streams the output, then
+  reads the machine again with the collector's script and judges per package by that. macOS, a
+  restart, a release upgrade, dpkg repair and anything that reboots are refused (exit 2, nothing
+  sent); `test_machines_apply.WriteCommands` pins every write line. apt needs passwordless sudo on
+  the other box (`needs_you` otherwise); nothing on this PC escalates (`test_abuse.Privilege`).
+  Tailscale is never updated (2026-12-27 c): on macOS `Tailscale update` answers "not supported on
+  this platform" and exits 0, so that path was removed, `plan()` refuses the row, and the read-only
+  row has no command: `manual` "Needs you at <label>", `self_installs` from one `defaults read`,
+  green unless a major version. After every update a
+  read-only check (`after_check`: services still started, nothing missing, no broken links /
+  dpkg consistent, no newly failed unit): a problem makes the row "Updated, but
+  ..." in yellow and nothing is repaired or rolled back. `"hold_when_unwell": true` refuses while
+  health.json lists a check or the last state.json is an error. Rows can be ticked for Update now
+  (after the local rows, before HA core) and are never in the safe set; Fix it is not offered.
+  QA: `fake_ssh.py` stories (`FAKE_SSH_BREW` / `_TS` / `_APT` / `_AFTER`), selftest "other machines",
+  e2e `other-machines-apply`.
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

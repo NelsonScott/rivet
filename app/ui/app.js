@@ -889,8 +889,11 @@
   function ewBusy() { return !!(ewRunning() || state.ewBatch || state.ewHaRestart); }
   const EW_FAILED = ['failed', 'fix_failed'];      // update failures; a failed Remove keeps its HA link
   // a row whose last run failed (and is not running now) can ask Claude to fix it (otherFix)
-  function ewNeedsYou(it) { return (it.last_run || {}).result === 'needs_you'; }
-  function ewFixable(it) { return EW_FAILED.includes((it.last_run || {}).result) && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running'); }
+  // 2026-12-27 b: `partial` (another machine: some packages went in, the rest need you there) reads the same way
+  function ewNeedsYou(it) { return /^(needs_you|partial)$/.test((it.last_run || {}).result || ''); }
+  function ewRunFailed(it) { return EW_FAILED.includes((it.last_run || {}).result) && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running'); }
+  // never for a row of another machine (2026-12-27 b): no Claude run against it
+  function ewFixable(it) { return ewRunFailed(it) && it.source !== 'machine'; }
   // Fix it needs the Claude Code CLI (2026-11-01 abuse pass): without it the button is a quiet note
   const NO_CLAUDE_TITLE = 'Fix it asks Claude Code to look into a failure. Install Claude Code (claude.com/claude-code), run claude once to log in, then reopen Rivet.';
   function noClaude() { return state.caps.claude === false; }
@@ -901,6 +904,19 @@
   // A machine row whose machine is not listed (an older state.json, the config row) lands in "Other machines".
   function ewMachines() { const e = elsewhere(); return (e && Array.isArray(e.machines)) ? e.machines : []; }
   function ewMachine(it) { return it.source === 'machine'; }
+  // Updating another machine (2026-12-27 b, CONTRACT.md "Applying"). A machine whose entry says
+  // hold_when_unwell is left alone while this PC reports a problem: the same two facts
+  // rivet-apply reads (machines_apply.unwell), so the page offers nothing it would refuse.
+  function ewUnwell() { return ((state.health || {}).checks || []).length > 0 || !!(state.doc && state.doc.status === 'error'); }
+  function ewHeld(it) {
+    if (!it || !ewMachine(it) || it.action !== 'update' || it.status !== 'ok') return null;
+    const m = ewMachines().find(x => x.id === it.machine);
+    return m && m.hold_when_unwell === true && ewUnwell()
+      ? `Not now: this PC reported a problem, and ${m.label || it.machine_label || 'that machine'} is set to be left alone until that is cleared` : null;
+  }
+  // a machine row that asks before it runs (and, like HA core, before it is ticked)
+  function ewMachineAsks(it) { return !!it && ewMachine(it) && it.action === 'update' && it.confirm === true; }
+  function ewAfterOff(it) { return !!it && ewMachine(it) && !!it.after_check && it.after_check.ok === false; }
   function ewGroups() {
     const ms = ewMachines();
     const stray = ewItems().some(i => ewMachine(i) && !ms.some(m => m.id === i.machine));
@@ -940,7 +956,7 @@
   // 2026-11-01: Home Assistant add-ons and integrations at any non-major bump too (a major
   // still asks in its own row); an integration makes Home Assistant restart ONCE at the end.
   function ewSafe(it) {
-    return it.status === 'ok' && (it.action === 'update' || it.action === 'ha_install') && !it.confirm
+    return !ewMachine(it) && it.status === 'ok' && (it.action === 'update' || it.action === 'ha_install') && !it.confirm
       && it.severity !== 'major' && !it.warning && !it.pulled && !/^(core|os|supervisor|firmware)$/.test(it.kind || '')
       && (it.severity === 'patch' || it.source === 'podman' || (it.source === 'ha' && /^(addon|integration)$/.test(it.kind || '')));
   }
@@ -949,14 +965,18 @@
   // ever ticks one: only a click on its checkbox does, so a major version is never swept in.
   // HA core (2026-11-10) is tickable too, after its own confirmation (ew-tick opens it), and runs last.
   function ewTickable(it) {
-    return !!it && it.status === 'ok' && (it.action === 'update' || it.action === 'ha_install') && !/^(os|supervisor|firmware)$/.test(it.kind || '');
+    return !!it && it.status === 'ok' && (it.action === 'update' || it.action === 'ha_install') && !/^(os|supervisor|firmware)$/.test(it.kind || '') && !ewHeld(it);
   }
   function ewCore(it) { return !!it && it.source === 'ha' && it.kind === 'core'; }
   function ewItemById(id) { return ewItems().find(i => i.id === id) || null; }
   function ewTickedIds() { return [...state.ewTicked].filter(id => ewTickable(ewItemById(id))); }
   // the ticked rows through otherUpdateMany (no confirmation: ticking was it); rows stream as in a bulk run.
   // Home Assistant core goes last (the bridge orders it the same way): it restarts Home Assistant.
-  function ewCoreLast(ids) { return ids.filter(id => !ewCore(ewItemById(id))).concat(ids.filter(id => ewCore(ewItemById(id)))); }
+  // 2026-12-27 b: rows of other machines after every local row, still before core
+  function ewCoreLast(ids) {
+    const rank = (id) => { const it = ewItemById(id); return ewCore(it) ? 2 : it && ewMachine(it) ? 1 : 0; };
+    return ids.map((id, i) => [id, i]).sort((a, b) => (rank(a[0]) - rank(b[0])) || (a[1] - b[1])).map(p => p[0]);
+  }
   function ewStartTicked(ids) {
     ids = ewCoreLast(ids);
     ids.forEach(id => { delete state.ewRuns[id]; });
@@ -994,6 +1014,7 @@
   // "1.4.0 → 1.34.0" with the bumped tail (from the first differing component) emphasised
   function ewVersion(it) {
     if (it.status === 'updated' && it.pulled) return `<span class="bump patch">${esc(String(it.latest || '').replace(/^sha256:/, ''))}</span> pulled`;
+    if (it.status === 'updated' && ewMachine(it) && !it.installed) return esc(it.summary || 'updated');
     if (it.status === 'updated') return `now <span class="bump patch">${esc(String(it.installed || it.latest || '').replace(/^sha256:/, ''))}</span>`;
     const asof = ewMachine(it) && it.as_of ? `<span class="ew-asof" title="This machine did not answer at the last check; this is what it had then.">as of ${esc(ewWhen(it.as_of))}</span>` : '';
     if (ewMachine(it) && it.status === 'ok' && !it.latest) return esc(it.summary || '') + asof;
@@ -1019,6 +1040,7 @@
         : it.severity in EW_BADGE && it.severity !== 'unknown' ? EW_BADGE[it.severity][1] : it.risk === 'red' ? 'NEEDS A LOOK' : 'NEW VERSION';
       return `<span class="badge ${cls}" data-risk="${esc(it.risk || '')}" title="${esc({ green: 'Green: routine', yellow: 'Yellow: look before you do it', red: 'Red: needs attention' }[it.risk] || '')}">${text}</span>`;
     }
+    if (it.status === 'updated' && ewAfterOff(it)) return `<span class="badge minor" title="Updated, but something is off afterwards. See the details.">UPDATED</span>`;
     if (it.status === 'updated') return `<span class="badge patch">${it.pulled ? 'PULLED' : 'UPDATED'}</span>`;
     const cc = ewCore(it) && it.core_check;
     if (cc) {        // HA core (2026-11-10): the step in code (PATCH / MONTHLY), the colour from the check
@@ -1036,7 +1058,11 @@
     // 2026-12-13: waiting on the user in Home Assistant (HACS's one-time warning): amber, no Fix it
     if (ewNeedsYou(it) && !state.ewRuns[it.id]) return ['warn', it.last_run.note || 'Home Assistant is waiting for you.'];
     if (ewFixable(it) && !state.ewRuns[it.id]) return ['bad', (it.last_run.note || 'The last update failed.').replace(/^(Not fixed: )?/, it.last_run.result === 'fix_failed' ? 'Not fixed: ' : '')];
+    // another machine (2026-12-27 b): updated but something is off afterwards; a failed run (no Fix it); on hold
+    if (it.status === 'updated' && ewAfterOff(it)) return ['warn', 'Updated, but ' + ((it.after_check.problems || [])[0] || 'something is off afterwards') + '.'];
+    if (ewMachine(it) && ewRunFailed(it) && !state.ewRuns[it.id]) return ['bad', it.last_run.note || 'The last update failed.'];
     if (it.status === 'updated' || it.status === 'rebuilt') return null;
+    if (ewHeld(it)) return ['warn', ewHeld(it)];
     if (ewMachine(it)) return it.reason ? [it.risk === 'red' ? 'bad' : '', it.reason] : null;
     // HA core (2026-11-10): the release-notes verdict, red when it touches something in use
     if (ewCore(it) && it.core_check && it.action === 'ha_install') {
@@ -1055,12 +1081,15 @@
   function ewDoes(it) {
     if (it.action === 'ha_install' && ewCore(it)) return `Home Assistant: check_config, then update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ' (no backup: this Home Assistant cannot take one with the update)'}, then wait while it restarts (up to 30 min)`;
     if (it.action === 'ha_install') return `Home Assistant: update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ''}${ewIntegration(it) ? ', then one Home Assistant restart to load it' : ''}`;
+    // another machine: the exact remote commands, as rivet-apply rebuilds them (machines_apply.plan)
+    if (ewMachine(it) && it.action === 'update') return (it.does || []).map(c => `${it.host || 'ssh'} $ ${c}`).join('\n');
     return it.command ? '$ ' + it.command : '';
   }
   function ewButton(it) {
     const why = ewBusy() ? ' disabled title="Another update is running"' : '';
     switch (it.action) {
-      case 'update': return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>Update</button>`;
+      case 'update': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
+        return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>Update</button>`;
       case 'ha_install': return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>Install in HA</button>`;
       case 'copy': return it.command ? `<button class="btn small ew-copy" data-action="ew-copy" data-text="${esc(it.command)}" title="Copy: ${esc(it.command)}" aria-label="Copy the command">${svgCopy}Copy</button>` : '';
       case 'open': return it.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(it.link)}" title="${esc(it.link)}">${it.source === 'ha' ? 'Open in HA' : 'Open'} ↗</button>` : '';
@@ -1122,12 +1151,13 @@
     const restart = r.restart ? `<button class="btn small ew-copy" data-action="ew-copy" data-text="${esc(r.restart)}" title="Copy: ${esc(r.restart)}">${svgCopy}Copy restart</button>` : '';
     const ha = r.kind === 'remove' && !r.ok && (r.link || ewRemoveLink(it));
     const fallback = ha ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(ha)}" title="${esc(ha)}">Open in Home Assistant ↗</button>` : '';
-    const needs = r.result === 'needs_you';      // waiting on the user in HA: amber, its page, no Fix it
+    // waiting on the user (in HA, or at another machine; an update that left something off): amber, no Fix it
+    const needs = r.result === 'needs_you' || r.result === 'partial' || (r.ok && ewAfterOff(it));
     const hacs = needs && r.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(r.link)}" title="${esc(r.link)}">Open HACS ↗</button>` : '';
-    const fixable = !r.ok && !needs && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove';
+    const fixable = !r.ok && !needs && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove' && !ewMachine(it);
     const fix = fixable && noClaude() ? noClaudeNote('small') : fixable ? `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ' title="Claude looks into it (state and logs), retries once, restarts Home Assistant only if a restart is pending"'}>${r.kind === 'fix' ? 'Try again' : 'Fix it'}</button>` : '';
     const skipped = r.result === 'skipped';       // nothing ran (HA went away mid-bulk): neutral, not red
-    return `<div class="ew-run ${skipped ? 'skipped' : r.ok ? 'ok' : needs ? 'needs' : 'fail'}${r.kind === 'fix' ? ' fix' : ''}" data-id="${esc(it.id)}"><div class="st">${skipped ? '–' : r.ok ? '✓' : needs ? '⚠' : '✕'} ${esc(r.summary || (r.ok ? 'Done.' : 'It did not work.'))}${restart}${fallback}${hacs}${fix}
+    return `<div class="ew-run ${skipped ? 'skipped' : needs ? 'needs' : r.ok ? 'ok' : 'fail'}${r.kind === 'fix' ? ' fix' : ''}" data-id="${esc(it.id)}"><div class="st">${skipped ? '–' : needs ? '⚠' : r.ok ? '✓' : '✕'} ${esc(r.summary || (r.ok ? 'Done.' : 'It did not work.'))}${restart}${fallback}${hacs}${fix}
         <button class="btn small ghost" data-action="ew-dismiss" data-id="${esc(it.id)}">Dismiss</button></div>
       ${!r.ok && !needs && lines.length ? `<pre class="ew-log mono">${lines.map(esc).join('\n')}</pre>` : ''}</div>`;
   }
@@ -1156,8 +1186,25 @@
         : `<button class="btn small ${cc.risk === 'red' ? 'danger' : 'primary'}" data-action="ew-go" data-id="${esc(it.id)}">Install and restart</button>`}</div>
     </div>`;
   }
+  // Another machine (2026-12-27 b): what runs where, why the row asks, and the exact remote commands.
+  // Also the confirmation for ticking it for Update now, like HA core's.
+  function renderEwMachineConfirm(it, tick) {
+    const where = it.machine_label || it.host || 'the other machine', thing = (it.id || '').split(':')[2];
+    const extra = thing === 'apt' ? `Runs as root on ${where}, and only if it lets its user do that without a password. Rivet never restarts ${where}; afterwards it checks for half-installed packages and newly failed services.`
+      : `Exactly these ${it.count || (it.members || []).length} packages, nothing else. Afterwards Rivet checks that the services Homebrew runs are still up and that nothing has broken links; it says what it finds and repairs nothing.`;
+    return `<div class="ew-confirm ew-machine-confirm" data-id="${esc(it.id)}">
+      <p><b>Update ${esc(it.name)} on ${esc(where)}?</b> ${esc(it.summary || (it.installed && it.latest ? it.installed + ' → ' + it.latest : ''))}, over ssh.</p>
+      ${it.reason ? `<p class="${it.risk === 'red' ? 'bad' : 'warn'}">${esc(it.reason)}</p>` : ''}
+      <p>${esc(extra)}</p>
+      <div class="cmd mono">${esc(ewDoes(it))}</div>
+      <div class="btns"><button class="btn small" data-action="ew-cancel">Cancel</button>${tick
+        ? `<button class="btn small primary" data-action="ew-tick-go" data-id="${esc(it.id)}">Tick for Update now</button>`
+        : `<button class="btn small primary" data-action="ew-go" data-id="${esc(it.id)}">Update</button>`}</div>
+    </div>`;
+  }
   function renderEwConfirm(it) {
     if (ewCore(it)) return renderEwCoreConfirm(it, state.ewConfirmTick === it.id);
+    if (ewMachine(it)) return renderEwMachineConfirm(it, state.ewConfirmTick === it.id);
     const ha = it.action === 'ha_install';
     return `<div class="ew-confirm" data-id="${esc(it.id)}">
       <p><b>Major update, ${esc(it.installed || '')} → ${esc(it.latest || '')}.</b> ${ha ? 'Home Assistant installs it on the HA VM; a major version can change how it behaves.' : 'A major version can change how it behaves.'}</p>
@@ -1219,6 +1266,17 @@
     }
     return h + '</div>';
   }
+  // what Rivet looked at after it updated another machine (after_check), and what the last run left
+  function ewAfterDetails(it) {
+    const ac = it.after_check, lr = it.last_run || {};
+    let h = '';
+    if (lr.note && /^(partial|needs_you|failed)$/.test(lr.result || '')) h += `<p class="${lr.result === 'failed' ? 'bad' : 'warn'}">${esc(lr.note)}${/[.…]$/.test(lr.note) ? '' : '.'}</p>`;
+    if (!ac) return h ? `<div class="ew-after">${h}</div>` : '';
+    const list = (cls, lbl, xs) => (xs || []).length ? `<p class="${cls}"><span class="lbl">${lbl}</span>${esc(xs.join('; '))}.</p>` : '';
+    h += list('warn', 'Off afterwards', ac.problems) + list('', 'Checked', ac.checked) + list('', 'Not checked', ac.not_checked) + (ac.notes || []).map(n => `<p>${esc(n)}.</p>`).join('');
+    if (ac.ok === false) h += '<p class="small">Rivet changed nothing else: no rollback, no restart, no repair.</p>';
+    return `<div class="ew-after ew-mach">${h}</div>`;
+  }
   function renderEwDetails(it) {
     const src = ((elsewhere() || {}).sources || []).find(s => s.id === it.source) || {};
     const used = [it.used_by, it.where ? (it.used_by ? 'in ' : '') + it.where : ''].filter(Boolean).join(' · ');
@@ -1235,13 +1293,16 @@
     if (it.source === 'podman' && it.newest_tag && it.newest_tag !== it.latest && it.status === 'ok') about += `<p class="small">Newest tag in the repo: ${esc(it.newest_tag)}.</p>`;
     if (ewCore(it) && it.core_check && it.status === 'ok') about += ewCoreDetails(it, it.core_check);
     if (ewMachine(it) && it.status === 'ok') about += ewMachineDetails(it);
+    if (ewMachine(it)) about += ewAfterDetails(it);
     if (!about) about = `<p>${esc(it.hint || 'Nothing more is known about it.')}</p>`;
     if ((it.ai || []).length) about += '<p class="small">Lines tagged AI were written by Claude (claude -p) and cached; nothing else on this box knew.</p>';
     const facts = [`${esc(src.title || it.source)}: ${esc(src.status || '?')}${src.checked != null ? `, ${src.checked} checked` : ''}`,
       it.checked_at ? `checked ${hhmm(it.checked_at)}` : '', it.kind ? `kind: ${esc(it.kind)}` : ''].filter(Boolean);
     const todo = it.status === 'rebuilt' ? 'Nothing to do: the version did not change.'
       : ewMachine(it) && it.status === 'ok' ? (it.self_handled ? 'Nothing to do: this machine installs it by itself.' : it.manual ? it.manual + '. Rivet does not do this from here.'
-        : it.command ? 'Rivet only reads other machines for now. To do it yourself, run this in a terminal:' : 'Nothing Rivet can do from here.')
+        : ewHeld(it) ? ewHeld(it) + '.'
+        : it.action === 'update' ? `Update runs this on ${it.machine_label || 'that machine'} over ssh, shows the output here, then reads the machine again and checks that things still work:`
+        : it.command ? 'Rivet only reads this machine: updating it from here is switched off ("apply": true in its machines.json entry turns it on). To do it yourself, run this in a terminal:' : 'Nothing Rivet can do from here.')
       : it.source === 'podman' && it.stateful ? (it.runbook ? `It holds data, so Rivet never updates it. Upgrade it by hand following the runbook (${it.runbook_title || 'see the link'}).` : 'It holds data, so Rivet never updates it. Upgrade it by hand (back up its data first).')
       : it.action === 'update' ? 'Update runs this as you (no root, no prompt) and shows the output here:'
       : it.action === 'ha_install' && ewCore(it) ? 'Install in HA asks first, checks the configuration, asks Home Assistant to install it (update.install), then waits while Home Assistant restarts and checks it came back on the new version:'
@@ -1252,7 +1313,7 @@
     return `<div class="expand ew-expand" data-id="${esc(it.id)}">
         <div><h4>WHAT IT IS</h4><div class="why ew-about">${about}</div></div>
         <div><h4>WHAT TO DO</h4><div class="why"><p>${esc(todo)}</p>
-          ${ewDoes(it) ? `<div class="notes">${esc(ewDoes(it))}</div>` : ''}
+          ${ewDoes(it) && !ewHeld(it) ? `<div class="notes">${esc(ewDoes(it))}</div>` : ''}
           ${it.command && it.action === 'update' ? `<p class="small"><a href="#" data-action="ew-copy" data-text="${esc(it.command)}">Copy the command</a> to run it yourself instead.</p>` : ''}</div>
           <div class="meta">${facts.map(f => `<span>${f}</span>`).join('')}${it.link ? `<a href="${esc(it.link)}" data-action="open-url" data-url="${esc(it.link)}">${esc(/\/config\/updates$/.test(it.link) ? 'open in Home Assistant ↗' : it.source === 'ha' ? 'release notes ↗' : it.source === 'podman' ? (/\/tags|tab=tags|pkgs\/container/.test(it.link) ? 'tags ↗' : 'release notes ↗') : 'project page ↗')}</a>` : ''}</div></div>
       </div>`;
@@ -1410,7 +1471,7 @@
   }
   // `confirmed`: the in-row confirmation was answered (HA core installs only with it, 2026-11-10)
   function ewStart(it, confirmed) {
-    state.ewRuns[it.id] = { id: it.id, phase: 'running', lines: [], msg: it.action === 'ha_install' ? 'Asking Home Assistant…' : 'Starting…', pct: null };
+    state.ewRuns[it.id] = { id: it.id, phase: 'running', lines: [], msg: it.action === 'ha_install' ? 'Asking Home Assistant…' : ewMachine(it) ? `Connecting to ${it.machine_label || 'the other machine'}…` : 'Starting…', pct: null };
     send(confirmed ? { cmd: 'otherUpdate', id: it.id, confirmed: true } : { cmd: 'otherUpdate', id: it.id });
   }
 
@@ -2238,7 +2299,8 @@
       if (!it || !ewTickable(it)) return;
       if (state.ewTicked.has(it.id)) { state.ewTicked.delete(it.id); return; }
       // HA core (2026-11-10): ticking it is a decision to restart Home Assistant, so it asks first
-      if (ewCore(it)) { state.ewConfirm = it.id; state.ewConfirmTick = it.id; state.ewRestartAsk = null; return; }
+      // 2026-12-27 b: the same for a row of another machine that asks before it runs
+      if (ewCore(it) || ewMachineAsks(it)) { state.ewConfirm = it.id; state.ewConfirmTick = it.id; state.ewRestartAsk = null; return; }
       state.ewTicked.add(it.id);
     },
     'ew-tick-go': (t) => {
@@ -2300,11 +2362,11 @@
     'ew-expand': (t) => { const id = t.dataset.id; state.ewOpen.has(id) ? state.ewOpen.delete(id) : state.ewOpen.add(id); },
     'ew-update': (t) => {
       const it = ewItems().find(i => i.id === t.dataset.id);
-      if (!it || ewBusy()) return;
+      if (!it || ewBusy() || ewHeld(it)) return;
       if (it.confirm || ewCore(it)) { state.ewConfirm = it.id; state.ewConfirmTick = null; return; }
       ewStart(it);
     },
-    'ew-go': (t) => { const it = ewItems().find(i => i.id === t.dataset.id); state.ewConfirm = null; state.ewConfirmTick = null; if (it && !ewBusy()) ewStart(it, true); },
+    'ew-go': (t) => { const it = ewItems().find(i => i.id === t.dataset.id); state.ewConfirm = null; state.ewConfirmTick = null; if (it && !ewBusy() && !ewHeld(it)) ewStart(it, true); },
     // "Update the safe ones (N)": confirm (the exact list) -> otherUpdateMany -> rows stream one by one
     'ew-bulk': (t) => {
       if (ewBusy()) return;

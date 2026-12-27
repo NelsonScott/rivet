@@ -842,6 +842,22 @@ class Privilege(unittest.TestCase):
             if re.search(r"\bsudo\b", ln):
                 self.assertRegex(ln, r'command=.*f"ssh \{m\[\'host\'\]\} sudo ', ln)
 
+    def test_updating_another_machine_never_escalates_on_this_pc(self):
+        """machines_apply.py (2026-12-27 b): the one escalation is on the OTHER machine, as text
+        inside APT_SCRIPT (which travels over ssh as an argument). Outside that constant the word
+        does not exist in the file, so nothing here can start it locally."""
+        src = (BACKEND / "machines_apply.py").read_text()
+        a = src.index('APT_SCRIPT = r"""')
+        b = src.index('"""', a + len('APT_SCRIPT = r"""')) + 3
+        script, rest = src[a:b], src[:a] + src[b:]
+        self.assertEqual(len(re.findall(r"\bsudo\b", script)), 2)
+        self.assertNotRegex(rest, r"\bsudo\b|\bpkexec\b|\bdoas\b|root_prefix|\bsu -")
+        # and what this PC starts is ssh (LineStream / common.run on ssh_argv), nothing else
+        starts = re.findall(r"(?:LineStream|sh_run|subprocess\.\w+)\((.{0,40})", rest)
+        self.assertTrue(starts)
+        for call in starts:
+            self.assertRegex(call, r"^(ssh_argv\(ssh,|M\.ssh_argv\(ssh,)", call)
+
     def test_dnf_asks_through_the_daemon_without_config_overrides(self):
         src = (BACKEND / "dnf5daemon.py").read_text()
         # a session config override would be a second, stranger polkit action

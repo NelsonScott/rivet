@@ -124,6 +124,9 @@ def refusal(it: dict | None, item_id: str) -> str | None:
         return f"refusing an odd row id: {item_id!r}"
     if not it:
         return f"{item_id} is not in the current list (check again first)."
+    if it.get("source") == "machine":
+        # 2026-12-27 b: no Claude run against another machine, whatever its last run says
+        return f"{it.get('name') or item_id}: Fix it does not work on another machine."
     if (it.get("last_run") or {}).get("result") not in FAILED:
         return f"{it.get('name') or item_id} has no failed run to fix."
     return None

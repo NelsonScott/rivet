@@ -15,6 +15,12 @@
  *               nothing, the first Remove fails (fake-apply's live re-check says no) with the reason
  *               and an Open in Home Assistant fallback, the second removes it and the row goes,
  *               also after the state.json push. qa-e2e.sh checks the bridge ran --other-remove.
+ *   other-machines-apply (2026-12-27 b) the same machines with "apply": true, the REAL rivet-apply through
+ *                   fixtures/fake_ssh.py: Update and a checkbox on the Mac's Homebrew row (Tailscale never: its Mac app has no update command), the
+ *                   confirmation with the exact remote commands, a Homebrew run macOS half refuses (amber,
+ *                   "needs you at MacBook"), the NAS on hold while
+ *                   this PC is unwell and, once that is fixed, an apt run that leaves a failed unit
+ *                   ("Updated, but ...", yellow, nothing repaired).
  *   other-machines (2026-12-27) Other machines, read-only: one group per machine after the built-in
  *               ones, each with its status line; rows coloured by risk with a one-line reason; Homebrew
  *               as ONE row with its packages in the details; a machine that patches itself shows
@@ -47,7 +53,7 @@
   const btnText = (id) => txt('.ew-btn .btn', row(id));
   const SEV = { major: 0, minor: 1, patch: 2, unknown: 3 };
   let wait = 0, bad = 0, sel0 = -1, count0 = ''; const t0 = Date.now();
-  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
+  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-(tick|hacore|hacs|machines-apply)/.test(SC) ? 110000 : 55000;
   const check = (cond, what) => { if (!cond) { bad++; log('CHECK FAILED: ' + what); } else log('ok: ' + what); };
   const steps = [];
   const then = (fn, w) => steps.push([fn, w || 3]);
@@ -72,15 +78,17 @@
     check(mach.filter(g => g !== 'm:').join(',') === ms.map(m => 'm:' + m.id).join(','), 'one group per machine, in the order of machines.json (' + mach + ')');
     check(qa('.ew-group:not(.machine) .ew-sub-t').filter(h => h.closest('.ew-group').dataset.group !== 'm:').every(h => /^(This PC|Home Assistant|Containers)\d+$/.test(txt('.ew-sub-t', h.parentNode))), 'each group has its sub-heading with a count');
     check(qa('.ew-group.machine').every(g => /\d+$/.test(txt('.ew-sub-t', g)) && !!g.querySelector('.ew-mnote')), 'each machine has its name, a count and a status line');
-    // read-only (2026-12-27): nothing in a machine group can be run from Rivet
-    check(qa('.ew-group[data-group^="m:"] .ew-row').every(r => !r.querySelector('.cb') && !r.querySelector('[data-action="ew-update"]') && !/^(update|ha_install)$/.test(r.dataset.act)), 'no machine row has Update, Install or a checkbox');
+    // read-only unless its machine has "apply": true (2026-12-27 b): then Update and a checkbox, never Install
+    const applies = (r) => (ms.find(m => 'm:' + m.id === r.closest('.ew-group').dataset.group) || {}).apply === true;
+    check(qa('.ew-group[data-group^="m:"] .ew-row').every(r => applies(r) ? r.dataset.act !== 'ha_install'
+      : !r.querySelector('.cb') && !r.querySelector('[data-action="ew-update"]') && !/^(update|ha_install)$/.test(r.dataset.act)), 'a machine without "apply": no Update, Install or checkbox on its rows');
     check(qa('.ew-group[data-group^="m:"] .ew-bulk').length === 0, 'no "Update the safe ones" on a machine');
     check(qa('.ew-row').length === items.length, 'one row per elsewhere item (' + qa('.ew-row').length + '/' + items.length + ')');
     check(qa('.ew-row .risk').length === 0, 'no severity dot on any Other-software row');
     check(qa('.ew-row').every(r => r.querySelectorAll('.badge').length === (r.dataset.status === 'rebuilt' ? 0 : 1)), 'every row carries exactly one badge (a rebuilt image none)');
     // 2026-11-10: a checkbox on exactly the rows with Update / Install in HA (never Open, Copy,
     // a runbook, HA OS / firmware), none ticked by default
-    const tickable = (r) => r.dataset.status === 'ok' && /^(update|ha_install)$/.test(r.dataset.act) && !/home_assistant_operating_system|firmware/.test(r.dataset.id);
+    const tickable = (r) => r.dataset.status === 'ok' && /^(update|ha_install)$/.test(r.dataset.act) && !/home_assistant_operating_system|firmware/.test(r.dataset.id) && !r.querySelector('.ew-manual');
     check(qa('.ew-row').every(r => !!r.querySelector('.cb[data-action="ew-tick"]') === tickable(r)), 'a checkbox on every Update / Install in HA row and on no other row');
     check(qa('.ew-row .cb.on').length === 0 && !st().ewTicked.size, 'no Other-software row starts ticked');
     check(qa('.ew-row').every(r => !r.querySelector('.ew-what, .ew-used')), 'what it is / used by are not in the collapsed rows');
@@ -529,6 +537,105 @@
     until(() => !q('.toast'), 'the toast clears');
   }
 
+  if (SC === 'other-machines-apply') {
+    const grp = (id) => q(`.ew-group[data-group="m:${id}"]`);
+    const BREW = 'machine:laptop:brew', TS = 'machine:laptop:tailscale', MACOS = 'machine:laptop:su-macos', APT = 'machine:nas:apt';
+    const HELD = 'Not now: this PC reported a problem, and NAS is set to be left alone until that is cleared';
+    const conf = (id) => q(`.ew-machine-confirm[data-id="${id}"]`);
+    const upd = (id) => row(id).querySelector('[data-action="ew-update"]');
+    const cb = (id) => row(id) && row(id).querySelector('.cb[data-action="ew-tick"]');
+    const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => shot(name + '-' + theme()), 8); toggleTheme(); };
+    until(() => q('.health-banner'), 'this PC reports a problem (the fake document portal)');
+    then(() => {
+      dumpRows();
+      shapeChecks(st().doc);
+      // the switch is on for the Mac: Update and a checkbox on what Rivet may run, nothing else
+      check(btnText(BREW) === 'Update', 'MacBook has "apply": Homebrew says Update');
+      check(!!cb(BREW) && !cb(BREW).classList.contains('on'), 'it can be ticked for Update now and does not start ticked');
+      // Tailscale (2026-12-27 c): the Mac app has no update command, so "apply" gives it nothing
+      check(!row(TS).querySelector('.ew-btn .btn') && !cb(TS) && !row(TS).querySelector('.ew-copy') && txt('.ew-manual', row(TS)) === 'Needs you at MacBook', 'Tailscale: no Update, no Copy, no checkbox: "Needs you at MacBook"');
+      check(txt('.ver', row(TS)) === '1.90.2 → 1.90.8' && !!row(TS).querySelector('.badge.patch'), 'Tailscale: a patch, green');
+      check(/Tailscale is set to install its own updates on MacBook and has not yet; opening its menu there starts it\./.test(txt('.ew-hint', row(TS))), 'this Mac installs Tailscale updates itself: the row says so');
+      check(!/update --yes/.test(document.body.innerHTML), 'the command that does not exist on macOS is nowhere on the page');
+      check(!row(MACOS).querySelector('.ew-btn .btn') && !cb(MACOS) && txt('.ew-manual', row(MACOS)) === 'Needs you at MacBook', 'macOS itself stays "Needs you at MacBook": no button, no checkbox');
+      check(qa('.ew-group[data-group^="m:"] .ew-bulk').length === 0, 'no "Update the safe ones" on a machine');
+      check(!grp('pi').querySelector('.ew-row'), 'the Pi patches itself: "apply" gives it nothing to run');
+      check(!grp('backup-vault').querySelector('[data-action="ew-update"]'), 'the box without "apply" has no Update');
+      // the NAS is hold_when_unwell and this PC has a health problem
+      check(txt('.ew-manual', row(APT)) === 'On hold' && !upd(APT) && !cb(APT), 'NAS apt: "On hold", no Update, no checkbox');
+      check(txt('.ew-hint', row(APT)).includes(HELD), 'its hint is the sentence rivet-apply would refuse with');
+      scrollTo(grp('laptop'), 70);
+    }, 4);
+    both('machines-apply');
+    // ticking a row that asks opens the same question as HA core's; confirmed it is ticked, then unticked again
+    then(() => cb(BREW).click(), 3);
+    then(() => {
+      const c = conf(BREW);
+      check(!!c && [...c.querySelectorAll('.btns .btn')].map(b => b.textContent).join(',') === 'Cancel,Tick for Update now', 'ticking Homebrew asks first: Cancel / Tick for Update now');
+      c.querySelector('[data-action="ew-tick-go"]').click();
+    }, 3);
+    then(() => { check(cb(BREW).classList.contains('on') && st().ewTicked.has(BREW), 'confirmed: Homebrew is ticked for Update now'); cb(BREW).click(); }, 3);
+    then(() => check(!cb(BREW).classList.contains('on') && !st().ewTicked.size, 'unticked again'), 2);
+    // Homebrew is yellow (a major jump): Update asks first, with the exact remote commands
+    then(() => upd(BREW).click(), 3);
+    then(() => {
+      const c = conf(BREW);
+      check(!!c && !runOf(BREW), 'Update on Homebrew opens a confirmation, nothing runs yet');
+      log('confirm: ' + c.innerText.replace(/\n+/g, ' | '));
+      check(/^Update Homebrew on MacBook\? 9 packages, over ssh\./.test(c.innerText), 'it says what, where and how many');
+      check(/1 major jump among the ones you installed \(ffmpeg 7 → 9\)/.test(txt('.warn', c)), 'it gives the reason the row is yellow');
+      check(c.querySelector('.cmd').textContent === 'laptop $ brew upgrade -- ffmpeg gh jq ripgrep aom x265 libpng openssl@3\nlaptop $ brew upgrade --cask -- maccy', 'the exact remote commands, the packages by name');
+      check(/checks that the services Homebrew runs are still up/.test(c.innerText) && /repairs nothing/.test(c.innerText), 'it says what is checked afterwards');
+      check([...c.querySelectorAll('.btns .btn')].map(b => b.textContent).join(',') === 'Cancel,Update', 'Cancel and Update');
+      scrollTo(row(BREW), 70);
+    }, 3);
+    both('machines-apply-confirm');
+    then(() => conf(BREW).querySelector('[data-action="ew-go"]').click(), 1);
+    until(() => runOf(BREW) && runOf(BREW).classList.contains('running') && /Pouring/.test(txt('.ew-log', runOf(BREW))), 'brew output streams into the row', () => {
+      check(qa('.ew-row [data-action="ew-update"]:not([disabled])').length === 0 || !!q('.ew-row .btn[disabled]'), 'other rows wait while it runs');
+      shot('machines-apply-running-' + theme());
+    });
+    until(() => runOf(BREW) && !runOf(BREW).classList.contains('running'), 'the Homebrew run ends', () => {
+      const r = runOf(BREW);
+      log('brew run: [' + r.className + '] ' + txt('.st', r));
+      check(r.classList.contains('needs'), 'macOS refused the app: the row ends amber, not red');
+      check(/Updated 8 of 9 packages on MacBook\. Not updated, needs you at MacBook: maccy \(.*Operation not permitted\)/.test(txt('.st', r)), '8 of 9 updated, the app named with what macOS said');
+      check(/Checked: 2 services still running, nothing missing, no broken links/.test(txt('.st', r)), 'the outcome says what was checked afterwards');
+      check(!r.querySelector('.ew-fix'), 'no Fix it on a machine row');
+      check(txt('.ver', row(BREW)) === '1 package' && btnText(BREW) === 'Update', 'the row is read again: 1 package left, Update still there');
+      scrollTo(row(BREW), 70);
+    });
+    both('machines-apply-partial');
+    then(() => runOf(BREW).querySelector('[data-action="ew-dismiss"]').click(), 3);
+    then(() => check(!runOf(BREW) && /needs you at MacBook: maccy/.test(txt('.ew-hint', row(BREW))), 'dismissed: the row keeps saying what needs you'), 2);
+    // this PC gets well again: the hold lifts
+    then(() => { lister().scrollTop = 0; q('.health-banner [data-action="health-fix"]').click(); }, 1);
+    until(() => !q('.health-banner') && row(APT) && upd(APT), 'the problem is fixed and the NAS row offers Update', () => {
+      check(!!cb(APT) && !txt('.ew-hint', row(APT)).includes(HELD), 'the hold is gone: Update, a checkbox, its own reason');
+      upd(APT).click();
+    });
+    until(() => runOf(APT) && !runOf(APT).classList.contains('running'), 'the apt run ends (no core package: it did not ask)', () => {
+      const r = runOf(APT);
+      log('apt run: [' + r.className + '] ' + txt('.st', r));
+      check(r.classList.contains('needs'), 'a unit failed afterwards: the outcome is amber');
+      check(/Updated 2 packages on NAS, but the unit docker\.service failed after the update\. Checked: the package database is consistent/.test(txt('.st', r)), 'updated, but: the failed unit, and what was checked');
+      check(txt('.badge', row(APT)) === 'UPDATED' && !!row(APT).querySelector('.badge.minor') && !upd(APT), 'the row: UPDATED in yellow, no button');
+      check(!r.querySelector('.ew-fix'), 'no Fix it: Rivet repairs nothing on another machine');
+      row(APT).click();
+    });
+    then(() => {
+      const ex = q(`.ew-expand[data-id="${APT}"]`), a = ex && ex.querySelector('.ew-after');
+      check(!!a && /Off afterwards\s*the unit docker\.service failed after the update/i.test(a.innerText) && /Checked\s*the package database is consistent/i.test(a.innerText), 'the details list what is off and what was checked');
+      check(/no rollback, no restart, no repair/.test(a ? a.innerText : ''), 'and say nothing else was changed');
+      scrollTo(row(APT), 70);
+    }, 3);
+    both('machines-apply-after-check');
+    then(() => runOf(APT).querySelector('[data-action="ew-dismiss"]').click(), 3);
+    then(() => row(APT).click(), 3);                  // close the details: an open row shows no hint
+    then(() => check(!runOf(APT) && /Updated, but the unit docker\.service failed after the update\./.test(txt('.ew-hint', row(APT))), 'dismissed: the row keeps "Updated, but ..." as its hint'), 2);
+    then(() => check(!/undefined|null|NaN/.test(grp('laptop').innerText + grp('nas').innerText), 'no stray undefined / null in the machine groups'), 1);
+  }
+
   if (SC === 'other-machines') {
     const grp = (id) => q(`.ew-group[data-group="m:${id}"]`);
     const BREW = 'machine:laptop:brew', TS = 'machine:laptop:tailscale', MACOS = 'machine:laptop:su-macos', CLT = 'machine:laptop:su-command-line-tools-for-xcode';
@@ -539,16 +646,18 @@
       // the Mac
       check(/^MacBook4$/.test(txt('.ew-sub-t', grp('laptop'))), 'MacBook: 4 things waiting');
       check(/^macOS 27\.2\.1 · macOS installs its own updates overnight$/.test(txt('.ew-mnote', grp('laptop'))), 'MacBook status line: its system and who updates it');
-      check(txt('.ver', row(TS)) === '1.90.2 → 1.90.8' && txt('.badge', row(TS)) === 'PATCH' && row(TS).querySelector('.badge.minor'), 'Tailscale: a patch, but yellow');
-      check(/reaches MacBook through Tailscale/.test(txt('.ew-hint', row(TS))), 'Tailscale says why it is yellow (ssh rides on it)');
-      check(btnText(TS) === 'Copy' && row(TS).querySelector('.ew-copy').dataset.text === 'ssh laptop /Applications/Tailscale.app/Contents/MacOS/Tailscale update --yes', 'Tailscale: Copy the command, nothing runs');
+      // Tailscale (2026-12-27 c): nothing to run or copy; the Mac app updates from its own menu
+      check(txt('.ver', row(TS)) === '1.90.2 → 1.90.8' && txt('.badge', row(TS)) === 'PATCH' && !!row(TS).querySelector('.badge.patch'), 'Tailscale: a patch, green');
+      check(/The Mac app has no update command\. At MacBook: the Tailscale icon in the menu bar, Settings, turn on Automatically install updates/.test(txt('.ew-hint', row(TS))), 'Tailscale says where to click at the Mac');
+      check(!row(TS).querySelector('.ew-btn .btn') && !row(TS).querySelector('.ew-copy') && txt('.ew-manual', row(TS)) === 'Needs you at MacBook', 'Tailscale has no button: "Needs you at MacBook"');
+      check(!/update --yes/.test(document.body.innerHTML), 'the command that does not exist on macOS is nowhere on the page');
       check(txt('.ver', row(MACOS)) === '27.2.1 → 27.3.1' && txt('.badge', row(MACOS)) === 'RESTART' && row(MACOS).querySelector('.badge.minor'), 'macOS: RESTART, yellow');
       check(txt('.ew-manual', row(MACOS)) === 'Needs you at MacBook' && !row(MACOS).querySelector('.ew-btn .btn'), 'macOS has no button: "Needs you at MacBook"');
       check(txt('.ver', row(CLT)) === '27.3' && row(CLT).querySelector('.badge.patch') && /No restart/.test(txt('.ew-hint', row(CLT))), 'Command Line Tools: green, no restart');
       check(txt('.name', row(BREW)) === 'Homebrew' && txt('.ver', row(BREW)) === '9 packages' && txt('.badge', row(BREW)) === 'UPDATES', 'Homebrew is ONE row: "9 packages"');
       check(/1 major jump among the ones you installed \(ffmpeg 7 → 9\)\. 9 behind: 4 you installed, 4 dependencies, 1 app\./.test(txt('.ew-hint', row(BREW))), 'Homebrew reason: the major jump, then the split');
       const order = [...grp('laptop').querySelectorAll('.ew-row')].map(r => (r.querySelector('.badge') || {}).dataset.risk);
-      check(order.join(',') === 'yellow,yellow,yellow,green', 'MacBook rows in risk order (' + order + ')');
+      check(order.join(',') === 'yellow,yellow,green,green', 'MacBook rows in risk order (' + order + ')');
       // the Pi looks after itself
       check(/^Pi0$/.test(txt('.ew-sub-t', grp('pi'))) && txt('.ew-mempty', grp('pi')) === 'Nothing waiting.' && !grp('pi').querySelector('.ew-row'), 'Pi: no rows, "Nothing waiting."');
       check(/^Debian 13 · Patches itself nightly \(Debian, Debian security, Raspberry Pi\), last run today \d\d:\d\d; restarts itself at 04:30 when an update asks$/.test(txt('.ew-mnote', grp('pi'))), 'Pi status line: patches itself, last run, restart rule');
@@ -575,7 +684,7 @@
       const mem = [...ex.querySelectorAll('.ew-mem')];
       check(mem.length === 9 && txt('.n', mem[0]) === 'ffmpeg' && mem[0].classList.contains('lead') && /you installed it/.test(txt('.t', mem[0])), 'its details list the 9 packages, the ones you installed first');
       check(/app/.test(mem.map(m => txt('.t', m)).join(' ')) && mem.filter(m => !m.classList.contains('lead')).length === 4, '4 dependencies are listed, quieter; the app is tagged');
-      check(/Rivet only reads other machines for now/.test(ex.innerText) && /ssh laptop \/opt\/homebrew\/bin\/brew upgrade/.test(ex.innerText), 'WHAT TO DO: read-only for now, with the command to run yourself');
+      check(/Rivet only reads this machine: updating it from here is switched off/.test(ex.innerText) && /ssh laptop \/opt\/homebrew\/bin\/brew upgrade/.test(ex.innerText), 'WHAT TO DO: read-only for now, with the command to run yourself');
       check(/Yellow/.test(txt('.ew-mach .lbl', ex)), 'the details name the colour and the reason');
       scrollTo(row(BREW), 70);
     }, 4);

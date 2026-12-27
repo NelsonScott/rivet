@@ -26,6 +26,9 @@ Rules of this file:
   one grey "unreachable" row, and its rows from the last time it answered stay, marked
   with that time (`as_of`), for a week.
 - Every row carries `risk` (green | yellow | red) and `reason`, decided here, in code.
+- Changing another machine is a separate file (machines_apply.py, 2026-12-27 b) and OFF unless
+  the machine's entry says `"apply": true`; this file only notes the switch and asks that file
+  which rows may get an Update button.
 """
 from __future__ import annotations
 
@@ -70,6 +73,7 @@ T=/Applications/Tailscale.app/Contents
 if [ -x "$T/MacOS/Tailscale" ]; then
   "$T/MacOS/Tailscale" version 2>/dev/null | head -n 1
   if [ -e "$T/_MASReceipt" ]; then echo mas; else echo standalone; fi
+  printf "auto="; defaults read io.tailscale.ipn.macsys SUAutomaticallyUpdate 2>/dev/null || echo
 fi
 s brew
 B=$(command -v brew 2>/dev/null)
@@ -169,7 +173,10 @@ def load_config(path: Path) -> tuple[list[dict], str | None]:
             continue
         seen.add(mid)
         out.append({"id": mid, "host": host, "kind": kind,
-                    "label": str(e.get("label") or host).strip()[:40] or host})
+                    "label": str(e.get("label") or host).strip()[:40] or host,
+                    # the switches are the JSON boolean true and nothing else ("yes", 1 = off)
+                    "apply": e.get("apply") is True,
+                    "hold_when_unwell": e.get("hold_when_unwell") is True})
     return out, ("; ".join(bad)[:300] if bad else None)
 
 
@@ -341,8 +348,13 @@ def rows_mac(E, ctx, m: dict, sec: dict, *, tailnet: bool, now: float) -> tuple[
             "note": ("macOS installs its own updates overnight" if auto["install"]
                      else "macOS waits for you to install its updates")}
 
-    # --- Tailscale (the standalone app; the App Store build is the App Store's to update)
+    # --- Tailscale (the standalone app; the App Store build is the App Store's to update).
+    # 2026-12-27 c: nothing can be run for it. On macOS `Tailscale update` answers "not supported
+    # on this platform" (exit 0); the app updates through its own menu. So the row has no command:
+    # it says whether the app installs its own updates ("auto=1"; the line may be absent) and where
+    # to click.
     ts = [x.strip() for x in (sec.get("tailscale") or []) if x.strip()]
+    ts_auto = next((x[5:].strip() for x in ts[2:] if x.startswith("auto=")), "") == "1"
     if len(ts) >= 2 and ts[1] == "standalone" and E.vtuple(ts[0]):
         cur = ts[0]
         try:
@@ -358,17 +370,15 @@ def rows_mac(E, ctx, m: dict, sec: dict, *, tailnet: bool, now: float) -> tuple[
         else:
             if E.is_newer(cur, latest):
                 sev = E.severity(cur, latest)
-                if tailnet:
-                    risk, why = "yellow", (f"Rivet reaches {m['label']} through Tailscale: if this update "
-                                           f"goes wrong, it is out of reach until someone is at it.")
-                elif sev == "major":
-                    risk, why = "yellow", "A major version of the VPN client."
-                else:
-                    risk, why = "green", "Connections through Tailscale drop for a few seconds while it updates."
-                rows.append(mrow(E, m, "tailscale", "Tailscale", cur, latest, risk=risk, reason=why,
+                why = (f"Tailscale is set to install its own updates on {m['label']} and has not yet; "
+                       f"opening its menu there starts it." if ts_auto else
+                       f"The Mac app has no update command. At {m['label']}: the Tailscale icon in the menu "
+                       f"bar, Settings, turn on Automatically install updates, or pick the update there.")
+                rows.append(mrow(E, m, "tailscale", "Tailscale", cur, latest,
+                                 risk="yellow" if sev == "major" else "green", reason=why,
                                  what="Mesh VPN client (the standalone Mac app, not the App Store one).",
                                  link="https://tailscale.com/changelog",
-                                 command=f"ssh {m['host']} /Applications/Tailscale.app/Contents/MacOS/Tailscale update --yes",
+                                 manual=f"Needs you at {m['label']}", self_installs=ts_auto,
                                  via_tailscale=tailnet))
 
     # --- Homebrew: ONE row, the packages are its members
@@ -720,7 +730,11 @@ def carried(prev_rows: list, m: dict, now: float) -> list:
             continue
         if age > CARRY_S or it.get("status") == "updated":
             continue
-        out.append(dict(it, as_of=as_of, machine_label=m["label"], host=m["host"]))
+        old = {k: v for k, v in it.items() if k not in ("can_update", "ask", "does")}   # no Update on old news
+        if str(it.get("id", "")).endswith(":tailscale") and old.get("command"):
+            # a row kept from before 2026-12-27 c: its Copy command never existed on macOS
+            old.update(command=None, manual=f"Needs you at {m['label']}")
+        out.append(dict(old, as_of=as_of, machine_label=m["label"], host=m["host"]))
     return out
 
 
@@ -733,7 +747,8 @@ def check_one(E, ctx, ssh: str, m: dict, prev: dict | None, now: float | None = 
     entry = {"id": m["id"], "label": m["label"], "kind": m["kind"], "host": m["host"],
              "status": "ok", "os": before.get("os"), "model": before.get("model"), "note": None,
              "error": None, "checked_at": now_iso(), "reached_at": before.get("reached_at"),
-             "self_updating": before.get("self_updating")}
+             "self_updating": before.get("self_updating"),
+             "apply": m.get("apply") is True, "hold_when_unwell": m.get("hold_when_unwell") is True}
     try:
         cp = ctx.run(ssh_argv(ssh, m["host"], script_for(m["kind"], ctx.env)), timeout=deadline)
         sec = split_sections(cp.stdout or "")
@@ -744,6 +759,9 @@ def check_one(E, ctx, ssh: str, m: dict, prev: dict | None, now: float | None = 
             else:
                 rows, info = rows_debian(E, m, sec, now=now)
             entry.update(info, reached_at=now_iso())
+            if m.get("apply") is True:
+                import machines_apply
+                machines_apply.offer(rows, m)
             if "end" not in sec:
                 entry["note"] = (entry.get("note") or "") + "; the check was cut short"
         elif status == "unreachable":

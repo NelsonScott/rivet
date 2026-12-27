@@ -1606,9 +1606,11 @@ class Bridge:
     # id, the next only after the previous rivet-apply has exited. Every id must be in the
     # safe set as state.json has it NOW; anything else is refused and skipped, never run.
     # 2026-11-01: Home Assistant add-ons and integrations join at any non-major bump; a major still asks in its own row.
+    # 2026-12-27 b: a row of another machine is never in it, whatever else it says.
     @staticmethod
     def other_safe(it):
-        return bool(it) and (it.get("status") == "ok" and it.get("action") in ("update", "ha_install")
+        return bool(it) and (it.get("source") != "machine"
+                             and it.get("status") == "ok" and it.get("action") in ("update", "ha_install")
                              and not it.get("confirm") and it.get("severity") != "major"
                              and not it.get("warning") and not it.get("pulled")
                              and it.get("kind") not in ("core", "os", "supervisor", "firmware")
@@ -1620,6 +1622,9 @@ class Bridge:
     # was the confirmation. HA OS / supervisor / firmware and Open / Copy rows still never run.
     # HA core (2026-11-10, later the same day) is tickable: it runs LAST, after the add-ons and
     # integrations and their one Home Assistant restart, with --confirmed.
+    # 2026-12-27 b: a row of another machine with an Update button is tickable like any other; it
+    # runs after every local row (one ssh run at a time) and before HA core. One that asks first
+    # (`confirm`) follows core's rule: the page asks before it ticks it, the batch passes --confirmed.
     @staticmethod
     def other_tickable(it):
         return bool(it) and (it.get("status") == "ok" and it.get("action") in ("update", "ha_install")
@@ -1628,6 +1633,10 @@ class Bridge:
     @staticmethod
     def is_core(it):
         return bool(it) and it.get("source") == "ha" and it.get("kind") == "core"
+
+    @staticmethod
+    def is_machine(it):
+        return bool(it) and it.get("source") == "machine"
 
     TICK_WAIT_MS = 30000
 
@@ -1666,8 +1675,10 @@ class Bridge:
                                       result="refused", clear=False)
         # Home Assistant core goes last: it restarts Home Assistant, so every other row (and the one
         # restart the integrations need) is done first; the order is otherwise the ticked one
-        b["queue"].sort(key=lambda rid: self.is_core(rows.get(rid)))
+        # (2026-12-27 b) and other machines go after every local row, before core
+        b["queue"].sort(key=lambda rid: 2 if self.is_core(rows.get(rid)) else 1 if self.is_machine(rows.get(rid)) else 0)
         b["core"] = [rid for rid in b["queue"] if self.is_core(rows.get(rid))]
+        b["asked"] = [rid for rid in b["queue"] if self.is_machine(rows.get(rid)) and rows[rid].get("confirm") is True]
         log("other update many%s: %d to run, %d refused" % (" (ticked)" if ticked else "", len(b["queue"]), len(b["refused"])))
         self._batch = b
         self._batch_next()
@@ -1712,7 +1723,8 @@ class Bridge:
             return False
         b["ran"].append(rid)
         # ticking HA core was its confirmation (the page asks before it ticks it); other rows need none
-        if not self.cmd_otherUpdate({"id": rid, "confirmed": b.get("ticked") is True and rid in (b.get("core") or [])}):
+        if not self.cmd_otherUpdate({"id": rid, "confirmed": b.get("ticked") is True
+                                     and rid in (b.get("core") or []) + (b.get("asked") or [])}):
             # it never started (busy, spawn error): its done is already pushed, go on
             GLib.idle_add(self._batch_next)
         return False
