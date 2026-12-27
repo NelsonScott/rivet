@@ -2,7 +2,8 @@
 # Rivet launcher: pick a renderer that actually paints on this NVIDIA/Wayland box.
 #
 # Tiers (RIVET_RENDER_TIER=n forces one; QA uses that):
-#   1  GTK and WebKit defaults (GTK's GL/Vulkan renderer, WebKit's DMA-BUF renderer)
+#   1  GTK and WebKit defaults (GTK's Vulkan renderer, WebKit's DMA-BUF renderer); with the
+#      NVIDIA driver loaded GTK's GL renderer instead, see below
 #   2  GSK_RENDERER=cairo, WebKit DMA-BUF renderer still on
 #   3  GSK_RENDERER=cairo + WEBKIT_DISABLE_DMABUF_RENDERER=1 (all-software, last resort)
 #
@@ -12,12 +13,19 @@
 # Tier 3 used to be the default; with WebKitGTK 2.54 (2026-09-26) the non-DMA-BUF path
 # stops painting most of the window once the page is taller than a few screens (only the
 # rows the pointer touches get repainted). app/qa-render.sh is the regression check.
+#
+# Why GL on NVIDIA (2026-12-27): GTK's Vulkan renderer cannot import the buffers WebKit draws into
+# there ("Vulkan driver does not support format AR24::0300000000e08014", GDK_DEBUG=dmabuf), so GTK
+# copies every frame of the whole page through main memory. At 4K and 125% that made scrolling 20
+# frames a second with more than one core busy; with GL it is 60 and a few percent. The check is
+# RIVET_TEST_GPU=1 scripts/perf.sh (scroll_fps, scroll_app_ticks). `ngl` is the name every GTK 4 knows.
 set -uo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 tier=${RIVET_RENDER_TIER:-1}
 while :; do
   case $tier in
-    1) unset GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER ;;
+    1) unset GSK_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER
+       [[ -e /proc/driver/nvidia/version ]] && export GSK_RENDERER=ngl ;;
     2) export GSK_RENDERER=cairo; unset WEBKIT_DISABLE_DMABUF_RENDERER ;;
     *) export GSK_RENDERER=cairo WEBKIT_DISABLE_DMABUF_RENDERER=1 ;;
   esac

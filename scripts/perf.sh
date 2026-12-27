@@ -16,11 +16,20 @@
 #   collect_fixture_ms rivet-collect on a fixture (Python start + rules + state.json write)
 #   steam_check_ms     the Steam-only re-check that runs on every window focus
 #   ui_bytes           app.js + style.css + index.html (parsed on every start)
+#   scroll_fps ...     a real wheel (injected into the nested shell) over a 300-update list with the
+#                      accordion open: frames shown a second, 95th percentile gap, click to first frame,
+#                      CPU ticks a second of the app and of WebKit (app/qa/scroll-wheel.py explains them)
+# Scrolling depends on the renderer. The default run (software, 1280x860) guards the page: a costly
+# style or a slow wheel handler. RIVET_TEST_GPU=1 scrolls a 2042x1680 window on a 3840x2160 monitor at
+# 125% on the graphics card, and is the only one that sees how GTK takes over WebKit's frames (the
+# 2026-12-27 lag). Compare it with a baseline saved the same way (docs/perf/baseline-gpu).
 # The real collector is not measured here: its time is dnf5, flatpak, fwupd and the network.
 #
 # Environment: RIVET_PYTHON (default /usr/bin/python3), RIVET_PERF_OUT (default a fresh directory
 # under ~/.cache/rivet-perf), RIVET_PERF_STARTS (app launches, default 5), RIVET_TEST_GPU=1 (use the
-# graphics card; the default is Mesa's software renderer, so numbers compare across machines' load).
+# graphics card; the default is Mesa's software renderer, so numbers compare across machines' load),
+# RIVET_PERF_ONLY=scroll (only the scroll part, about 40 s), RIVET_PERF_SLOW=MS (a wheel handler that
+# blocks that long: proves the scroll numbers react).
 set -u
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 PY=${RIVET_PYTHON:-/usr/bin/python3}; [ -x "$PY" ] || PY=$(command -v python3)
@@ -41,7 +50,9 @@ N=${RIVET_PERF_STARTS:-5}
 ms() { echo $(( $(date +%s%N) / 1000000 )); }
 median() { sort -n | awk '{ a[NR] = $1 } END { if (NR) print a[int((NR + 1) / 2)]; else print "null" }'; }
 
+ONLY=${RIVET_PERF_ONLY:-}
 qa_mask_services
+if [ -z "$ONLY" ]; then
 rm -f "$OUT/shell.log"
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$OUT/shell.log" 2>&1 &
 SH=$!
@@ -49,21 +60,23 @@ trap 'kill $SH 2>/dev/null' EXIT
 WD=$(qa_wait_display "$OUT/shell.log")
 [ -n "$WD" ] || { echo "no headless wayland display"; tail -5 "$OUT/shell.log"; exit 1; }
 sleep 3
+fi
 
 launch() {   # launch TAG DRIVER SCENARIO: starts the app, sets APP LOG T0
   # no RIVET_QA_SHOTS: a driver's qaShot is then a no-op, so no PNG encode lands in the CPU samples
-  local tag=$1 driver=$2 sc=$3
+  local tag=$1 driver=$2 sc=$3 updater=${4:-$APPDIR/rivet-updater}
   QAHOME=$OUT/home-$tag; rm -rf "$QAHOME"; mkdir -p "$QAHOME/fakebin" "$QAHOME/fake-steam"
   ln -sfn "$APPDIR/qa/fake-flatpak.sh" "$QAHOME/fakebin/flatpak"; touch "$QAHOME/fake-steam/steam-running"
+  [ -n "${WINSIZE:-}" ] && { mkdir -p "$QAHOME/.config/rivet"; echo "$WINSIZE" > "$QAHOME/.config/rivet/window.json"; }
   LOG=$OUT/app-$tag.log
-  { echo "const SCENARIO = \"$sc\";"; cat "$driver"; } > "$OUT/driver-$tag.js"
+  { echo "const SCENARIO = \"$sc\", SCROLL_SLOW_MS = ${RIVET_PERF_SLOW:-0};"; cat "$driver"; } > "$OUT/driver-$tag.js"
   T0=$(ms)
   env HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" WAYLAND_DISPLAY="$WD" GDK_BACKEND=wayland \
     PATH="$QAHOME/fakebin:$PATH" FAKE_STEAM_DIR="$QAHOME/fake-steam" \
     RIVET_APPLY_CMD="python3 $APPDIR/qa/fake-apply.py" RIVET_FAKE_SCENARIO="$sc" \
     RIVET_DOCTOR_CMD="python3 $APPDIR/qa/fake-doctor.py" RIVET_COLLECT_CMD="python3 $APPDIR/qa/fake-collect.py" \
-    RIVET_QA_JS="$OUT/driver-$tag.js" RIVET_NO_NOTIFY=1 \
-    "$APPDIR/rivet-updater" --demo > "$LOG" 2>&1 &
+    RIVET_QA_JS="$OUT/driver-$tag.js" RIVET_NO_NOTIFY=1 RIVET_SCROLL_APPDIR="$APPDIR" RIVET_SCROLL_LOG="$OUT/frames-$tag" \
+    "$updater" --demo > "$LOG" 2>&1 &
   APP=$!
 }
 wait_log() {  # wait_log PATTERN SECONDS: prints the ms since T0 when PATTERN showed up
@@ -83,8 +96,10 @@ tree_pss_mb() {  # Pss of a process and everything under it, in MB
   for c in $all; do awk '/^Pss:/ { print $2 }' "/proc/$c/smaps_rollup" 2>/dev/null; done | awk '{ s += $1 } END { printf "%.0f", s / 1024 }'
 }
 
+: > "$OUT/perf-lines"
+if [ -z "$ONLY" ]; then
 # ---- start-up, page work, memory, idle (N launches; the first one is the cold one)
-: > "$OUT/start_page"; : > "$OUT/start_list"; : > "$OUT/perf-lines"; : > "$OUT/rss"; : > "$OUT/idle"
+: > "$OUT/start_page"; : > "$OUT/start_list"; : > "$OUT/rss"; : > "$OUT/idle"
 for i in $(seq 1 "$N"); do
   launch "perf$i" "$APPDIR/qa/driver-perf.js" ok
   wait_log 'RIVET_QA_JS: running' 30 >> "$OUT/start_page"
@@ -130,6 +145,35 @@ for i in $(seq 1 9); do
   echo $(( $(ms) - a )) >> "$OUT/steam"
 done
 
+fi
+
+# ---- scrolling: a shell of its own with default settings (no extensions, no first-run dialog, a known
+# monitor), the real launcher, and scroll-app.py in the place of rivet_app.py
+if [ "${RIVET_TEST_GPU:-}" = 1 ]; then MON=3840x2160@60 SCALE=1.25 WINSIZE='{"width": 2042, "height": 1680}'
+else MON=1280x860@60 SCALE=1 WINSIZE='{"width": 1280, "height": 860}'; fi
+SHH=$OUT/home-shell; rm -rf "$SHH"; mkdir -p "$SHH/.config/glib-2.0/settings" "$OUT/scroll-app"
+printf "[org/gnome/shell]\nwelcome-dialog-last-shown-version='999'\n" > "$SHH/.config/glib-2.0/settings/keyfile"
+cp "$APPDIR/rivet-updater" "$OUT/scroll-app/"; ln -sfn "$APPDIR/qa/scroll-app.py" "$OUT/scroll-app/rivet_app.py"
+rm -f "$OUT/shell-scroll.log"
+env HOME="$SHH" XDG_CONFIG_HOME="$SHH/.config" XDG_DATA_HOME="$SHH/.local/share" XDG_CACHE_HOME="$SHH/.cache" GSETTINGS_BACKEND=keyfile \
+  gnome-shell --headless --wayland --no-x11 --virtual-monitor "$MON" > "$OUT/shell-scroll.log" 2>&1 &
+SH=$!
+trap 'kill $SH 2>/dev/null' EXIT
+WD=$(qa_wait_display "$OUT/shell-scroll.log")
+[ -n "$WD" ] || { echo "no headless wayland display (scroll)"; tail -5 "$OUT/shell-scroll.log"; exit 1; }
+sleep 3
+"$PY" "$APPDIR/qa/scroll-wheel.py" scale "$SCALE" && sleep 1
+launch scroll "$APPDIR/qa/driver-perf.js" scroll "$OUT/scroll-app/rivet-updater"
+if wait_log '\[PERF\] SCROLL READY' 30 > /dev/null; then
+  "$PY" "$APPDIR/qa/scroll-wheel.py" run "$OUT/frames-scroll" "$(app_py)" > "$OUT/scroll"
+  # the list must really have moved: frames of a page that stood still would look fine
+  if [ "$(grep -ao '\[PERF\] scrolled=[0-9]*' "$LOG" | sed 's/.*=//' | sort -n | tail -1)" -gt 1000 ] 2>/dev/null; then
+    cat "$OUT/scroll" >> "$OUT/perf-lines"
+  else echo "scroll: the list did not move, no numbers" >&2; fi
+else echo "scroll: the page never got ready, see $LOG" >&2; fi
+stop_app
+kill $SH 2>/dev/null; trap - EXIT
+
 "$PY" - "$OUT" "$ROOT" "$MODE" "$NAME" <<'PY'
 import json, os, statistics, subprocess, sys
 out, root, mode, name = sys.argv[1:5]
@@ -151,6 +195,7 @@ m = {
     "click300_ms": med(lines.get("click300_ms", [])), "filter300_ms": med(lines.get("filter300_ms", [])),
     "rss_mb": med(nums("rss")), "idle_ticks": med(nums("idle")), "after_run_ticks": med(nums("after")),
     "collect_fixture_ms": med(nums("collect")), "steam_check_ms": med(nums("steam")),
+    **{k: med(lines.get(k, [])) for k in ("scroll_fps", "scroll_gap_ms", "scroll_first_ms", "scroll_app_ticks", "scroll_web_ticks")},
     "ui_bytes": sum(os.path.getsize(os.path.join(root, "app/ui", f)) for f in ("app.js", "style.css", "index.html")),
 }
 try: rev = subprocess.run(["git", "-C", root, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -166,8 +211,12 @@ what = {
     "filter300_ms": "one filter keystroke (300 updates)", "rss_mb": "app + WebKit processes, Pss, list up",
     "idle_ticks": "CPU ticks in 3 s, idle window (100 = one core)", "after_run_ticks": "CPU ticks in the 8 s after a run's Done",
     "collect_fixture_ms": "rivet-collect on a fixture", "steam_check_ms": "Steam-only re-check (every window focus)",
+    "scroll_fps": "frames shown a second, steady scroll (300 updates; more is better)",
+    "scroll_gap_ms": "gap between two of those frames, 95th percentile", "scroll_first_ms": "one wheel click to the first new frame, median",
+    "scroll_app_ticks": "CPU ticks a second while scrolling, app (100 = one core)", "scroll_web_ticks": "same, WebKit's web process",
     "ui_bytes": "app.js + style.css + index.html",
 }
+if os.environ.get("RIVET_PERF_ONLY"): m = {k: v for k, v in m.items() if k.startswith("scroll_")}
 base = None
 if mode == "--compare":
     base = json.load(open(os.path.join(root, "docs/perf", name + ".json")))["metrics"]
