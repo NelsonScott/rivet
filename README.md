@@ -160,10 +160,10 @@ Optional parts, shown only when present:
   Afterwards Rivet reads the machine
   again and checks that things still work (Homebrew's services still started, no
   broken links; no half-installed package or newly
-  failed service): if something is off the row says "Updated, but ..." and changes
-  nothing more by itself. For Homebrew, **Fix it** puts it right in one click: it restarts a
+  failed service). For Homebrew it puts right what it can in the same run: it restarts a
   service that ran before, links a package that is not linked, installs a missing
-  dependency, then checks again. A stray file in the way is moved to
+  dependency, then checks again. If something is still off the row says "Updated, but ..."
+  and **Fix it** tries again, with Claude Code for what Rivet cannot do itself. A stray file in the way is moved to
   `~/moved-by-rivet/` on that machine, never deleted.
   Apple's own updates that need no restart (Command Line Tools, Safari) get
   the same Update, one at a time, with the Mac's password. macOS itself gets "Install and
@@ -171,6 +171,14 @@ Optional parts, shown only when present:
   whether the Mac came back and on which version. Rivet offers it only while the Mac is
   plugged in, and never for a new major version. Nothing else in Rivet restarts or
   shuts down another machine, and it never puts these rows in "Update the safe ones".
+
+  With `"routine": true` as well (the app asks once), Rivet does the routine part by itself after an
+  hourly check, at most once every 20 hours: updates that are all green, and packages nothing uses
+  any more. It leaves the machine alone when it runs on battery, when this PC is
+  busy updating, when anything wants a look or a password first, or while a file you name exists there
+  (`"busy_file": "~/.busy"`). It never installs macOS and never restarts anything but Homebrew services
+  that were running. What it did is listed in the app; `"routine": false` stops it.
+
   `"hold_when_unwell": true` leaves that machine alone while this PC reports a problem.
   A package Rivet could not update (it did not build, for example) is remembered and not offered
   again until a newer version appears or a month has passed; the row says why, and which ones

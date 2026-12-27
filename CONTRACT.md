@@ -1,5 +1,18 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-27 (s): routine work on another machine without a click, once its owner said yes; an
+> update puts right what it left off; "Keep it" (all additive; `backend/machines_routine.py`,
+> `machines_keep.py`, `run_lock.py`, `machines_fix.after_update`).** Why: the rows of another machine
+> asked for a click a day for things nobody ever says no to. New: `"routine": true | false` and
+> `"busy_file"` in machines.json; `elsewhere.machines[].routine` (`on | off | ask`), `.changed`,
+> `.working`; `rivet-apply --routine [id]`, started by `rivet-routine.service` after the hourly check;
+> `--machine-routine ID --on|--off`, `--machine-keep ID --package KEY`; bridge commands `machineRoutine`,
+> `machineKeep`; `machines-routine.json`, `machines-kept.json`, `run.lock` in STATE_DIR; member field
+> `kept`, row status `kept`; `fixed`, `not_fixed`, `not_removed` in `done.other`; `last_run.note` is
+> always one sentence after an update of a machine row (read `result` / `after_check.ok` for how it went, not whether
+> there is a note). This replaces "nothing is restarted or repaired by itself" in (b) and "one click, never by
+> itself" in (i). See "Routine work without a click", "Keep it" and "Part of the update" under Other machines.
+
 > **Changed 2026-12-27 (j): Rivet states its version, and offers to restart itself when newer code is
 > on disk (all additive; `backend/app_version.py`).** Why: on a git checkout new code arrives under an
 > open window, and nothing said which code that window runs. New: `--version` on `rivet-updater` and the
@@ -1507,6 +1520,57 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       `since`. The next update, Clean up or Remove adds to what is open, it does not replace it. The row
       comes back for it even when it would not be shown otherwise (nothing left but packages nobody can update). A row with updates says "Since
       the last update: ..." before its reason. No open problem, no extra ssh session.
+  - **Part of the update (2026-12-27 s, `machines_fix.after_update`).** After a Homebrew update or Clean up whose
+    after-check lists something in `after_check.fix`, Rivet's own steps (install what is missing, link,
+    restart what ran before) run at once, in the same run, then the machine is looked at again and only that
+    look counts. Never Claude, never a service that runs as root, never the machine's password, also when one
+    was typed for this run: an install that asks for it stays open and Fix it asks. No second look possible
+    (link lost): nothing is claimed, everything stays open, `not_checked` says so. `done.other.fixed` =
+    what was put right (`["restarted postgresql@17"]`), `not_fixed` = the after-check's words for what is still open;
+    the sentence reads "Updated 9 packages on MacBook, then restarted postgresql@17." with ", but ..." for the
+    rest. What is not fixed keeps `after_check`, `can_fix` and its button as before. A Remove runs no steps.
+  - **Keep it (2026-12-27 s, `machines_keep.py`).** `STATE_DIR/machines-kept.json`: `{"<machine id>": {"cask:rar":
+    {"at": iso}}}`, written by `rivet-apply --machine-keep ID --package KEY` (KEY as in Remove; only for a member with
+    `disabled` or `leftover`). Such a member gets `kept: true`, loses `remove`, and is in no count, no
+    sentence, no Clean up and no Remove, clicked or not, until its entry is deleted from the file. When only
+    kept members are left (and apply is on) the row has `status: "kept"`, `count: 0`, `action: null`, summary "N left alone": it is there
+    to be named, not to be counted. A file that cannot be read means nothing is removed at all, and it is
+    never written over. Nothing is sent to the machine.
+  - **Routine work without a click (2026-12-27 s, `machines_routine.py`).**
+    - *The answer.* `"routine": true | false` in the machine's entry; only the JSON booleans count.
+      `elsewhere.machines[].routine`: `off` (answer false, or `apply` not true), `on`, `ask` (apply true and no
+      answer yet). `rivet-apply --machine-routine ID --on | --off` writes it: tmp + rename, the
+      rest of the file, its mode and a symlink kept; `--on` is refused while `apply` is not true. Exit 2 = refused.
+    - *When.* `rivet-collect.service` has `OnSuccess=rivet-routine.service`: after an hourly check that ended well
+      `rivet-apply --routine` starts in a unit of its own, so no check waits for it. The app's own Check now does not start it.
+      `--routine ID` looks at one machine; it passes no gate.
+    - *What.* The row's own Update (`machines_apply.run`, the click's code), never `--confirmed`, never
+      with a password: the Homebrew row of a Mac or the apt row of a Debian box, with its leftovers, then
+      the after-check and "Part of the update".
+    - *It does nothing on a machine when any of these holds:* `apply` or `routine` is not true, read again right
+      before anything is sent (and nothing about the entry may have changed since the run began); the last check did not end well, did not reach it, was for another host, or is over
+      30 minutes old; `hold_when_unwell` while this PC is unwell; its last routine run started under 20 hours ago; `machines-routine.json`
+      cannot be read or has an impossible time (the clock then starts at now), or cannot be written; no Homebrew / apt row
+      with `status: "ok"` and `action: "update"`; the row is not green, or would ask first (then its leftovers wait too);
+      a package in it is a major jump of something installed on purpose, core, security, wants the password, is
+      disabled, stuck or kept; the machine is on battery or a discharging UPS, or does not say; its
+      `busy_file` exists, or is not a full path (`/...` or `~/...`); the look is cut off or the machine does not answer; another
+      rivet-apply run is alive, or the lock cannot be made; ssh is missing.
+      Packages that want the password are left out of the row's plan first, so they do not hold up the others.
+    - *The look* (`LOOK_SCRIPT`, one ssh session, read-only, audited by `test_machines.ReadOnly`): the busy file and
+      `pmset -g batt` / `/sys/class/power_supply`.
+    - *The record.* `machines-routine.json`: `{"<id>": {"started": iso, "working": {...}, "changed": [...]}}`. `started` is written
+      before the first command, so a run that dies counts. `changed: [{at, kind: "updated | removed | fixed | checked | left",
+      text}]`, newest run first, one `at` per run: today's and the last run's, clicked Update / Remove / Fix it included. `working: {text, done, of}`
+      only while the run is alive (the lock says so, not the file). Both are copied into state.json at once and by every check.
+      A failure or something left is a `left` line AND the ordinary row with its button.
+    - *Events.* As any run, with `machine` added, one `done` per machine; when nothing was done, a single
+      `done` with `routine: {ran: 0, why: [...]}` that is not in apply.log (the reasons are in collect.log). Exit 0; 2 = no such machine; 1 = Rivet itself failed.
+    - *The lock (`run_lock.py`, `STATE_DIR/run.lock`, flock).* Every other rivet-apply run holds it shared; the routine
+      holds it exclusively per machine and never waits. A click on a machine row while the routine works ends
+      `refused` ("Not now: Rivet is doing the routine things on <label> by itself..."); runs on this PC go on.
+      It lets go between two machines, where a run that waits comes first.
+      state.json is now changed under `STATE_DIR/state.lock` (`common.state_lock`) by everything that patches it.
   - **Hold while this PC is unwell.** A machine entry may carry `"hold_when_unwell": true` (bool
     only; `elsewhere.machines[].hold_when_unwell`): for the box that watches this PC. Its Update is
     then refused, and the page shows no Update button or checkbox and this sentence as the row's
@@ -1955,6 +2019,11 @@ Window: 1280x860 default, remembers size; GTK4 + WebKitGTK 6.0 via gi (`gi.requi
 Set `GSK_RENDERER=cairo` and `WEBKIT_DISABLE_DMABUF_RENDERER=1` in the launcher (WebKitGTK
 needs both on some NVIDIA setups).
 
+**Answers about another machine (2026-12-27 s).** `machineRoutine {id, on}` (`on` a bool) and `machineKeep {id, package}`
+(`id` = the machine's id, `package` = `cask:<name>` / `formula:<name>`) start `rivet-apply --machine-routine` /
+`--machine-keep`, then push a fresh `state` (held back while an update or the doctor is on screen); when it could
+not be saved an `error` comes first. Allowed during a run. Demo: an `error`, nothing saved. Restart Rivet waits for one.
+
 ## Shell extension (shell-ext/rivet@scottnelson.xyz)
 
 Reads state.json with a Gio.FileMonitor; panel indicator shows an icon + count; red dot when any
@@ -1967,6 +2036,8 @@ Metadata shell-version ["50"]. QA: headless nested shell + fixture (`shell-ext/q
 by the app rewriting a drop-in). `rivet-collect.service`: Type=oneshot, ExecStart=%h/.local/bin/rivet-collect --quiet --notify,
 TimeoutStartSec=1015 (2026-10-04, derived in the unit file; was 300, which was shorter than the
 collector's own worst case).
+`rivet-routine.service` (2026-12-27 s): Type=oneshot, `rivet-apply --routine`, started only by
+`OnSuccess=` of `rivet-collect.service`; no timer and no [Install] of its own.
 
 ## History
 
