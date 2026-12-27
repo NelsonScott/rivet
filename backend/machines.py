@@ -214,6 +214,23 @@ def names(items: list, n: int = 3) -> str:
     return ", ".join(items[:n]) + f" and {len(items) - n} more"
 
 
+def mark_stuck(m: dict, thing: str, members: list, now: float) -> tuple[list, list]:
+    """2026-12-27 e: tag the members Rivet already failed to update at this very version
+    (machines_left) with `stuck: "<why>"` -> (the ones still worth offering, the stuck ones)."""
+    import machines_left
+    stuck = machines_left.current(m["id"], thing, {p["name"]: p["latest"] for p in members}, now)
+    for p in members:
+        if p["name"] in stuck:
+            p["stuck"] = stuck[p["name"]]
+    return [p for p in members if not p.get("stuck")], [p for p in members if p.get("stuck")]
+
+
+def stuck_list(held: list, n: int = 6) -> str:
+    """"rar, session-manager-plugin (its installer asks for the Mac's password)": the reason in
+    brackets, except when the tool gave none."""
+    return names([p["name"] + ("" if "gave no reason" in p["stuck"] else f" ({p['stuck']})") for p in held], n)
+
+
 def split_sections(text: str) -> dict:
     """The script's output -> {section: [lines]}. `end` present = it ran to the end."""
     out: dict = {}
@@ -455,15 +472,23 @@ def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
     if not members:
         return []
     rank = {"major": 0, "minor": 1, "patch": 2, "unknown": 3}
-    members.sort(key=lambda p: (not p["leaf"], rank[p["severity"]], p["name"]))
+    # 2026-12-27 e: what Rivet could not update at this version is listed last, never offered and
+    # never counted towards the colour
+    live, held = mark_stuck(m, "brew", members, now)
+    members.sort(key=lambda p: (bool(p.get("stuck")), not p["leaf"], rank[p["severity"]], p["name"]))
+    held = [p for p in members if p.get("stuck")]         # in the order the list shows them
     n = len(members)
-    casks = sum(1 for p in members if p["cask"])
-    mine = sum(1 for p in members if p["leaf"] and not p["cask"])
-    deps = n - casks - mine
-    majors = [p for p in members if p["leaf"] and p["severity"] == "major"]
+    casks = sum(1 for p in live if p["cask"])
+    mine = sum(1 for p in live if p["leaf"] and not p["cask"])
+    deps = len(live) - casks - mine
+    majors = [p for p in live if p["leaf"] and p["severity"] == "major"]
     parts = [f"{mine} you installed" if mine else "", plural(deps, "dependency", "dependencies") if deps else "",
              plural(casks, "app") if casks else ""]
-    why = f"{n} behind: " + ", ".join(x for x in parts if x) + "."
+    why = f"{len(live)} behind: " + ", ".join(x for x in parts if x) + "."
+    if held and live:
+        why += f" {len(held)} more {'needs' if len(held) == 1 else 'need'} you at {m['label']}: {stuck_list(held)}."
+    elif held:
+        why = f"{plural(n, 'package')} Rivet could not update from here: {stuck_list(held)}."
     risk = "green"
     if majors:
         risk = "yellow"
@@ -478,10 +503,13 @@ def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
         why = f"Homebrew last refreshed its own list {days_ago(age)}, so more may be behind. " + why
     elif age is not None and age >= 2:
         why += f" Homebrew's list is from {days_ago(age)}."
-    worst = min((p["severity"] for p in members if p["leaf"]), key=lambda s: rank[s], default="unknown")
+    worst = min((p["severity"] for p in live if p["leaf"]), key=lambda s: rank[s], default="unknown")
+    summary = plural(n, "package") + (f", {len(held)} of them {'needs' if len(held) == 1 else 'need'} you at {m['label']}" if held and live else "")
     return [mrow(E, m, "brew", "Homebrew", None, None, risk=risk, reason=why, sev=worst, what=what,
-                 summary=plural(n, "package"), count=n, members=members[:MEMBERS_MAX],
-                 command=f"ssh {m['host']} {brew['bin']} upgrade", list_refreshed=refreshed is not None,
+                 summary=summary, count=n, members=members[:MEMBERS_MAX], stuck_count=len(held),
+                 manual=f"Needs you at {m['label']}" if held and not live else None,
+                 command=f"ssh {m['host']} {brew['bin']} upgrade" if live else None,
+                 list_refreshed=refreshed is not None,
                  list_at=(_dt.datetime.fromtimestamp(stamp).astimezone().replace(microsecond=0).isoformat()
                           if stamp else None))]
 
@@ -660,9 +688,14 @@ def rows_debian(E, m: dict, sec: dict, *, now: float) -> tuple[list, dict]:
     list_age = (rnow - lists_at) / 86400 if lists_at else None
     if pkgs:
         left = bool(self_upd and run_at and lists_at and run_at > lists_at)
+        handled = self_upd and not left
+        # 2026-12-27 e: what Rivet could not update at this version: not offered, not in the colour
+        every = pkgs
+        act, held = mark_stuck(m, "apt", every, now)
+        pkgs = every if handled or not act else act        # what the colour and the reason are about
         sec_n = [p["name"] for p in pkgs if p["security"]]
         core = [p["name"] for p in pkgs if CORE_RE.match(p["name"])]
-        n = plural(len(pkgs), "package")
+        n = plural(len(every), "package")
         if sec_n and (left or not self_upd):
             risk = "red"
             why = (f"{plural(len(sec_n), 'security update')} ({names(sec_n)}) "
@@ -681,16 +714,23 @@ def rows_debian(E, m: dict, sec: dict, *, now: float) -> tuple[list, dict]:
             risk = "yellow" if core else "green"
             why = (f"{label} installs {'it' if len(pkgs) == 1 else 'these'} itself at its next nightly run."
                    + (f" Includes {names(core)}; it {reboot_note}." if core else ""))
-        members = sorted((member(E, p["name"], p["installed"], p["latest"], security=p["security"],
-                                 core=bool(CORE_RE.match(p["name"])), suite=p["suite"]) for p in pkgs),
-                         key=lambda p: (not p["security"], not p["core"], p["name"]))
-        handled = self_upd and not left
+        only_stuck = bool(held) and not act and not handled
+        if only_stuck:
+            risk, why, sec_n = "green", f"{n} Rivet could not update from here: {stuck_list(held)}.", []
+        elif held and not handled:
+            why += f" {len(held)} more {'needs' if len(held) == 1 else 'need'} you at {label}: {stuck_list(held)}."
+            n += f", {len(held)} of them {'needs' if len(held) == 1 else 'need'} you at {label}"
+        members = sorted((dict(member(E, p["name"], p["installed"], p["latest"], security=p["security"],
+                                      core=bool(CORE_RE.match(p["name"])), suite=p["suite"]),
+                               **({"stuck": p["stuck"]} if p.get("stuck") else {})) for p in every),
+                         key=lambda p: (bool(p.get("stuck")), not p["security"], not p["core"], p["name"]))
         rows.append(mrow(E, m, "apt", "apt packages", None, None, risk=risk, reason=why, sev="unknown",
-                         summary=n, count=len(pkgs), members=members[:MEMBERS_MAX],
+                         summary=n, count=len(every), members=members[:MEMBERS_MAX],
                          badge="security" if sec_n else None, self_handled=handled,
-                         manual="Installs itself tonight" if handled else None,
+                         stuck_count=len(held),
+                         manual=("Installs itself tonight" if handled else f"Needs you at {label}" if only_stuck else None),
                          what="Debian packages with a newer version in the configured sources.",
-                         command=None if handled else f"ssh {m['host']} sudo apt-get upgrade"))
+                         command=None if handled or only_stuck else f"ssh {m['host']} sudo apt-get upgrade"))
     elif list_age is not None and list_age > STALE_LIST_DAYS:
         rows.append(mrow(E, m, "apt", "apt packages", None, None, status="cant_check", risk="yellow",
                          reason="", what="Debian packages.",

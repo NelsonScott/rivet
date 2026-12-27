@@ -1,5 +1,17 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-27 (e): Rivet remembers what it could not update on another machine and stops
+> offering it (all additive; `backend/machines_left.py`).** The first real run (a Mac, 174 Homebrew
+> packages, 171 went in) left three that can never go in from here: a formula Homebrew disabled, a
+> cask it disabled and says nothing about, and a cask whose installer asks for the password. The row
+> went on saying "3 packages" with an Update that could only fail again, and the collector forgot
+> what was learned at the next check. Now `rivet-apply` writes `STATE_DIR/machines-left.json` after
+> a Homebrew or apt run; the collector tags those packages `stuck: "<why>"` on the row's `members`
+> (new row field `stuck_count`), does not offer them, and does not count them towards the colour. A
+> row whose packages are all stuck has no Update: `manual: "Needs you at <label>"`. An entry goes
+> when a newer version appears, when the package is no longer behind, or after 30 days. See "What
+> could not be updated" under Other machines.
+
 > **Changed 2026-12-27 (c): Rivet never updates Tailscale on a Mac, and its row has no command.**
 > Why: the command does not exist on macOS. On a real Mac with the standalone app,
 > `Tailscale update --dry-run` answers "The 'update' command is not supported on this platform" and
@@ -1051,7 +1063,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   yellow | red`) and **`reason`** (one line, always present on a `status: "ok"` row), and where they
   apply `badge` (`restart | security`), `summary` (the text shown where a version would be, e.g.
   "174 packages"), `count`, `members` (`[{name, installed, latest, severity, leaf?, cask?, security?,
-  core?, suite?}]`, 400 at most), `manual` (words shown where a button would be), `as_of`,
+  core?, suite?, stuck?}]`, 400 at most), `stuck_count`, `manual` (words shown where a button would be), `as_of`,
   `self_handled`, `restart`, `via_tailscale`, `self_installs`, `list_at`. `what` / `used_by` are written by machines.py
   and never asked of the model (`know.needs_ai` is false for the source). `action` is `copy` (a
   command to run yourself, e.g. `ssh laptop /opt/homebrew/bin/brew upgrade`) or null; `update` only
@@ -1182,6 +1194,36 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       NO rollback, restart or repair, automatic or offered. `ok` means "no problem found" and only
       that: a check that could not run is in `not_checked` and in the sentence ("Not checked: …"),
       never in `checked`.
+  - **What could not be updated (2026-12-27 e, `machines_left.py`).** `STATE_DIR/machines-left.json`,
+    written tmp + fsync + rename: `{"<machine id>": {"brew" | "apt": {"<package>": {"latest": "<the
+    version it was tried for>", "why": "<one plain sentence>", "at": "<iso>"}}}}`. It is advice,
+    never authority: a missing, unreadable or oddly shaped file means nothing is stuck, an entry
+    can only take a package OUT of what Update runs, and no entry can add a package or a button.
+    - *Written* by `rivet-apply` at the end of a Homebrew / apt run, from what the second read says
+      is still behind: the package, the version the machine now offers, and `why`. `why` is
+      "Homebrew disabled it" (brew: "<name> has been disabled …"), "its installer asks for the
+      Mac's password" (brew ran the cask's installer as root and it wanted a password), else what
+      the tool said about the package (as in a `partial` summary), else "Homebrew did not upgrade
+      it and gave no reason" / "apt did not upgrade it and gave no reason" (a disabled cask is
+      simply skipped). A package that went in is removed. Nothing is written when the run was cut
+      off at its cap or lost the connection; and when NOTHING went in and the tool exited non-zero
+      (a locked Homebrew, no network), only packages with one of the two named reasons are kept.
+    - *Read* by the collector for the Homebrew row and the apt row (and by the second read of a
+      run): a member whose name is in the file with the SAME `latest` gets `stuck: "<why>"`.
+      Dropped from the file on the way: an entry whose `latest` differs (a new version is a new
+      chance), whose package is no longer behind, whose `at` is over 30 days old (tried again once
+      a month) or unreadable.
+    - *The row.* Stuck members are listed last. `count` and `summary` stay honest: "12 packages, 3
+      of them need you at <label>"; `stuck_count` is how many. They never count towards `risk`
+      (a major jump among them does not make the row yellow, nor `confirm`), are never in `does`,
+      and are not attempted, so a later run is not `partial` because of them: it ends `updated`
+      and the row stays `ok` with what is left. When every member is stuck: no `can_update` /
+      `does` / `command`, `action: null`, `manual: "Needs you at <label>"`, `risk: "green"` (unless
+      Homebrew's own list is two weeks old), and `reason` "3 packages Rivet could not update from
+      here: rar, session-manager-plugin (its installer asks for the Mac's password), icu4c@77
+      (Homebrew disabled it)." (no brackets when no reason was given). `rivet-apply` on such a row
+      is `refused`. A Debian box that installs its packages itself keeps "Installs itself
+      tonight".
   - **Hold while this PC is unwell.** A machine entry may carry `"hold_when_unwell": true` (bool
     only; `elsewhere.machines[].hold_when_unwell`): for the box that watches this PC. Its Update is
     then refused, and the page shows no Update button or checkbox and this sentence as the row's

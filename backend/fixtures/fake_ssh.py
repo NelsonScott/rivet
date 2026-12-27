@@ -20,6 +20,11 @@ next read shows what a real machine would. The story per tool:
     FAKE_SSH_BREW   ok (default) | partial (ffmpeg fails to build, the rest upgrade) | fail (locked)
                     | cask (the app fails alone: "Operation not permitted", macOS will not let ssh
                     replace it) | git (gh fails: git cannot read the user's config over ssh)
+                    | disabled (openssl@3: "has been disabled because it is a versioned formula")
+                    | silentcask (the app is not upgraded and brew says nothing, exit 0)
+                    | sudo (the app's installer wants the password: "sudo: a password is required").
+                    The last three are the lines of the first real run; several stories may be
+                    given, comma separated.
     FAKE_SSH_APT    ok (default) | nosudo (sudo wants a password) | dpkg (docker-ce fails to configure)
     FAKE_SSH_AFTER  what is off AFTER an upgrade, comma separated: service (a Homebrew service that
                     ran before now says error) | link (ffmpeg has broken links) | missing (a
@@ -164,8 +169,8 @@ def brew_apply() -> None:
     known = {p["name"] for p in BREW["casks" if kind == "cask" else "formulae"]}
     note("brew")
     say("@@RIVET begin")
-    story = os.environ.get("FAKE_SSH_BREW", "ok")
-    if story == "fail":
+    stories = os.environ.get("FAKE_SSH_BREW", "ok").split(",")       # several may be told at once
+    if "fail" in stories:
         say("Error: Another active Homebrew process is already in progress.")
         say("Please wait for it to finish or terminate it to continue.")
         sys.exit(1)
@@ -176,18 +181,36 @@ def brew_apply() -> None:
     say(f"==> Upgrading {len(names)} outdated package{'' if len(names) == 1 else 's'}:")
     done, rc = set(st.get("brew_done") or []), 0
     for n in names:
-        if story == "partial" and n == "ffmpeg":
+        if "partial" in stories and n == "ffmpeg":
             say("==> Upgrading ffmpeg")
             say("Error: ffmpeg 9.1_1 did not build")
             rc = 1
             continue
-        if story == "git" and n == "gh":
+        if "git" in stories and n == "gh":
             say("==> Fetching gh")
             say("fatal: unable to access \"/Users/me/.config/git/config\": Operation not permitted")
             say("Error: Failure while executing; `git fetch --force origin` exited with 128.")
             rc = 1
             continue
-        if story == "cask" and kind == "cask":
+        # the three packages the first real run could not update (2026-12-27 e), in brew's own words
+        if "disabled" in stories and n == "openssl@3":
+            say(f"Error: {n} has been disabled because it is a versioned formula! It was disabled on 2026-10-30.")
+            rc = 1
+            continue
+        if "silentcask" in stories and kind == "cask":
+            continue                                # a disabled cask: brew says nothing about it, exit 0
+        if "sudo" in stories and kind == "cask":
+            say(f"==> Running installer for {n} with `sudo` (which may request your password)...")
+            say("sudo: a terminal is required to read the password; either use the -S option to read from "
+                "standard input or configure an askpass helper")
+            say("sudo: a password is required")
+            say(f"Warning: Reverting upgrade for Cask {n}")
+            say(f"Error: {n}: Failure while executing; `/usr/bin/sudo -u root -E LOGNAME=me USER=me USERNAME=me -- "
+                f"/usr/sbin/installer -pkg /opt/homebrew/Caskroom/{n}/9.9/{n}.pkg -target /` exited with 1. "
+                "Here's the output:")
+            rc = 1
+            continue
+        if "cask" in stories and kind == "cask":
             say(f"==> Upgrading {n}")
             say(f"Error: Failure while executing; `/bin/mv /Applications/{n}.app` exited with 1: Operation not permitted")
             rc = 1
