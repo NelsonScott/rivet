@@ -38,6 +38,11 @@ CANARY = "c4nary  'pw' \"$HOME\" \\n %s `id` é!"
 BREW, APT = T.BREW, T.APT
 
 
+def whole(row: dict) -> str:
+    """Everything the collector says about a row: the long text (2026-12-27 r: `reason` is the short sentence)."""
+    return row.get("detail") or row["reason"]
+
+
 class Base(T.Base):
     KEYS = ("FAKE_SSH_PASSWORD", "FAKE_SSH_SUDO")
 
@@ -109,7 +114,7 @@ class TheRow(Base):
         self.world.unlink()                                     # a new day: everything is behind again
         row = self.collect()[BREW]
         self.assertEqual(row["password"], {"names": ["maccy"], "only": False})
-        self.assertIn("maccy needs the password of MacBook; Rivet asks for it.", row["reason"])
+        self.assertIn("maccy needs the password of MacBook; Rivet asks for it.", whole(row))
         self.assertIn("brew upgrade --cask -- maccy", row["does"])
         # without the password the rest still goes in, and maccy is not even tried
         rc, em = self.apply(BREW)
@@ -236,7 +241,7 @@ class Runs(Base):
         self.assertEqual(self.row(APT)["password"], {"names": ["docker-ce", "syncthing"], "only": True})
         row = self.collect()[APT]                                          # the next check still knows
         self.assertEqual((row["action"], row["password"]["only"]), ("update", True))
-        self.assertIn("syncthing, docker-ce need the password of NAS; Rivet asks for it.", row["reason"])
+        self.assertIn("syncthing, docker-ce need the password of NAS; Rivet asks for it.", whole(row))
         rc, evs, done = self.rivet_apply("--other-update", APT)
         self.assertEqual((rc, done["other"]["result"], self.attempts(), self.writes()),
                          (0, "updated", ["right"], ["APPLY apt docker-ce syncthing"]), done)

@@ -26,6 +26,11 @@ TS, BREW = T.TS, T.BREW
 DAY = 86400
 
 
+def whole(row: dict) -> str:
+    """Everything the collector says about a row: the long text (2026-12-27 r: `reason` is the short sentence)."""
+    return row.get("detail") or row["reason"]
+
+
 class Base(T.Base):
     def rows(self, prev=None, **laptop) -> dict:
         """One check by the real collector; the machine list and the counts are kept on self."""
@@ -71,7 +76,7 @@ class ItUpdatesItself(Base):
         self.age(15.1)
         t = self.rows()[TS]
         self.assertEqual((t["risk"], t["behind_days"], t["action"], t["manual"]), ("yellow", 15, None, "Needs you at MacBook"))
-        self.assertEqual(t["reason"], "MacBook is set to update Tailscale by itself and has not for 15 days. "
+        self.assertEqual(whole(t), "MacBook is set to update Tailscale by itself and has not for 15 days. "
                                       "Its menu there has the update.")
         self.assertNotIn("can_update", t)
         self.assertEqual(self.ew["counts"]["stale"], 5)
@@ -151,7 +156,7 @@ class TurnItOn(Base):
     def test_apply_off_is_the_row_as_before(self):
         t = self.rows(apply=False)[TS]
         self.assertEqual((t["action"], t["manual"], t["risk"], t["self_installs"]), (None, "Needs you at MacBook", "green", False))
-        self.assertIn("The Mac app has no update command. At MacBook:", t["reason"])
+        self.assertIn("The Mac app has no update command. At MacBook:", whole(t))
         for k in ("button", "does", "can_update"):
             self.assertNotIn(k, t)
         self.refused(TS, "switched off for MacBook")

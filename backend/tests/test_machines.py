@@ -32,6 +32,11 @@ FEED = {"Version": "1.90.6", "MacZipsVersion": "1.90.8"}
 TAILNET_IP = ".".join(["100", "64", "0", "9"])      # built here: the tree scan forbids a literal one
 
 
+def whole(row: dict) -> str:
+    """Everything the collector says about a row: the long text (2026-12-27 r: `reason` is the short sentence)."""
+    return row.get("detail") or row["reason"]
+
+
 def ep(days=0.0, hours=0.0) -> int:
     return int(NOW - days * 86400 - hours * 3600)
 
@@ -360,7 +365,7 @@ class Mac(unittest.TestCase):
             self.assertEqual((r["source"], r["machine"], r["machine_label"], r["host"]),
                              ("machine", "laptop", "MacBook", "laptop"))
             self.assertIn(r["risk"], ("green", "yellow", "red"))
-            self.assertTrue(r["reason"])
+            self.assertTrue(whole(r))
 
     def test_tailscale_is_compared_with_the_mac_build_of_the_feed(self):
         rows, _, _ = one(MAC, mac_out(), resolve={"laptop": TAILNET_IP})
@@ -369,7 +374,7 @@ class Mac(unittest.TestCase):
         # 2026-12-27 c: nothing to run. Green on a patch, also when ssh rides on Tailscale (a fact, no longer a colour)
         self.assertEqual((t["risk"], t["via_tailscale"], t["self_installs"]), ("green", True, False))
         self.assertEqual((t["command"], t["manual"]), (None, "Needs you at MacBook"))
-        self.assertEqual(t["reason"], "The Mac app has no update command. At MacBook: the Tailscale icon in the menu "
+        self.assertEqual(whole(t), "The Mac app has no update command. At MacBook: the Tailscale icon in the menu "
                                       "bar, Settings, turn on Automatically install updates, or pick the update there.")
         rows, _, _ = one(MAC, mac_out(), resolve={"laptop": "laptop.lan"})
         self.assertEqual((rows["tailscale"]["risk"], rows["tailscale"]["via_tailscale"]), ("green", False))
@@ -380,7 +385,7 @@ class Mac(unittest.TestCase):
                    "1.90.2\nstandalone\nauto=yes"):
             rows, _, _ = one(MAC, mac_out(ts=ts), resolve={"laptop": "laptop.lan"})
             self.assertIs(rows["tailscale"]["self_installs"], False, ts)
-            self.assertIn("has no update command", rows["tailscale"]["reason"])
+            self.assertIn("has no update command", whole(rows["tailscale"]))
 
     def test_a_kept_tailscale_row_loses_the_command_that_never_worked(self):
         at = M._dt.datetime.fromtimestamp(NOW - 3600).astimezone().isoformat()
@@ -413,13 +418,13 @@ class Mac(unittest.TestCase):
                          ("macOS", "27.2.1", "27.3.1", "yellow", "restart"))
         self.assertEqual(o["manual"], "Needs you at MacBook")
         self.assertIsNone(o["command"])
-        self.assertIn("by itself overnight", o["reason"])
+        self.assertIn("by itself overnight", whole(o))
         c = rows["su-command-line-tools-for-xcode"]
         self.assertEqual((c["name"], c["latest"], c["risk"], c["badge"]),
                          ("Command Line Tools for Xcode", "27.3", "green", None))
-        self.assertIn("password", c["reason"])
+        self.assertIn("password", whole(c))
         rows, _, _ = one(MAC, mac_out(auto="0"))
-        self.assertNotIn("by itself", rows["su-macos"]["reason"])
+        self.assertNotIn("by itself", whole(rows["su-macos"]))
 
     def test_a_security_response_is_red(self):
         su = SU_TWO + "* Label: macOS Security Response 27.2.1 (a)-26C80a\n" \
@@ -445,8 +450,8 @@ class Mac(unittest.TestCase):
                          ("Homebrew", "4 packages", 4, None, None))
         self.assertEqual([p["name"] for p in b["members"]], ["ffmpeg", "maccy", "jq", "libpng"])   # pinned node is out
         self.assertEqual(b["risk"], "yellow")             # ffmpeg 7 -> 9 is one you installed
-        self.assertIn("1 major jump among the ones you installed (ffmpeg 7 → 9)", b["reason"])
-        self.assertIn("4 behind: 2 you installed, 1 dependency, 1 app.", b["reason"])
+        self.assertIn("1 major jump among the ones you installed (ffmpeg 7 → 9)", whole(b))
+        self.assertIn("4 behind: 2 you installed, 1 dependency, 1 app.", whole(b))
         self.assertEqual(b["members"][0]["leaf"], True)
         self.assertEqual(b["members"][-1]["leaf"], False)
 
@@ -456,14 +461,14 @@ class Mac(unittest.TestCase):
         doc["casks"] = []
         rows, _, _ = one(MAC, mac_out(brew=json.dumps(doc)))
         self.assertEqual((rows["brew"]["risk"], rows["brew"]["summary"]), ("green", "2 packages"))
-        self.assertEqual(rows["brew"]["reason"], "2 behind: 1 you installed, 1 dependency.")
+        self.assertEqual(whole(rows["brew"]), "2 behind: 1 you installed, 1 dependency.")
 
     def test_homebrew_says_how_old_its_list_is(self):
         rows, _, _ = one(MAC, mac_out(list_age=5))
-        self.assertIn("Homebrew's list is from 5 days ago.", rows["brew"]["reason"])
+        self.assertIn("Homebrew's list is from 5 days ago.", whole(rows["brew"]))
         rows, _, _ = one(MAC, mac_out(list_age=60))
         self.assertEqual(rows["brew"]["risk"], "yellow")
-        self.assertTrue(rows["brew"]["reason"].startswith("Homebrew last refreshed its own list 60 days ago"))
+        self.assertTrue(whole(rows["brew"]).startswith("Homebrew last refreshed its own list 60 days ago"))
 
     def test_a_refresh_that_ran_is_noted_and_its_exit_code_never_fails_the_row(self):
         # over ssh `brew update` can exit 1 (its git half cannot read the user's git config) while the
@@ -509,7 +514,7 @@ class Debian(unittest.TestCase):
         rows, _, _ = one(PI, deb_out(apt=APT_PLAIN, lists_h=2, run_h=6))     # lists newer than the last run
         a = rows["apt"]
         self.assertEqual((a["summary"], a["count"], a["risk"], a["self_handled"]), ("2 packages", 2, "green", True))
-        self.assertIn("installs these itself at its next nightly run", a["reason"])
+        self.assertIn("installs these itself at its next nightly run", whole(a))
         self.assertIsNone(a["command"])
         self.assertEqual(a["manual"], "Installs itself tonight")
         self.assertEqual([(p["name"], p["installed"], p["latest"]) for p in a["members"]],
@@ -519,20 +524,20 @@ class Debian(unittest.TestCase):
         rows, _, _ = one(PI, deb_out(apt=APT_SEC, lists_h=2, run_h=6))
         a = rows["apt"]
         self.assertEqual((a["risk"], a["badge"]), ("yellow", "security"))
-        self.assertIn("linux-image-rpi-v8", a["reason"])
-        self.assertIn("restarts itself at 04:30", a["reason"])
+        self.assertIn("linux-image-rpi-v8", whole(a))
+        self.assertIn("restarts itself at 04:30", whole(a))
 
     def test_left_behind_by_the_nightly_run_needs_you(self):
         rows, _, _ = one(PI, deb_out(apt=APT_THIRD, lists_h=9, run_h=6))     # it ran after the lists, grafana still waits
         a = rows["apt"]
         self.assertEqual((a["risk"], a["self_handled"]), ("yellow", False))
-        self.assertIn("left this one", a["reason"])
+        self.assertIn("left this one", whole(a))
         self.assertEqual(a["command"], "ssh pi@raspberrypi.local sudo apt-get upgrade")
 
     def test_a_security_update_left_behind_is_red(self):
         rows, _, _ = one(PI, deb_out(apt=APT_SEC, lists_h=9, run_h=6))
         self.assertEqual(rows["apt"]["risk"], "red")
-        self.assertIn("1 security update (libssl3t64) waiting, and the nightly run", rows["apt"]["reason"])
+        self.assertIn("1 security update (libssl3t64) waiting, and the nightly run", whole(rows["apt"]))
 
     def test_a_box_that_does_not_patch_itself(self):
         cfg = 'APT::Periodic::Unattended-Upgrade "0";\n'
@@ -541,7 +546,7 @@ class Debian(unittest.TestCase):
         self.assertEqual((rows["apt"]["risk"], rows["apt"]["self_handled"]), ("green", False))
         rows, _, _ = one(PI, deb_out(apt=APT_SEC, cfg=cfg))
         self.assertEqual(rows["apt"]["risk"], "red")
-        self.assertIn("does not patch itself", rows["apt"]["reason"])
+        self.assertIn("does not patch itself", whole(rows["apt"]))
         rows, entry, _ = one(PI, deb_out(apt=APT_PLAIN, timer="disabled"))
         self.assertFalse(entry["self_updating"]["enabled"])
 
@@ -552,7 +557,7 @@ class Debian(unittest.TestCase):
         rows, _, _ = one(PI, deb_out(log=log))
         s = rows["self-update"]
         self.assertEqual((s["risk"], s["summary"]), ("red", "failed"))
-        self.assertIn("Lock could not be acquired", s["reason"])
+        self.assertIn("Lock could not be acquired", whole(s))
 
     def test_a_dry_run_in_the_log_is_not_the_last_run(self):
         e = ep(hours=1)
@@ -566,22 +571,22 @@ class Debian(unittest.TestCase):
     def test_the_nightly_run_gone_quiet_is_red(self):
         rows, _, _ = one(PI, deb_out(run_h=24 * 6, lists_h=24 * 6 + 3))
         self.assertEqual(rows["self-update"]["risk"], "red")
-        self.assertIn("last ran 6 days ago", rows["self-update"]["reason"])
+        self.assertIn("last ran 6 days ago", whole(rows["self-update"]))
 
     def test_a_restart_that_waits(self):
         rows, _, _ = one(PI, deb_out(reboot="required\nlinux-image-rpi-v8"))
         r = rows["restart"]
         self.assertEqual((r["risk"], r["badge"], r["summary"], r["manual"]),
                          ("yellow", "restart", "needed", "Restarts itself at 04:30"))
-        self.assertIn("restarts itself at 04:30", r["reason"])
+        self.assertIn("restarts itself at 04:30", whole(r))
         rows, _, _ = one(PI, deb_out(running="6.18.34+rpt-rpi-v8",
                                      kernels="6.18.34+rpt-rpi-v8\n6.18.65+rpt-rpi-v8\n6.19.1+rpt-rpi-2712"))
         r = rows["restart"]
         self.assertEqual((r["installed"], r["latest"]), ("6.18.34", "6.18.65"))      # same flavour only
-        self.assertIn("Kernel 6.18.65 is installed; 6.18.34 is still running", r["reason"])
+        self.assertIn("Kernel 6.18.65 is installed; 6.18.34 is still running", whole(r))
         cfg = UU_CFG.replace('Automatic-Reboot "true"', 'Automatic-Reboot "false"')
         rows, _, _ = one(PI, deb_out(reboot="required", cfg=cfg))
-        self.assertIn("never restarts another machine by itself", rows["restart"]["reason"])
+        self.assertIn("never restarts another machine by itself", whole(rows["restart"]))
         self.assertEqual(rows["restart"]["manual"], "Needs you: restart Pi yourself")
         self.assertIsNone(rows["restart"]["command"])
 

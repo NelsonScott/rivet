@@ -913,6 +913,8 @@ def check_one(E, ctx, ssh: str, m: dict, prev: dict | None, now: float | None = 
         entry.update(status="failed", error=why, note="Could not be checked")
     import machines_fix                     # 2026-12-27 i: what an update left off stays until a look says it is right
     rows = machines_fix.still_open(ctx, ssh, m, prev, rows, entry["status"] == "ok")
+    import machines_words                   # 2026-12-27 r: one short sentence in `reason`, the rest in `detail`
+    machines_words.finish(m, rows, entry)
     entry["rows"] = sum(1 for r in rows if r.get("status") == "ok")
     entry["duration_ms"] = int((time.monotonic() - t0) * 1000)
     return rows, entry

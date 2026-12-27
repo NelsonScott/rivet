@@ -42,6 +42,11 @@ FAKE_KEYS = ("FAKE_SSH_BREW", "FAKE_SSH_TS_AUTO", "FAKE_SSH_TS", "FAKE_SSH_DOWN"
              "FAKE_SSH_STATE", "FAKE_SSH_LOG", "RIVET_SSH_BIN", "RIVET_MACHINES_FILE")
 
 
+def whole(row: dict) -> str:
+    """Everything the collector says about a row: the long text (2026-12-27 r: `reason` is the short sentence)."""
+    return row.get("detail") or row["reason"]
+
+
 class Em:
     """rivet-apply's Emitter, kept in a list."""
 
@@ -591,12 +596,12 @@ class Stuck(Base):
         self.assertEqual((row["status"], row["action"], row["manual"], row["command"], row["risk"], row["count"], row["stuck_count"]),
                          ("ok", "update", None, "ssh laptop /opt/homebrew/bin/brew upgrade", "green", 2, 1))
         # 2026-12-27 h: the one that only wants the password is offered (Rivet asks for it), the disabled one is not
-        self.assertEqual(row["reason"], "1 behind: 1 app. 1 more could not be updated: openssl@3 (Homebrew no longer offers it). "
+        self.assertEqual(whole(row), "1 behind: 1 app. 1 more could not be updated: openssl@3 (Homebrew no longer offers it). "
                                         "maccy needs the password of MacBook; Rivet asks for it.")
         self.assertEqual((row["does"], row["password"]), (["brew upgrade --cask -- maccy"], {"names": ["maccy"], "only": True}))
         # an hour later the collector builds the row again: it still knows
         again = self.collect()[BREW]
-        self.assertEqual((again["action"], again["manual"], again["reason"]), ("update", None, row["reason"]))
+        self.assertEqual((again["action"], again["manual"], whole(again)), ("update", None, whole(row)))
         self.assertEqual([(p.get("password"), p.get("stuck")) for p in again["members"]],
                          [(True, None), (None, "Homebrew no longer offers it")])
         self.refused(BREW, r"what is left needs the password of MacBook; press Update in Rivet's window")
@@ -612,7 +617,7 @@ class Stuck(Base):
         ML.record("laptop", "brew", {"openssl@3": (latest, ML.DISABLED)}, [])
         row = self.collect()[BREW]
         self.assertEqual((row["action"], row["manual"], row["stuck_count"], row["summary"]), (None, None, 1, "1 package"))
-        self.assertEqual(row["reason"], "1 package Rivet could not update from here: openssl@3 (Homebrew no longer offers it).")
+        self.assertEqual(whole(row), "1 package Rivet could not update from here: openssl@3 (Homebrew no longer offers it).")
 
     def test_a_cask_brew_says_nothing_about(self):
         os.environ["FAKE_SSH_BREW"] = "silentcask"
@@ -625,7 +630,7 @@ class Stuck(Base):
         self.assertIn("Not updated: maccy. Checked:", em.final["summary"])
         self.assertEqual(self.left()["laptop"]["brew"]["maccy"]["why"], "Homebrew did not upgrade it and gave no reason")
         row = self.row(BREW)
-        self.assertEqual((row["action"], row["reason"]), (None, "1 package Rivet could not update from here: maccy."))
+        self.assertEqual((row["action"], whole(row)), (None, "1 package Rivet could not update from here: maccy."))
 
     def test_the_only_package_behind_is_silent_and_is_still_remembered(self):
         os.environ["FAKE_SSH_BREW"] = "silentcask"
@@ -657,7 +662,7 @@ class Stuck(Base):
         self.assertEqual((row["members"][-1]["name"], row["members"][-1]["stuck"]), ("ffmpeg", "ffmpeg 9.1_1 did not build"))
         # the major jump is among the stuck ones: it no longer makes the row yellow, or ask
         self.assertEqual((row["risk"], row["confirm"]), ("green", False))
-        self.assertRegex(row["reason"], r"^8 behind: 3 you installed, 4 dependencies, 1 app\. "
+        self.assertRegex(whole(row), r"^8 behind: 3 you installed, 4 dependencies, 1 app\. "
                                         r"1 more could not be updated: ffmpeg \(ffmpeg 9\.1_1 did not build\)\.$")
         rc, em = self.apply(BREW, confirmed=False)
         self.assertEqual((rc, em.final["other"]["result"]), (0, "updated"), em.final)   # not partial: ffmpeg was not attempted
@@ -721,7 +726,7 @@ class Stuck(Base):
         row = self.row(APT)
         self.assertEqual((row["action"], row["manual"], row["command"], row["members"][0]["stuck"]),
                          (None, "Needs you at NAS", None, e["why"]))
-        self.assertRegex(row["reason"], r"^1 package Rivet could not update from here: docker-ce \(dpkg: error processing")
+        self.assertRegex(whole(row), r"^1 package Rivet could not update from here: docker-ce \(dpkg: error processing")
         self.assertEqual(self.collect()[APT]["action"], None)
         self.refused(APT, r"what is left could not be updated from here; it needs you at NAS")
 
@@ -735,7 +740,7 @@ class Stuck(Base):
         self.assertEqual((row["action"], row["count"], row["stuck_count"], row["summary"]),
                          ("update", 2, 1, "2 packages, 1 of them needs you at NAS"))
         self.assertEqual(row["does"], ["sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y -- syncthing"])
-        self.assertRegex(row["reason"], r" 1 more needs you at NAS: docker-ce \(dpkg: error processing")
+        self.assertRegex(whole(row), r" 1 more needs you at NAS: docker-ce \(dpkg: error processing")
         rc, em = self.apply(APT)
         self.assertEqual((rc, em.final["other"]["result"], self.writes()), (0, "updated", ["APPLY apt syncthing"]))
         self.assertEqual((self.row(APT)["status"], self.row(APT)["manual"]), ("ok", "Needs you at NAS"))
