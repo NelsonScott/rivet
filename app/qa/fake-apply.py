@@ -130,7 +130,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-routine" and any(a in sys.
     env = dict(os.environ, RIVET_SSH_BIN=os.path.join(backend, "fixtures", "fake_ssh.py"),
                RIVET_MACHINES_FILE=os.path.join(sd, "qa-machines.json"), FAKE_SSH_STATE=os.path.join(sd, "fake-ssh-world.json"),
                FAKE_SSH_LOG=os.path.join(sd, "fake-ssh.log"), FAKE_SSH_SLOW="0.3", FAKE_SSH_AFTER="service",
-               FAKE_SSH_LESS="ffmpeg", FAKE_SSH_OLD="rar")
+               FAKE_SSH_OLD="rar", FAKE_SSH_DEPENDENTS="1")
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
 
 if "--other-fix" in sys.argv:

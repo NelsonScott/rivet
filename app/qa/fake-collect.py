@@ -21,7 +21,7 @@ installer wants the password and one disabled formula are left, and the NAS want
 RIVET_FAKE_SCENARIO=machines-fix (2026-12-27 i): machines-apply, where the Mac still has what the update
 left off until Fix it puts it right (a check in between must keep showing it).
 RIVET_FAKE_SCENARIO=machines-routine (2026-12-27 s): a Mac with "apply": true and no answer about routine
-work, all green, with an app Homebrew dropped. After every check the REAL `rivet-apply --routine` starts
+work, yellow for one new major version (ffmpeg), with an app Homebrew dropped. After every check the REAL `rivet-apply --routine` starts
 on its own (qa/fake-apply.py), as rivet-routine.service does; the answer stays in the scratch config.
 """
 import json, os, subprocess, sys, time
@@ -68,7 +68,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "mach
                                 {"host": "backup@vault", "label": "Backup box", "kind": "debian"}]}, open(cfg, "w"))
     routine = os.environ["RIVET_FAKE_SCENARIO"] == "machines-routine"
     if routine:
-        os.environ.update(FAKE_SSH_LESS="ffmpeg", FAKE_SSH_OLD="rar")
+        os.environ.update(FAKE_SSH_OLD="rar")
     if applying:                                         # what rivet-apply "upgraded" shows in the next read
         os.environ["FAKE_SSH_TS_AUTO"] = "" if tailscale else "1"     # does this Mac's Tailscale install its own updates
         memory = os.path.join(os.path.dirname(p), "machines-tailscale.json")

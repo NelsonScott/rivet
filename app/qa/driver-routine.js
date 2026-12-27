@@ -21,7 +21,7 @@
 
   until(mac, 'the list is up', () => {
     check(mac().routine === 'ask' && Array.isArray(mac().changed) && !mac().changed.length && !mac().working, 'nobody was asked yet, nothing was done');
-    check(brew().risk === 'green' && brew().action === 'update', 'Homebrew has routine updates');
+    check(brew().risk === 'yellow' && brew().action === 'update' && brew().count === 9, 'Homebrew: routine updates and one new major version');
     post({ cmd: 'machineRoutine', id: 'laptop', on: true });
   });
   until(() => mac().routine === 'on', 'the yes is stored and back in the page', () => {
@@ -34,20 +34,24 @@
     log('seen: ' + seen.map(w => w.text + ' ' + w.done + '/' + w.of).join(' | '));
     mac().changed.forEach(c => log('changed: ' + c.kind + ': ' + c.text));
     const kinds = mac().changed.map(c => c.kind).join(',');
-    check(kinds === 'updated,fixed,checked,left', 'updated, fixed, checked, left (' + kinds + ')');
-    check(/^8 packages: gh 2\.74\.0 → 2\.83\.1, /.test(mac().changed[0].text), 'which packages, from and to');
+    check(kinds === 'updated,fixed,checked,left,left,left', 'updated, fixed, checked, three left (' + kinds + ')');
+    check(/^6 packages: gh 2\.74\.0 → 2\.83\.1, /.test(mac().changed[0].text), 'which packages, from and to');
     check(mac().changed[1].text === 'restarted postgresql@17', 'what the update stopped was started again');
-    check(/^rar: Homebrew no longer offers it/.test(mac().changed[3].text) && !!rar(), 'the dropped app is said and still in the list');
-    check(!brew().can_fix && brew().last_run && /^Updated 8 packages on MacBook, then restarted postgresql@17/.test(brew().last_run.note), 'the row: one sentence, no Fix it (' + (brew().last_run || {}).note + ')');
+    check(/^ffmpeg 7\.1\.1_3 → 9\.1_1: a new major version/.test(mac().changed[3].text) && /^aom, x265: wait with ffmpeg/.test(mac().changed[4].text), 'the exception and what waits with it are named');
+    check(/^rar: Homebrew no longer offers it/.test(mac().changed[5].text) && !!rar(), 'the dropped app is said and still in the list');
+    const names = brew().members.map(p => p.name).sort().join(' ');
+    check(names === 'aom ffmpeg rar x265' && brew().count === 3 && brew().status === 'ok' && brew().action === 'update' && brew().confirm === true, 'the row keeps exactly these, with Update and its confirmation (' + names + ')');
+    check(!!q('.ew-row[data-id="machine:laptop:brew"] [data-action="ew-update"]'), 'the Update button is on the page');
+    check(!brew().can_fix && brew().last_run && /^Updated 6 packages on MacBook, then restarted postgresql@17/.test(brew().last_run.note), 'the row: one sentence, no Fix it (' + (brew().last_run || {}).note + ')');
   });
   both('routine-done');
   then(() => { check(rar() && !!rar().remove && !rar().kept, 'rar is a question: remove it?'); post({ cmd: 'machineKeep', id: 'laptop', package: 'cask:rar' }); });
   until(() => rar() && rar().kept, 'Keep it is back in the page', () => {
-    check(brew().status === 'kept' && !brew().count && !rar().remove && !brew().action, 'left alone: in no count, no button');
+    check(brew().status === 'ok' && brew().count === 3 && !rar().remove && brew().action === 'update', 'left alone: no Remove; the three others are as they were');
   });
   both('routine-kept');
   then(() => post({ cmd: 'machineRoutine', id: 'laptop', on: false }));
-  until(() => mac().routine === 'off', 'and the answer can be taken back', () => check(mac().changed.length === 4, 'what was done is still told'));
+  until(() => mac().routine === 'off', 'and the answer can be taken back', () => check(mac().changed.length === 6, 'what was done is still told'));
 
   const tick = setInterval(() => {
     if (Date.now() - t0 > 80000) { clearInterval(tick); log('DRIVER TIMEOUT at ' + (steps[0] ? steps[0][2] || 'a step' : 'the end')); return; }

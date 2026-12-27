@@ -521,7 +521,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   fi
   if [ "$SC" = other-machines-routine ]; then
     got=$(grep '^APPLY ' "$QAHOME/.local/state/rivet/fake-ssh.log" 2>/dev/null | tr '\n' '|')
-    want='APPLY brew formula gh jq ripgrep aom x265 libpng openssl@3|APPLY brew cask maccy|APPLY fix-restart postgresql@17|'
+    want='APPLY brew formula gh jq ripgrep libpng openssl@3|APPLY brew cask maccy|APPLY fix-restart postgresql@17|'      # not ffmpeg, x265, aom
     echo "$SC: writes the fake Mac received: ${got:-none}"
     [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
   fi
