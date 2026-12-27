@@ -578,23 +578,27 @@ class Stuck(Base):
         said = em.said()
         self.assertIn("Error: openssl@3 has been disabled because it is a versioned formula! It was disabled on 2026-10-30.", said)
         self.assertIn("sudo: a password is required", said)
-        self.assertIn("Updated 7 of 9 packages on MacBook. Not updated, needs you at MacBook: openssl@3 (Homebrew disabled it), "
-                      "maccy (its installer asks for the Mac's password).", em.final["summary"])
+        self.assertIn("Updated 7 of 9 packages on MacBook. Not updated, needs you at MacBook: openssl@3 (Homebrew disabled it). "
+                      "Not updated, needs the password of MacBook: maccy.", em.final["summary"])
         mine = self.left()["laptop"]["brew"]
         self.assertEqual({k: v["why"] for k, v in mine.items()},
                          {"openssl@3": "Homebrew disabled it", "maccy": "its installer asks for the Mac's password"})
         row = self.row(BREW)
         self.assertEqual((row["status"], row["action"], row["manual"], row["command"], row["risk"], row["count"], row["stuck_count"]),
-                         ("ok", None, "Needs you at MacBook", None, "green", 2, 2))
-        self.assertEqual(row["reason"], "2 packages Rivet could not update from here: maccy (its installer asks for the "
-                                        "Mac's password), openssl@3 (Homebrew disabled it).")
-        for k in ("can_update", "does", "ask"):
-            self.assertNotIn(k, row)
+                         ("ok", "update", None, "ssh laptop /opt/homebrew/bin/brew upgrade", "green", 2, 1))
+        # 2026-12-27 h: the one that only wants the password is offered (Rivet asks for it), the disabled one is not
+        self.assertEqual(row["reason"], "1 behind: 1 app. 1 more needs you at MacBook: openssl@3 (Homebrew disabled it). "
+                                        "maccy needs the password of MacBook; Rivet asks for it.")
+        self.assertEqual((row["does"], row["password"]), (["brew upgrade --cask -- maccy"], {"names": ["maccy"], "only": True}))
         # an hour later the collector builds the row again: it still knows
         again = self.collect()[BREW]
-        self.assertEqual((again["action"], again["manual"], again["reason"]), (None, "Needs you at MacBook", row["reason"]))
-        self.assertEqual([p["stuck"] for p in again["members"]], ["its installer asks for the Mac's password", "Homebrew disabled it"])
-        self.refused(BREW, r"what is left could not be updated from here; it needs you at MacBook")
+        self.assertEqual((again["action"], again["manual"], again["reason"]), ("update", None, row["reason"]))
+        self.assertEqual([(p.get("password"), p.get("stuck")) for p in again["members"]], [(True, None), (None, "Homebrew disabled it")])
+        self.refused(BREW, r"what is left needs the password of MacBook; press Update in Rivet's window")
+        # with "apply" off nothing asks for a password: it needs you there, as before
+        off = self.collect(apply=False)[BREW]
+        self.assertEqual((off["action"], off["manual"], off["stuck_count"]), (None, "Needs you at MacBook", 2))
+        self.assertNotIn("password", off)
 
     def test_a_cask_brew_says_nothing_about(self):
         os.environ["FAKE_SSH_BREW"] = "silentcask"
@@ -739,7 +743,7 @@ class Apt(Base):
         self.collect()
         rc, em = self.apply(APT)
         self.assertEqual((rc, em.final["other"]["result"]), (1, "needs_you"))
-        self.assertRegex(em.final["summary"], r"NAS asks for a password .* Nothing was installed\. Run it at the machine, as root")
+        self.assertRegex(em.final["summary"], r"NAS asks for a password .* Nothing was installed\. Press Update again and Rivet asks for the password of NAS")
         self.assertFalse(json.loads(self.world.read_text() or "{}").get("apt_done") if self.world.exists() else False)
         row = self.row(APT)
         self.assertEqual((row["status"], row["action"], row["last_run"]["result"]), ("ok", "update", "needs_you"))

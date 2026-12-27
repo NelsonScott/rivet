@@ -1626,6 +1626,11 @@ def main(argv=None) -> int:
                          "reboot, as root); the ONE command here that reboots, on the user's click")
     ap.add_argument("--fix-tool", nargs=2, metavar=("VERB", "ID"),
                     help="one tool of a Fix it run (state|logs|retry|restart|reload); only inside it")
+    ap.add_argument("--password-stdin", action="store_true",
+                    help="with a row of another machine: that machine's password is the first line of stdin "
+                         "(2026-12-27 h, machines_password.py); used for this run, never stored")
+    ap.add_argument("--check-password", metavar="ID",
+                    help="with --password-stdin: is it the password of that row's machine? One attempt, nothing runs")
     args = ap.parse_args(argv)
 
     if args.fix_tool:
@@ -1633,6 +1638,16 @@ def main(argv=None) -> int:
         return other_fix.tool_main(args.fix_tool[0], args.fix_tool[1])
 
     em = Emitter()
+    if args.password_stdin or args.check_password:
+        import machines_apply
+        import machines_password
+        if args.password_stdin and not machines_password.read_stdin() and not args.check_password:
+            msg = "No password was given; nothing was changed."
+            em.done("fail", reboot_required=False, kmod_verified=None, summary=msg, cause=msg,
+                    other={"id": args.other_update or args.other_remove or args.other_fix, "result": "refused", "item": None})
+            return 2
+        if args.check_password:
+            return machines_apply.run_check_password(em, args.check_password, load_state())
     if args.other_update:
         import elsewhere_apply
         return elsewhere_apply.run(em, args.other_update, load_state(), confirmed=args.confirmed)

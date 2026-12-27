@@ -220,9 +220,19 @@ def mark_stuck(m: dict, thing: str, members: list, now: float) -> tuple[list, li
     import machines_left
     stuck = machines_left.current(m["id"], thing, {p["name"]: p["latest"] for p in members}, now)
     for p in members:
-        if p["name"] in stuck:
+        if stuck.get(p["name"]) in machines_left.PASSWORDS and m.get("apply") is True:
+            p["password"] = True            # 2026-12-27 h: Rivet asks for the password and does it
+        elif p["name"] in stuck:
             p["stuck"] = stuck[p["name"]]
     return [p for p in members if not p.get("stuck")], [p for p in members if p.get("stuck")]
+
+
+def password_note(m: dict, live: list) -> str:
+    """" session-manager-plugin needs the password of MacBook; Rivet asks for it." (2026-12-27 h)"""
+    ask = [p["name"] for p in live if p.get("password")]
+    if not ask:
+        return ""
+    return f" {names(ask)} {'needs' if len(ask) == 1 else 'need'} the password of {m['label']}; Rivet asks for it."
 
 
 def stuck_list(held: list, n: int = 6) -> str:
@@ -480,6 +490,7 @@ def rows_brew(E, m: dict, brew: dict, sec: dict, now: float) -> list:
         why += f" {len(held)} more {'needs' if len(held) == 1 else 'need'} you at {m['label']}: {stuck_list(held)}."
     elif held:
         why = f"{plural(n, 'package')} Rivet could not update from here: {stuck_list(held)}."
+    why += password_note(m, live)
     risk = "green"
     if majors:
         risk = "yellow"
@@ -711,9 +722,11 @@ def rows_debian(E, m: dict, sec: dict, *, now: float) -> tuple[list, dict]:
         elif held and not handled:
             why += f" {len(held)} more {'needs' if len(held) == 1 else 'need'} you at {label}: {stuck_list(held)}."
             n += f", {len(held)} of them {'needs' if len(held) == 1 else 'need'} you at {label}"
+        why += "" if handled else password_note(m, act)
         members = sorted((dict(member(E, p["name"], p["installed"], p["latest"], security=p["security"],
                                       core=bool(CORE_RE.match(p["name"])), suite=p["suite"]),
-                               **({"stuck": p["stuck"]} if p.get("stuck") else {})) for p in every),
+                               **({"stuck": p["stuck"]} if p.get("stuck") else {}),
+                               **({"password": True} if p.get("password") else {})) for p in every),
                          key=lambda p: (bool(p.get("stuck")), not p["security"], not p["core"], p["name"]))
         rows.append(mrow(E, m, "apt", "apt packages", None, None, risk=risk, reason=why, sev="unknown",
                          summary=n, count=len(every), members=members[:MEMBERS_MAX],
@@ -762,7 +775,7 @@ def carried(prev_rows: list, m: dict, now: float) -> list:
             continue
         if age > CARRY_S or it.get("status") == "updated":
             continue
-        old = {k: v for k, v in it.items() if k not in ("can_update", "ask", "does", "button")}   # no Update on old news
+        old = {k: v for k, v in it.items() if k not in ("can_update", "ask", "does", "button", "password")}   # no Update on old news
         if str(it.get("id", "")).endswith(":tailscale"):
             if machines_tailscale.outdated_news(it):
                 continue                        # kept from before 2026-12-27 f: it updates itself

@@ -26,6 +26,10 @@ from common import STATE_DIR, now_iso, write_json_atomic
 
 PATH = STATE_DIR / "machines-left.json"
 KEEP_S = 30 * 86400
+# 2026-12-27 h: not a dead end but a question: with the machine's password it can go in, so machines.py
+# offers these again on a machine Rivet may update (`password: true` on the member, never `stuck`)
+PASSWORD, APT_PASSWORD = "its installer asks for the Mac's password", "installing it asks for the machine's password"
+PASSWORDS = (PASSWORD, APT_PASSWORD)
 THINGS = ("brew", "apt")
 
 
