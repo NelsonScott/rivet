@@ -227,4 +227,17 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   password). "Keep it" = `machines-kept.json` (`machines_keep.py`), row status `kept`. What was done, clicked or not, goes through `Recorder` into
   `machines[].changed`. Anything that patches state.json does it inside `common.state_lock()`.
   QA: `FAKE_SSH_LESS=ffmpeg` (a green row) / `_DEPENDENTS` / `_NOUSES` / `_ATWORK` / `_WHO` / `_POWER` / `_BUSY`, selftest "Keep it", e2e `other-machines-routine`.
+- The redesign of Other machines, the page (2026-12-27 r, `app/ui/app.js` from "Other machines, redesigned",
+  CONTRACT.md top): a machine row is a dot, a name, ONE sentence, ONE button (`mgKind` decides which, from the
+  row's data, never from its id); what wants nothing is words in a foot line (`mgSplit`), not a row. `reason`
+  is short and `detail` holds the long text (`backend/machines_words.py`, a hook at the end of
+  `machines.check_one`): a new machine row with a long reason gets its sentence THERE, and tests read
+  `detail or reason`. A key and "…" on a button = it asks for the password; no sentence says so. Machine rows
+  are never ticked (`other_tickable`), so `machinePassword` is gone. A run's outcome is the row's sentence and
+  goes when `elsewhere.checked_at` changes (a fixture that keeps it constant keeps results forever). The
+  removal of ONE package lives in that package's row (`mgPkgRun`). Restart Rivet queues behind a run
+  (`restartApp {when_done}`, `_restart_tick`, `version.queued`). The routine question, "What changed" and
+  Keep it read `machines[].routine / changed / working` and send `machineRoutine` / `machineKeep`.
+  QA: `test_machines_words`, selftest "queued restart", e2e `other-machines*`, `other-machines-page`
+  (fixture values of the seam, the driver pushes the answers), `newer` (`FAKE_APPLY_SLOW` keeps a run long enough).
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.
