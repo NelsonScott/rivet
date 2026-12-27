@@ -425,7 +425,8 @@ def _end(em, it: dict, row: dict, result: str, msg: str, **extra) -> int:
     em.emit(STEP, "ok" if ok else "fail", 100, msg, None)
     EA.patch_state(row)
     em.done("ok" if ok else "fail", reboot_required=False, kmod_verified=None,
-            summary=msg if ok else f"{msg}." if result == "partial" else f"{it['name']} on {it.get('machine_label')}: {msg}.",
+            summary=msg if ok else f"{msg}." if result == "partial"
+            else f"{it['name']} on {it.get('machine_label')}: {msg.rstrip('.')}.",
             cause=None if ok else msg, other={"id": it["id"], "result": result, "item": row, **extra})
     return 0 if ok else 1
 
