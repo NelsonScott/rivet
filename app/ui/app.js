@@ -126,6 +126,7 @@
 
   function onError(msg) {
     state.error = msg;
+    state.mgKeeping = null; state.mgRoutine = null;        // an answer that could not be saved: the buttons are back
     // "Update now" pre-sets the applying view before the app answers. If the answer is a
     // refusal (the bridge is busy: "Not now: another operation is still running"), there is
     // nothing to show on that screen: back to the list, with the message.
@@ -1340,10 +1341,9 @@
       <p class="warn">Save your work there first. ${esc(where)} restarts by itself when the update is ready, and closes what is open.</p>
       <p>Getting it ready takes half an hour or more${it.size_bytes ? ` (${fmtBytes(it.size_bytes)})` : ''}; ${esc(where)} stays usable. Then it is away for about 10 minutes. Leave it plugged in, with the lid open.</p>
       <p>It may then wait at its login screen. Until you log in there, what runs under your login stays off, and Rivet may not reach it.</p>
-      <p>Rivet asks for the password of ${esc(where)} next.</p>
       <div class="cmd mono" title="${esc(ewDoes(it, true))}">${esc(ewDoes(it))}</div>
       <div class="btns"><button class="btn small" data-action="ew-cancel">Cancel</button>
-        <button class="btn small primary" data-action="ew-go" data-id="${esc(it.id)}">${esc(it.button || 'Install and restart')}</button></div>
+        <button class="btn small primary" data-action="ew-go" data-id="${esc(it.id)}"${ewPassword(it) ? ` title="Asks for the password of ${esc(where)}, in a box. Used for this one run, not saved."` : ''}>${ewPassword(it) ? svgKey : ''}${esc(it.button || 'Install and restart')}${ewPassword(it) ? '…' : ''}</button></div>
     </div>`;
   }
   function renderEwConfirm(it) {
@@ -1531,7 +1531,7 @@
   }
   // a row without a button that still has to be seen: a failure, something red, a problem that is open
   function mgNews(it) {
-    if (mgHost(it)) return it.status === 'failed';
+    if (mgHost(it)) return it.status === 'failed' || it.login === true;
     if (it.as_of) return false;
     if (it.status === 'updated') return true;                    // the result of a run, until the next check
     // the last run was about ONE package that has its own row: that row says it
@@ -1550,9 +1550,10 @@
       const left = (r.not_fixed || []).length || r.result === 'not_fixed' || (r.kind === 'fix' && !r.ok);
       const words = mgSummary(r)[0];
       if (r.ok && !left && !ewAfterOff(it)) return ['ok', words || 'Done.'];
-      if (r.password || r.result === 'needs_you' || r.result === 'partial' || (r.ok && !left)) return ['warn', words || 'Something is off afterwards.'];
+      if (r.password || r.result === 'needs_you' || r.result === 'partial' || r.ok) return ['warn', words || 'Something is off afterwards.'];
       return ['bad', words || 'It did not work.'];
     }
+    if (mgHost(it) && it.login === true) return ['warn', it.hint || 'It waits at its login screen. Log in there once.'];
     if (mgHost(it)) return ['bad', String(it.hint || 'Could not be checked.').replace(/^Cannot log in\.\s*/, '').replace(new RegExp('^' + String(it.machine_label || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' could not be checked: '), '')];
     if (lr.result === 'fixed') return ['ok', lr.note || 'Fixed.'];
     if (lr.result === 'fix_failed') return ['bad', lr.note || 'Not fixed.'];
@@ -1565,9 +1566,9 @@
   function mgSummary(r) { const m = /^([\s\S]*?)\s+Done: ([\s\S]+)$/.exec(String((r && r.summary) || '')); return m ? [m[1], m[2]] : [String((r && r.summary) || ''), '']; }
   function mgLead(it, cls) {
     const r = mgRun(it);
-    if (r && r.phase === 'running') return '<span class="lead"><span class="spin" role="img" aria-label="Working"></span></span>';
+    if ((r && r.phase === 'running') || (it.restarting === true && it.status === 'cant_check')) return `<span class="lead"><span class="spin" role="img" aria-label="${r && r.phase === 'running' ? 'Working' : 'Restarting'}"></span></span>`;
     if (cls === 'ok') return `<span class="lead ok" title="Done">${svgTick}</span>`;
-    const risk = cls === 'bad' || mgHost(it) ? 'red' : cls === 'warn' && it.risk !== 'red' ? 'yellow' : (it.risk in MG_RISK ? it.risk : 'yellow');
+    const risk = cls === 'bad' || (mgHost(it) && it.login !== true) ? 'red' : cls === 'warn' && it.risk !== 'red' ? 'yellow' : (it.risk in MG_RISK ? it.risk : 'yellow');
     return `<span class="lead" title="${MG_RISK[risk]}"><span class="risk ${risk}" data-risk="${risk}"></span></span>`;
   }
   function mgButton(it) {
@@ -1582,7 +1583,7 @@
     if (kind === 'fix') {
       if (ewFixNeedsClaude(it)) return noClaudeNote('small');
       // "Try again" does not do the thing itself a second time for sure: an outline, like Copy
-      const again = (it.last_run || {}).result === 'fix_failed' || (!!r && r.phase === 'done' && (r.kind === 'fix' || r.result === 'not_fixed' || (r.not_fixed || []).length > 0));
+      const again = (it.last_run || {}).result === 'fix_failed' || (!!r && r.phase === 'done' && (r.kind === 'fix' || r.result === 'not_fixed'));
       return `<button class="btn small ${again ? '' : 'primary '}ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${off || ` title="${esc(ewFixTitle(it))}"`}>${again ? 'Try again' : 'Fix it'}</button>`;
     }
     if (kind === 'copy') return `<button class="btn small ew-copy" data-action="ew-copy" data-text="${esc(it.command)}" title="${esc(it.command)}">${svgCopy}Copy the command</button>`;
@@ -1596,7 +1597,7 @@
   }
   function mgRow(it) {
     const open = state.ewOpen.has(it.id), run = mgRun(it), say = mgSay(it), host = mgHost(it);
-    const name = host ? (/^Cannot log in\./.test(it.hint || '') ? 'Cannot log in' : 'Could not be checked') : ewName(it);
+    const name = host ? (it.login === true ? 'Waits at its login screen' : /^Cannot log in\./.test(it.hint || '') ? 'Cannot log in' : 'Could not be checked') : ewName(it);
     let ver = host || (run && run.phase === 'done' && run.ok) ? '' : ewVersion(it);
     // "2 packages" counts what the button takes: a package named in "Left alone" or in its own row is not in it
     const live = (it.members || []).filter(p => !p.stuck && !p.kept && !p.remove).length, n = /^(\d+) packages?$/.exec(ver);
@@ -1650,7 +1651,7 @@
   function mgSplit(rows) {
     const out = { show: [], self: [], alone: [], lines: [], asleep: null, old: [] };
     for (const it of rows) {
-      if (mgHost(it) && it.status !== 'failed') out.asleep = it;
+      if (mgHost(it) && it.status !== 'failed' && it.login !== true) out.asleep = it;
       else if (it.as_of && !mgRun(it)) out.old.push(it);
       else if (mgIsRow(it)) out.show.push(it);
       else if (it.status === 'ok' && (it.self_handled === true || /^(Restarts|Installs) itself/.test(it.manual || ''))) out.self.push(it);
@@ -1683,7 +1684,7 @@
     let prev = null;
     const rows = list.map(c => { const when = c.at && c.at !== prev ? ' ' + mgWhen(c.at) : ''; prev = c.at;
       return `<div class="mg-xr" data-kind="${esc(c.kind)}"><span class="k">${esc(MG_KIND[c.kind] || c.kind || '')}${esc(when)}</span><span class="v">${esc(c.text || '')}</span></div>`; }).join('');
-    const sw = m.routine === 'on' ? `<div class="mg-xr mg-xsw"><span class="v">Rivet does the routine things on ${esc(label)} by itself.</span><button class="mg-quiet" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="0">Ask me first</button></div>`
+    const sw = m.apply !== true ? '' : m.routine === 'on' ? `<div class="mg-xr mg-xsw"><span class="v">Rivet does the routine things on ${esc(label)} by itself.</span><button class="mg-quiet" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="0">Ask me first</button></div>`
       : m.routine === 'off' ? `<div class="mg-xr mg-xsw"><span class="v">Rivet asks before every routine thing on ${esc(label)}.</span><button class="mg-quiet" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="1">Do them by itself</button></div>` : '';
     return `<div class="mg-x" data-machine="${esc(m.id)}">${rows || `<div class="mg-xr"><span class="v quiet">Rivet has changed nothing on ${esc(label)} today.</span></div>`}${sw}</div>`;
   }
@@ -1695,22 +1696,30 @@
   }
   function mgGroup(g, rows, q) {
     const m = g.machine || {}, s = mgSplit(rows), label = m.label || g.title;
-    const head = m.status === 'failed' ? 'not checked' : m.status === 'unreachable' ? [m.os, 'not reachable'].filter(Boolean).join(', ') : (m.os || '');
-    const hasChanged = !!g.machine && (m.routine === 'on' || m.routine === 'off' || (Array.isArray(m.changed) && m.changed.length > 0));
+    const away = s.asleep && s.asleep.restarting === true, atLogin = rows.some(it => mgHost(it) && it.login === true);
+    const head = away || atLogin ? [m.os, away ? 'restarting' : 'at its login screen'].filter(Boolean).join(', ')
+      : m.status === 'failed' ? 'not checked' : m.status === 'unreachable' ? [m.os, 'not reachable'].filter(Boolean).join(', ') : (m.os || '');
+    // `routine` is "off" too for a machine Rivet may not update (no "apply"): nothing to answer there
+    const asked = m.apply === true && (m.routine === 'on' || m.routine === 'off');
+    const hasChanged = !!g.machine && (asked || (Array.isArray(m.changed) && m.changed.length > 0));
     const xOpen = hasChanged && state.mgChanged.has(m.id);
     let body = '';
-    if (m.routine === 'ask' && !q) body += mgConsent(m);
+    // asked once, and only where there is something Rivet could do there (a box that patches itself is not asked)
+    if (m.routine === 'ask' && m.apply === true && !q && (s.show.some(it => mgKind(it, true) === 'do') || rows.some(it => mgRemovables(it).length > 0))) body += mgConsent(m);
     if (m.working) { const w = m.working;
       body += `<div class="mg-work" data-machine="${esc(m.id)}"><span class="lead"><span class="spin" role="img" aria-label="Working"></span></span><p><b>${esc(noDot(w.text || 'Working'))}${w.of ? ',' : '.'}</b>${w.of ? ` ${esc(String(w.done || 0))} of ${esc(String(w.of))} done.` : ''}</p></div>`; }
     for (const it of s.show) body += mgRow(it);
     for (const it of rows) if (!it.as_of && !mgHost(it)) for (const p of mgRemovables(it)) body += mgRemoveRow(it, p);
     if (xOpen) body += mgChangedPanel(m);
     const drawn = body !== '';
-    for (const it of s.lines) body += mgFoot(svgBar, `<b>${esc(it.name)}:</b> ${esc(it.hint || it.reason || 'Rivet could not check this one.')}`, it.status === 'failed' ? 'bad' : '');
+    const spin = '<span class="spin" role="img" aria-label="Restarting"></span>';
+    for (const it of s.lines) body += mgFoot(it.restarting === true ? spin : svgBar, `<b>${esc(it.name)}:</b> ${esc(it.hint || it.reason || 'Rivet could not check this one.')}`, it.status === 'failed' ? 'bad' : it.restarting === true ? 'away' : '');
     if (s.asleep || m.status === 'unreachable') {
       const had = s.old.map(mgThing);
       const when = s.old.length && s.old[0].as_of ? ewWhen(s.old[0].as_of) : '';
-      body += mgFoot(svgBar, `${esc(noDot(m.note || (s.asleep || {}).hint || 'Not reachable'))}.${had.length ? ` <b>Waiting there${when ? ' (' + esc(when) + ')' : ''}:</b> ${had.join(', ')}.` : ''}`, 'asleep');
+      const words = away ? noDot(s.asleep.hint || m.note || 'Restarting') + '.' : atLogin ? '' : noDot(m.note || (s.asleep || {}).hint || 'Not reachable') + '.';
+      const waiting = had.length ? `<b>Waiting there${when ? ' (' + esc(when) + ')' : ''}:</b> ${had.join(', ')}.` : '';
+      if (words || waiting) body += mgFoot(away ? spin : svgBar, [esc(words), waiting].filter(Boolean).join(' '), away ? 'asleep away' : 'asleep');
     }
     const alone = q ? [] : mgAloneItems(rows, s.alone);
     if (alone.length) body += mgFoot(svgBar, `<b>Left alone:</b> ${alone.join('; ')}.`, 'alone');
