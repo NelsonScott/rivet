@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 497 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 532 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -182,4 +182,13 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   write step gets it by running through `machines_apply.remote()` and ending with `needs_password: true`.
   QA: `test_machines_password` (canary scan, line pins), selftest "machine password", e2e
   `other-machines-password`.
+- Homebrew packages that can only be removed (2026-12-27 g, `backend/machines_remove.py`): a leftover
+  (behind or disabled, installed as a dependency, unused) goes with the row's Update, alone it is
+  "Clean up"; a package of yours Homebrew disabled gets Remove (`--other-remove machine:<id>:brew
+  --package cask:<name> --confirmed`). Plain `brew uninstall`, never forced, looked at again right
+  before, judged by `brew info` after. Every script that writes needs `HOMEBREW_NO_AUTOREMOVE=1`:
+  without it brew removes all other unneeded formulae too. "Needs you at" only where
+  `machines_left.at_machine` says being there helps. A removal the machine stops on its password ends
+  `needs_you` + `needs_password`; the app then asks and runs the same Remove / Clean up again with it. QA: `FAKE_SSH_OLD` / `FAKE_SSH_REMOVE`, `test_machines_remove`, e2e
+  `other-machines-remove`.
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.
