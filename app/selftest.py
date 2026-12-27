@@ -971,24 +971,27 @@ def run():
     mapt = dict(mbrew, id="machine:nas:apt", name="apt packages", machine="nas", confirm=False)
     mcopy = dict(mbrew, id="machine:off:brew", action="copy", confirm=False)          # apply is off for that machine
     mmac = dict(mbrew, id="machine:laptop:su-macos", name="macOS", action=None, confirm=False)
+    mts = dict(mbrew, id="machine:laptop:tailscale", name="Tailscale", action="turn_on", confirm=False)   # 2026-12-27 f
+    check(not U.Bridge.other_tickable(mts) and not U.Bridge.other_safe(mts),
+          "Tailscale's \"Turn on automatic updates\" is a setting: never ticked, never in the safe set")
     check(U.Bridge.other_tickable(mbrew) and U.Bridge.other_tickable(mapt), "a machine row with Update can be ticked")
     check(not any(U.Bridge.other_safe(r) for r in (mbrew, mapt, mcopy, mmac)),
           "no machine row is ever in the safe set, not even a patch that needs no confirmation")
     check(not U.Bridge.other_tickable(mcopy) and not U.Bridge.other_tickable(mmac),
           "apply off (Copy) and macOS (no button): not tickable")
     U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0},
-                                       "elsewhere": {"items": rows + [core, mbrew, mapt, mcopy, mmac]}})
+                                       "elsewhere": {"items": rows + [core, mbrew, mapt, mcopy, mmac, mts]}})
     out.clear()
     open(os.path.join(TMP, "other-calls.log"), "w").close()
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True,
-                         "ids": [core["id"], mbrew["id"], "npm:a", mapt["id"], mcopy["id"], mmac["id"]]}))
+                         "ids": [core["id"], mbrew["id"], "npm:a", mapt["id"], mcopy["id"], mmac["id"], mts["id"]]}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
     check(calls == ["--other-update npm:a", "--other-update machine:laptop:brew --confirmed",
                     "--other-update machine:nas:apt", "--other-update %s --confirmed" % core["id"]],
           "ticked: the local row, then the machines one at a time (the one that asks with --confirmed), core last (%s)" % calls)
     refused = [e["other_id"] for e in oevs() if e.get("step") == "done" and e["other"]["result"] == "refused"]
-    check(refused == [mcopy["id"], mmac["id"]], "a Copy row and macOS are refused, never run (%s)" % refused)
+    check(refused == [mcopy["id"], mmac["id"], mts["id"]], "a Copy row, macOS and the Tailscale setting are refused, never run (%s)" % refused)
     out.clear()
     open(os.path.join(TMP, "other-calls.log"), "w").close()
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [mapt["id"], mbrew["id"], "npm:a"]}))

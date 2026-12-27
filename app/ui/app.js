@@ -909,7 +909,7 @@
   // rivet-apply reads (machines_apply.unwell), so the page offers nothing it would refuse.
   function ewUnwell() { return ((state.health || {}).checks || []).length > 0 || !!(state.doc && state.doc.status === 'error'); }
   function ewHeld(it) {
-    if (!it || !ewMachine(it) || it.action !== 'update' || it.status !== 'ok') return null;
+    if (!it || !ewMachine(it) || !/^(update|turn_on)$/.test(it.action || '') || it.status !== 'ok') return null;
     const m = ewMachines().find(x => x.id === it.machine);
     return m && m.hold_when_unwell === true && ewUnwell()
       ? `Not now: this PC reported a problem, and ${m.label || it.machine_label || 'that machine'} is set to be left alone until that is cleared` : null;
@@ -1082,7 +1082,7 @@
     if (it.action === 'ha_install' && ewCore(it)) return `Home Assistant: check_config, then update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ' (no backup: this Home Assistant cannot take one with the update)'}, then wait while it restarts (up to 30 min)`;
     if (it.action === 'ha_install') return `Home Assistant: update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ''}${ewIntegration(it) ? ', then one Home Assistant restart to load it' : ''}`;
     // another machine: the exact remote commands, as rivet-apply rebuilds them (machines_apply.plan)
-    if (ewMachine(it) && it.action === 'update') return (it.does || []).map(c => `${it.host || 'ssh'} $ ${c}`).join('\n');
+    if (ewMachine(it) && /^(update|turn_on)$/.test(it.action || '')) return (it.does || []).map(c => `${it.host || 'ssh'} $ ${c}`).join('\n');
     return it.command ? '$ ' + it.command : '';
   }
   function ewButton(it) {
@@ -1090,6 +1090,9 @@
     switch (it.action) {
       case 'update': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
         return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>Update</button>`;
+      // 2026-12-27 f: a setting on another machine (a Mac's Tailscale updates itself): one click, no checkbox, never in a batch
+      case 'turn_on': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
+        return `<button class="btn small primary ew-do ew-turn-on" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>${esc(it.button || 'Turn on')}</button>`;
       case 'ha_install': return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>Install in HA</button>`;
       case 'copy': return it.command ? `<button class="btn small ew-copy" data-action="ew-copy" data-text="${esc(it.command)}" title="Copy: ${esc(it.command)}" aria-label="Copy the command">${svgCopy}Copy</button>` : '';
       case 'open': return it.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(it.link)}" title="${esc(it.link)}">${it.source === 'ha' ? 'Open in HA' : 'Open'} ↗</button>` : '';
@@ -1302,6 +1305,7 @@
     const todo = it.status === 'rebuilt' ? 'Nothing to do: the version did not change.'
       : ewMachine(it) && it.status === 'ok' ? (it.self_handled ? 'Nothing to do: this machine installs it by itself.' : it.manual ? it.manual + '. Rivet does not do this from here.'
         : ewHeld(it) ? ewHeld(it) + '.'
+        : it.action === 'turn_on' ? `${it.button || 'The button'} changes this one setting on ${it.machine_label || 'that machine'} over ssh, then reads it back:`
         : it.action === 'update' ? `Update runs this on ${it.machine_label || 'that machine'} over ssh, shows the output here, then reads the machine again and checks that things still work:`
         : it.command ? 'Rivet only reads this machine: updating it from here is switched off ("apply": true in its machines.json entry turns it on). To do it yourself, run this in a terminal:' : 'Nothing Rivet can do from here.')
       : it.source === 'podman' && it.stateful ? (it.runbook ? `It holds data, so Rivet never updates it. Upgrade it by hand following the runbook (${it.runbook_title || 'see the link'}).` : 'It holds data, so Rivet never updates it. Upgrade it by hand (back up its data first).')
@@ -1408,7 +1412,7 @@
     const r = state.ewRuns[id] || (state.ewRuns[id] = { id, phase: 'running', lines: [], msg: '', pct: null });
     if (ev.step === 'done') {
       const o = ev.other || {};
-      if (o.result === 'removed' && ev.status === 'ok') {   // Remove worked: the row goes
+      if (/^(removed|turned_on)$/.test(o.result || '') && ev.status === 'ok') {   // Remove worked, or it updates itself from now on (2026-12-27 f): the row goes
         if (state.doc && state.doc.elsewhere && Array.isArray(state.doc.elsewhere.items)) {
           state.doc.elsewhere.items = state.doc.elsewhere.items.filter(i => i.id !== id);
         }

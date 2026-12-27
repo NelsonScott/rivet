@@ -166,9 +166,10 @@ Optional parts, shown only when present:
   password) is remembered and not offered again until a newer version appears or a
   month has passed; the row says which ones need you at the machine, and why.
 
-  Tailscale on a Mac is only ever shown: the Mac app has no update command (it updates
-  from its own menu), so the row says whether the app is set to install its own updates
-  and where to click at the Mac.
+  Tailscale on a Mac has no update command; the app updates itself. When it is set to,
+  Rivet shows nothing unless it has stayed behind for two weeks. When it is not, one
+  button turns its automatic updates on (with `"apply": true`; otherwise the row says
+  where to click at the Mac).
 
 ## Claude Code, optional
 

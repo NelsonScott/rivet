@@ -14,9 +14,10 @@ Rules of this file:
   NAME_RE and passed as its own quoted argument to a constant script.
 - Never macOS itself, Command Line Tools, a restart, a repair: plan() refuses them. Nothing here
   can restart or shut down another machine.
-- Never Tailscale (2026-12-27 c): the Mac app has no update command (`Tailscale update` answers
-  "not supported on this platform" and exits 0; it updates through its own menu). The path that
-  started it and polled for five minutes was removed; plan() refuses the row.
+- Never an update of Tailscale (2026-12-27 c): the Mac app has no update command (`Tailscale update`
+  answers "not supported on this platform" and exits 0). The one thing its row can run is the
+  switch in machines_tailscale (2026-12-27 f): one constant `defaults write`, as the user, that
+  makes the app update itself. Its action is `turn_on`, never `update`.
 - The exit code does not decide. After brew / apt the machine is read again with the collector's
   own read-only script, and the answer is per package: what upgraded counts, what did not is named
   ("needs you at <label>"); the row is `failed` only when nothing upgraded.
@@ -40,6 +41,7 @@ import elsewhere as E
 import elsewhere_apply as EA
 import machines as M
 import machines_left as ML
+import machines_tailscale as MT
 from common import STATE_DIR, LineStream, now_iso
 from common import run as sh_run
 from elsewhere_apply import Refused
@@ -107,7 +109,8 @@ systemctl --failed --no-legend --plain 2>/dev/null
 printf "@@RIVET end\n"
 """
 APT_SHOWN = APT_SCRIPT.strip().splitlines()[-1].split(' "$@"')[0]     # the install line, as the page shows it
-SCRIPTS = {"brew": BREW_SCRIPT, "brew-check": BREW_CHECK_SCRIPT, "apt": APT_SCRIPT, "apt-check": APT_CHECK_SCRIPT}
+SCRIPTS = {"brew": BREW_SCRIPT, "brew-check": BREW_CHECK_SCRIPT, "apt": APT_SCRIPT, "apt-check": APT_CHECK_SCRIPT,
+           "tailscale-auto": MT.AUTO_ON_SCRIPT}
 
 
 # --------------------------------------------------------------------------- what a row may run
@@ -141,14 +144,16 @@ def plan(it: dict) -> dict:
         raise Refused(f"Rivet never restarts another machine: restart {label} yourself.")
     if thing in ("self-update", "dpkg"):
         raise Refused(f"{name}: a repair on {label} is done at the machine, never from Rivet.")
-    if thing == "tailscale":
+    if thing == "tailscale" and not MT.can_turn_on(it):
         raise Refused(f"{name}: the Mac app has no update command; it updates from its own menu at {label}.")
-    if thing not in THINGS:
+    if thing not in (*THINGS, "tailscale"):
         raise Refused(f"{name}: there is nothing here Rivet can update.")
     if it.get("status") != "ok":
         raise Refused(f"{name} on {label} has nothing to update (check again first).")
     if it.get("as_of"):
         raise Refused(f"{label} did not answer at the last check, so its list is old. Check again first.")
+    if thing == "tailscale":                # 2026-12-27 f: no packages, one constant line, one click
+        return {"thing": thing, "runs": [], "names": [], "does": [MT.WRITE], "ask": False}
     members = it.get("members")
     if not isinstance(members, list) or not members:
         raise Refused(f"{name} on {label} lists no packages (check again first).")
@@ -194,6 +199,8 @@ def offer(rows: list, m: dict) -> None:
         if (p["thing"] == "apt") != (m.get("kind") == "debian"):
             continue
         it.update(can_update=True, ask=bool(p["ask"]), does=p["does"])
+        if p["thing"] == "tailscale":
+            MT.offered(it)
 
 
 # --------------------------------------------------------------------------- may it run now
@@ -637,7 +644,7 @@ def run(em, it: dict, state: dict | None, *, confirmed: bool = False) -> int:
     m = machine_for(it)
     if (p["thing"] == "apt") != (m["kind"] == "debian"):
         raise Refused(f"{name}: {m['label']} is a {m['kind']} machine in machines.json. Check again first.")
-    if it.get("action") != "update":
+    if it.get("action") != ("turn_on" if p["thing"] == "tailscale" else "update"):
         raise Refused(f"{name} on {label} has no Update button (check again first).")
     if m.get("hold_when_unwell") is True and unwell(state):
         raise Refused(held_sentence(m["label"]) + ".")
@@ -646,4 +653,6 @@ def run(em, it: dict, state: dict | None, *, confirmed: bool = False) -> int:
     ssh = os.environ.get("RIVET_SSH_BIN") or shutil.which("ssh")
     if not ssh:
         raise Refused("ssh is not installed on this PC.")
+    if p["thing"] == "tailscale":
+        return MT.turn_on(em, it, m, ssh)
     return run_packages(em, it, m, p, ssh)
