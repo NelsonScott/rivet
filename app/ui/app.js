@@ -62,6 +62,9 @@
     ewRestartAsk: null,         // the row id whose "Restart Home Assistant?" confirm is open
     ewTicked: new Set(),        // Other-software row ids ticked for Update now (2026-11-10): only a direct click ticks one
     ewTickedRun: null,          // the ids of a ticked run (otherUpdateMany ticked) until its batch event
+    mgChanged: new Set(),       // 2026-12-27 r: machine ids whose "What changed" is open
+    mgKeeping: null,            // "<machine>|<package>": Keep it was clicked, the fresh state has not come yet
+    mgRoutine: null,            // the machine id whose routine question was just answered, until the fresh state
     query: '',
     menuOpen: false,
     modal: null,                // 'settings' | null
@@ -109,7 +112,6 @@
       else if (msg.type === 'held') onHeld(msg.event);
       else if (msg.type === 'doctor') onDoctor(msg.mode, msg.event);
       else if (msg.type === 'other') onOther(msg.event);
-      else if (msg.type === 'password') onPasswordAsked();
       else if (msg.type === 'caps') { state.caps = Object.assign({}, state.caps, msg.caps || {}); render(); }
       else if (msg.type === 'health') onHealth(msg);
       else if (msg.type === 'version') onVersion(msg);
@@ -180,6 +182,10 @@
     // the result screen keeps the outcome of the rows Update now ran, even once a check drops them
     const shown = new Set((state.apply && state.apply.then) || []);
     for (const id of Object.keys(state.ewRuns)) if (!ewIds.has(id) && !shown.has(id) && state.ewRuns[id].phase !== 'running') delete state.ewRuns[id];
+    // 2026-12-27 r: a result on another machine's row goes by itself at the next check (no Dismiss)
+    const checkedAt = (doc.elsewhere && doc.elsewhere.checked_at) || null;
+    for (const id of Object.keys(state.ewRuns)) { const r = state.ewRuns[id]; if (/^machine:/.test(id) && r.phase === 'done' && r.at !== undefined && checkedAt && r.at !== checkedAt) delete state.ewRuns[id]; }
+    state.mgKeeping = null; state.mgRoutine = null;        // their answer is in this document
     // a ticked row stays ticked while it exists and can still be updated from its row
     for (const id of [...state.ewTicked]) { const it = ewItemById(id); if (!it || !ewTickable(it)) state.ewTicked.delete(id); }
 
@@ -693,22 +699,44 @@
     const v = state.version;
     return v ? `Rivet ${v.text} · opened ${ewWhen(v.started_at)}` : '';
   }
+  // "0.2.0.78 (4889aa9)" -> "0.2.0.78" for the line; the commit stays in the tooltip and in Preferences.
+  // Two builds with the same number (a different commit) keep the whole text, or the line would say nothing.
+  function versionShort(v) {
+    const cut = (t) => String(t || '').replace(/\s*\([^)]*\)\s*$/, '');
+    const a = cut(v.disk.text), b = cut(v.text);
+    return a && b && a !== b ? [a, b] : [v.disk.text, v.text];
+  }
   // Why Restart Rivet has to wait, as far as the page knows (the bridge checks again)
   function restartWait() {
-    if (state.ewPwThen) return 'a password was asked for and its update has not run yet';
     if (checkBusy() || ewBusy()) return 'an update is running';
     if (state.healthRun && state.healthRun.phase === 'running') return 'a fix is running';
     if (state.checking) return 'a check is running';
     return '';
   }
+  // 2026-12-27 r (the redesign): one sentence, one button, and the button is never dead. While
+  // something runs it reads "Restart when it is done" (restartApp {when_done}); once pressed the line
+  // says so and offers "Do not restart" (restartCancel).
   function renderNewer() {
     const v = state.version;
     if (!v || !v.disk) return '';
-    const wait = restartWait();
-    const what = v.disk.newer === false ? 'A different Rivet is installed' : 'A newer Rivet is installed';
-    return `<div class="newer-line" role="status"><span class="nl-text"><b>${what}: ${esc(v.disk.text)}.</b> This window still runs ${esc(v.text)}.${
-      wait ? ` Restart waits: ${esc(wait)}.` : ''}</span>
-      <button class="btn small" data-action="restart-app"${wait || state.restarting ? ' disabled' : ''}>${state.restarting ? 'Restarting…' : 'Restart Rivet'}</button></div>`;
+    const wait = restartWait(), [disk, mine] = versionShort(v);
+    const tip = `${v.disk.text} is on disk; this window runs ${v.text}`;
+    if (v.queued) {
+      const what = /fix/.test(wait) ? 'the fix' : /check/.test(wait) ? 'the check' : 'the update';
+      return `<div class="newer-line queued" role="status" title="${esc(tip)}"><span class="nl-text"><b>Rivet restarts when ${what} is done.</b> It becomes <span class="mono">${esc(disk)}</span>.</span>
+        <button class="btn small" data-action="restart-cancel">Do not restart</button></div>`;
+    }
+    const head = v.disk.newer === false ? `A different Rivet, <span class="mono">${esc(disk)}</span>, is installed.` : `Rivet <span class="mono">${esc(disk)}</span> is installed.`;
+    return `<div class="newer-line${wait ? ' waits' : ''}" role="status" title="${esc(tip)}"><span class="nl-text"><b>${head}</b> This window still runs <span class="mono">${esc(mine)}</span>.${
+      wait ? ` ${esc(wait[0].toUpperCase() + wait.slice(1))}.` : ''}</span>
+      <button class="btn small" data-action="restart-app"${state.restarting ? ' disabled' : ''}>${state.restarting ? 'Restarting…' : wait ? 'Restart when it is done' : 'Restart Rivet'}</button></div>`;
+  }
+  // Preferences, under the title: what this window runs, and what is installed when that is something else
+  function versionPrefs() {
+    const v = state.version;
+    if (!v) return '';
+    const more = v.disk ? ` · <b><span class="mono">${esc(v.disk.text)}</span> is installed</b> <button class="ew-link" data-action="restart-app"${state.restarting || v.queued ? ' disabled' : ''}>${v.queued ? 'Restarts when it is done' : restartWait() ? 'Restart when it is done' : 'Restart Rivet'}</button>` : '';
+    return `<div class="ver-note">Rivet <span class="mono">${esc(v.text)}</span> · opened ${esc(mgWhen(v.started_at))}${more}</div>`;
   }
 
   /* ---- health checks (backend/health.py, 2026-11-01) ---- */
@@ -918,7 +946,8 @@
     const e = elsewhere(), all = (e && Array.isArray(e.items)) ? e.items : [];
     return ewShowContainers() ? all : all.filter(i => i.source !== 'podman');
   }
-  function ewStale() { return ewItems().filter(i => i.status === 'ok').length; }
+  // what waits for the person: on another machine only the rows with a button (2026-12-27 r)
+  function ewStale() { return ewItems().filter(i => i.status === 'ok' && (!ewMachine(i) || (!i.as_of && (mgIsRow(i) || mgRemovables(i).length > 0)))).length; }
   function ewRunning() { return Object.values(state.ewRuns).find(r => r.phase === 'running') || null; }
   // one row streaming, a bulk run between two rows, or Home Assistant restarting: no other Update now
   function ewBusy() { return !!(ewRunning() || state.ewBatch || state.ewHaRestart); }
@@ -959,8 +988,6 @@
     return m && m.hold_when_unwell === true && ewUnwell()
       ? `Not now: this PC reported a problem, and ${m.label || it.machine_label || 'that machine'} is set to be left alone until that is cleared` : null;
   }
-  // a machine row that asks before it runs (and, like HA core, before it is ticked)
-  function ewMachineAsks(it) { return !!it && ewMachine(it) && it.action === 'update' && it.confirm === true; }
   // 2026-12-27 h: some packages of this row go in only with that machine's password. The bridge asks for it
   // in a native box; it never reaches this page.
   function ewPassword(it) { return it && ewMachine(it) && /^(update|restart_update)$/.test(it.action || '') && it.password && (it.password.names || []).length ? it.password : null; }
@@ -1030,16 +1057,16 @@
   // ever ticks one: only a click on its checkbox does, so a major version is never swept in.
   // HA core (2026-11-10) is tickable too, after its own confirmation (ew-tick opens it), and runs last.
   function ewTickable(it) {
-    return !!it && it.status === 'ok' && (it.action === 'update' || it.action === 'ha_install') && !/^(os|supervisor|firmware)$/.test(it.kind || '') && !ewHeld(it);
+    // 2026-12-27 r: never a row of another machine (its own button is the one way to run it)
+    return !!it && !ewMachine(it) && it.status === 'ok' && (it.action === 'update' || it.action === 'ha_install') && !/^(os|supervisor|firmware)$/.test(it.kind || '');
   }
   function ewCore(it) { return !!it && it.source === 'ha' && it.kind === 'core'; }
   function ewItemById(id) { return ewItems().find(i => i.id === id) || null; }
   function ewTickedIds() { return [...state.ewTicked].filter(id => ewTickable(ewItemById(id))); }
   // the ticked rows through otherUpdateMany (no confirmation: ticking was it); rows stream as in a bulk run.
   // Home Assistant core goes last (the bridge orders it the same way): it restarts Home Assistant.
-  // 2026-12-27 b: rows of other machines after every local row, still before core
   function ewCoreLast(ids) {
-    const rank = (id) => { const it = ewItemById(id); return ewCore(it) ? 2 : it && ewMachine(it) ? 1 : 0; };
+    const rank = (id) => (ewCore(ewItemById(id)) ? 1 : 0);
     return ids.map((id, i) => [id, i]).sort((a, b) => (rank(a[0]) - rank(b[0])) || (a[1] - b[1])).map(p => p[0]);
   }
   function ewStartTicked(ids) {
@@ -1291,21 +1318,18 @@
     </div>`;
   }
   // Another machine (2026-12-27 b): what runs where, why the row asks, and the exact remote commands.
-  // Also the confirmation for ticking it for Update now, like HA core's.
-  function renderEwMachineConfirm(it, tick) {
+  function renderEwMachineConfirm(it) {
     const where = it.machine_label || it.host || 'the other machine', thing = (it.id || '').split(':')[2];
     const extra = thing === 'apt' ? `Runs as root on ${where}${ewPassword(it) ? '' : ', and only if it lets its user do that without a password'}. Rivet never restarts ${where}; afterwards it checks for half-installed packages and newly failed services.`
       : /^su-/.test(thing) ? `Exactly this one update from Apple, nothing else. It does not restart ${where}.`
       : `${it.count ? `Exactly these ${it.count - (it.stuck_count || 0)} packages, nothing else. ` : ''}${ewLeftovers(it).length ? `Removes what nothing on ${where} uses: ${ewLeftovers(it).map(p => p.name).join(', ')}. ` : ''}Afterwards Rivet checks that the services Homebrew runs are still up and that nothing has broken links; it says what it finds and repairs nothing.`;
     return `<div class="ew-confirm ew-machine-confirm" data-id="${esc(it.id)}">
       <p><b>${esc(it.button || 'Update')} ${esc(it.name)} on ${esc(where)}?</b> ${esc(it.summary || (it.installed && it.latest ? it.installed + ' → ' + it.latest : ''))}, over ssh.</p>
-      ${it.reason ? `<p class="${it.risk === 'red' ? 'bad' : 'warn'}">${esc(it.reason)}</p>` : ''}
+      ${it.detail || it.reason ? `<p class="${it.risk === 'red' ? 'bad' : 'warn'}">${esc(it.detail || it.reason)}</p>` : ''}
       <p>${esc(extra)}</p>
       ${ewPassword(it) ? `<p>Rivet then asks for the password of ${esc(where)}.</p>` : ''}
       <div class="cmd mono" title="${esc(ewDoes(it, true))}">${esc(ewDoes(it))}</div>
-      <div class="btns"><button class="btn small" data-action="ew-cancel">Cancel</button>${tick
-        ? `<button class="btn small primary" data-action="ew-tick-go" data-id="${esc(it.id)}">Tick for Update now</button>`
-        : `<button class="btn small primary" data-action="ew-go" data-id="${esc(it.id)}">${esc(it.button || 'Update')}</button>`}</div>
+      <div class="btns"><button class="btn small" data-action="ew-cancel">Cancel</button><button class="btn small primary" data-action="ew-go" data-id="${esc(it.id)}">${esc(it.button || 'Update')}</button></div>
     </div>`;
   }
   // macOS itself on another Mac (2026-12-27 k): the one confirmation says what the restart costs
@@ -1325,7 +1349,7 @@
   function renderEwConfirm(it) {
     if (ewCore(it)) return renderEwCoreConfirm(it, state.ewConfirmTick === it.id);
     if (it.action === 'restart_update') return renderEwRestartUpdateConfirm(it);
-    if (ewMachine(it)) return renderEwMachineConfirm(it, state.ewConfirmTick === it.id);
+    if (ewMachine(it)) return renderEwMachineConfirm(it);
     const ha = it.action === 'ha_install';
     return `<div class="ew-confirm" data-id="${esc(it.id)}">
       <p><b>Major update, ${esc(it.installed || '')} → ${esc(it.latest || '')}.</b> ${ha ? 'Home Assistant installs it on the HA VM; a major version can change how it behaves.' : 'A major version can change how it behaves.'}</p>
@@ -1377,7 +1401,10 @@
   }
   // a machine row's details: why this colour, how fresh, and for Homebrew / apt the packages behind it
   function ewMachineDetails(it) {
-    let h = `<div class="ew-mach">${it.reason ? `<p class="${it.risk === 'red' ? 'bad' : ''}"><span class="lbl">Why</span>${esc(it.reason)}</p>` : ''}`;
+    // 2026-12-27 r: the row shows one short sentence (`reason`); everything the collector knows is `detail`, here
+    let h = `<div class="ew-mach">${it.detail || it.reason ? `<p class="${it.risk === 'red' ? 'bad' : ''}"><span class="lbl">Why</span>${esc(it.detail || it.reason)}</p>` : ''}`;
+    // a problem comes first, so the row's one button is Fix it: the row's own verb is still here
+    if (mgKind(it, true) === 'fix' && it.action && !ewHeld(it)) h += `<p><button class="btn small mg-anyway" data-action="ew-update" data-id="${esc(it.id)}"${ewBusy() || mgWorking(it) ? ' disabled' : ''}>${esc(mgVerb(it))} anyway</button></p>`;
     if (it.as_of) h += `<p class="small">${esc(it.machine_label || 'This machine')} did not answer at the last check. This is what it had at ${esc(ewWhen(it.as_of))}.</p>`;
     const ms = Array.isArray(it.members) ? it.members : [];
     const rm = ewRemovables(it);      // one: the row itself has its Remove, so the list has no second one
@@ -1399,7 +1426,7 @@
     if (!ac) return h ? `<div class="ew-after">${h}</div>` : '';
     const list = (cls, lbl, xs) => (xs || []).length ? `<p class="${cls}"><span class="lbl">${lbl}</span>${esc(xs.join('; '))}.</p>` : '';
     h += list('warn', 'Off afterwards', ac.problems) + list('', 'Checked', ac.checked) + list('', 'Not checked', ac.not_checked) + (ac.notes || []).map(n => `<p>${esc(n)}.</p>`).join('');
-    h += list('', 'Fix it did', (ac.earlier || []).concat(ac.did || []));
+    h += list('', 'What the run did', (ac.earlier || []).concat(ac.did || []));
     if (it.can_fix) h += `<p class="small">${esc(it.can_fix === 'steps' ? 'Fix it puts this right from here, then checks again.' : 'Fix it asks Claude to look into it.')}</p>`;
     else if (ac.ok === false && !/^fix/.test(lr.result || '')) h += '<p class="small">Rivet changed nothing else: no rollback, no restart, no repair.</p>';
     return `<div class="ew-after ew-mach">${h}</div>`;
@@ -1450,6 +1477,253 @@
           <div class="meta">${facts.map(f => `<span>${f}</span>`).join('')}${it.link ? `<a href="${esc(it.link)}" data-action="open-url" data-url="${esc(it.link)}">${esc(/\/config\/updates$/.test(it.link) ? 'open in Home Assistant ↗' : it.source === 'ha' ? 'release notes ↗' : it.source === 'podman' ? (/\/tags|tab=tags|pkgs\/container/.test(it.link) ? 'tags ↗' : 'release notes ↗') : 'project page ↗')}</a>` : ''}</div></div>
       </div>`;
   }
+  /* ---- Other machines, redesigned (2026-12-27 r, CONTRACT.md "The redesign of Other machines") ----
+     A machine's group is drawn from its rows' data, never from a list of known ids:
+     - a row = a risk dot (or a spinner, or a green tick), a name, ONE sentence and ONE button whose label
+       is the verb, in one button column. No word tag, no tick box, no banner, no Dismiss.
+     - what wants nothing from the person is not a row: one quiet line per kind at the foot of the card
+       ("Looks after itself: ...", "Left alone: ...").
+     - a key and "…" on a button = it asks for that machine's password first (in the native box).
+     - a result is the row's own sentence in green with a tick; it goes at the next check.
+     - the routine question, asked once per machine, is the first row; "What changed" is the per-machine
+       record behind a quiet button in the group's header. */
+  const svgKey = '<svg class="ic-key" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="16.5" r="5"/><path d="m11 13 10-10"/><path d="m15.5 8.5 3.5 3.5"/><path d="m19 5 2.5 2.5"/></svg>';
+  const svgLoop = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.6-3.5"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.6 3.5"/><path d="M20 20v-4h-4"/></svg>';
+  const svgBar = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12h7"/></svg>';
+  const svgTick = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+  const MG_VERB = { update: 'Update', turn_on: 'Turn on', restart_update: 'Install and restart' };
+  const MG_RISK = { green: 'Green: routine', yellow: 'Yellow: look before you do it', red: 'Red: needs attention' };
+  const MG_KIND = { updated: 'Updated', removed: 'Removed', fixed: 'Fixed', checked: 'Checked after', left: 'Left for you' };
+  // the start of a sentence, for the middle of one; a name keeps its capital
+  const lowerFirst = (s) => { s = String(s || ''); return /^[A-Z][a-z]/.test(s) && !/^(Homebrew|Rivet|Debian|Apple|Xcode|Tailscale|Claude)\b/.test(s) ? s[0].toLowerCase() + s.slice(1) : s; };
+  // "today 10:05", "Dec 26 10:05"
+  const mgWhen = (iso) => { const d = new Date(iso); return isNaN(d) ? String(iso || '') : (d.toDateString() === new Date().toDateString() ? 'today ' : '') + ewWhen(iso); };
+  const noDot = (s) => String(s || '').replace(/[.\s]+$/, '');
+  // the run a row shows. The removal of ONE package belongs to that package's own row for as long as it has one
+  function mgRun(it) { const r = state.ewRuns[it.id] || null; return r && mgPkgRun(it, r.pkg) ? null : r; }
+  function mgPkgRun(it, key) {
+    const r = state.ewRuns[it.id];
+    return r && r.kind === 'remove' && key && r.pkg === key && ewRemovables(it).some(p => !p.kept && ewPkgKey(p) === key) ? r : null;
+  }
+  function mgMachineOf(it) { return ewMachines().find(m => m.id === it.machine) || null; }
+  // a routine run is on for this machine (machines[].working): its buttons wait
+  function mgWorking(it) { const m = mgMachineOf(it); return !!(m && m.working); }
+  // the row's button asks for that machine's password first: whatever the action, as the row says it
+  function mgAsks(it) { const p = it.password; return !!it.action && !!p && (p === true || (p.names || []).length > 0); }
+  function mgVerb(it) { return it.button || MG_VERB[it.action] || 'Update'; }
+  function mgHost(it) { return /:_host$/.test(it.id || ''); }
+  // packages of this row Homebrew no longer offers and the person has not said "Keep it" about
+  function mgRemovables(it) { return ewRemovables(it).filter(p => !p.kept); }
+  // the cure of a refused ssh login is a command: the button copies it
+  function mgHostCommand(it) { const m = /\b(ssh-copy-id \S+)/.exec(it.hint || ''); return m ? m[1] : ''; }
+  // The ONE thing this row's button does, or null when it has none. `still`: as if nothing were running
+  // (the button that was pressed stays where it is, disabled, while its run streams).
+  function mgKind(it, still) {
+    const r = mgRun(it);
+    if (r && r.phase === 'running' && !still) return 'run';
+    if (r && r.phase === 'done' && r.password && (r.kind === 'remove' || r.kind === 'fix' || !mgAsks(it))) return 'password';
+    if (mgHost(it)) return it.status === 'failed' && mgHostCommand(it) ? 'host' : null;
+    if (it.as_of || (it.status !== 'ok' && it.status !== 'updated')) return null;
+    if (it.source === 'machine' && !!it.can_fix && !(it.action === 'restart_update' || it.restarting || it.login)) return 'fix';
+    if (it.action === 'copy') return it.command ? 'copy' : null;
+    if (it.action === 'open') return it.link ? 'open' : null;
+    return it.action ? 'do' : null;
+  }
+  // a row without a button that still has to be seen: a failure, something red, a problem that is open
+  function mgNews(it) {
+    if (mgHost(it)) return it.status === 'failed';
+    if (it.as_of) return false;
+    if (it.status === 'updated') return true;                    // the result of a run, until the next check
+    // the last run was about ONE package that has its own row: that row says it
+    const lr = it.last_run || {}, theirs = !!lr.package && mgRemovables(it).some(p => ewPkgKey(p) === lr.package);
+    // yellow and only doable at that machine: it wants the person, so it is seen (a green one is left alone)
+    const there = it.risk === 'yellow' && /^Needs you at /.test(it.manual || '') && it.self_handled !== true;
+    return it.status === 'ok' && (it.risk === 'red' || there || ((ewNeedsYou(it) || ewRunFailed(it)) && !theirs) || !!ewOpen(it) || !!ewHeld(it));
+  }
+  function mgIsRow(it) { return !!mgRun(it) || !!mgKind(it) || mgNews(it); }
+  // [class, sentence]: '' plain, ok = green with a tick, warn = the dot goes yellow, bad = red
+  function mgSay(it) {
+    const r = mgRun(it), lr = it.last_run || {};
+    if (r && r.phase === 'running') return ['', (r.msg || 'Working…') + (r.pct && r.pct < 100 && !/%/.test(r.msg || '') ? ` ${r.pct}%` : '')];
+    if (r && r.phase === 'done') {
+      if (/^(refused|skipped|restarting)$/.test(r.result || '')) return ['', r.summary || ''];
+      const left = (r.not_fixed || []).length || r.result === 'not_fixed' || (r.kind === 'fix' && !r.ok);
+      const words = mgSummary(r)[0];
+      if (r.ok && !left && !ewAfterOff(it)) return ['ok', words || 'Done.'];
+      if (r.password || r.result === 'needs_you' || r.result === 'partial' || (r.ok && !left)) return ['warn', words || 'Something is off afterwards.'];
+      return ['bad', words || 'It did not work.'];
+    }
+    if (mgHost(it)) return ['bad', String(it.hint || 'Could not be checked.').replace(/^Cannot log in\.\s*/, '').replace(new RegExp('^' + String(it.machine_label || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' could not be checked: '), '')];
+    if (lr.result === 'fixed') return ['ok', lr.note || 'Fixed.'];
+    if (lr.result === 'fix_failed') return ['bad', lr.note || 'Not fixed.'];
+    const h = ewHint(it);
+    if (h) return [h[0], h[1]];
+    if (it.status === 'updated') return ['ok', lr.note || noDot(it.summary || 'Updated') + '.'];
+    return ['', ''];
+  }
+  // a finished run's words: [what it came to, what Rivet did on the way ("Done: ..." in a Fix it summary)]
+  function mgSummary(r) { const m = /^([\s\S]*?)\s+Done: ([\s\S]+)$/.exec(String((r && r.summary) || '')); return m ? [m[1], m[2]] : [String((r && r.summary) || ''), '']; }
+  function mgLead(it, cls) {
+    const r = mgRun(it);
+    if (r && r.phase === 'running') return '<span class="lead"><span class="spin" role="img" aria-label="Working"></span></span>';
+    if (cls === 'ok') return `<span class="lead ok" title="Done">${svgTick}</span>`;
+    const risk = cls === 'bad' || mgHost(it) ? 'red' : cls === 'warn' && it.risk !== 'red' ? 'yellow' : (it.risk in MG_RISK ? it.risk : 'yellow');
+    return `<span class="lead" title="${MG_RISK[risk]}"><span class="risk ${risk}" data-risk="${risk}"></span></span>`;
+  }
+  function mgButton(it) {
+    const r = mgRun(it), running = !!r && r.phase === 'running', kind = mgKind(it, true), where = it.machine_label || 'that machine';
+    const off = running ? ' disabled' : mgWorking(it) ? ` disabled title="Rivet is working on ${esc(where)}"` : ewBusy() ? ' disabled title="Another update is running"' : '';
+    const pwTitle = `Asks for the password of ${where}, in a box. Used for this one run, not saved.`;
+    if (kind === 'password') {
+      const verb = r.kind === 'remove' && r.pkg ? 'Remove' : r.kind === 'fix' ? 'Fix it' : mgVerb(it);
+      return `<button class="btn small primary ew-password" data-action="ew-password" data-id="${esc(it.id)}"${off || ` title="${esc(pwTitle)}"`}>${svgKey}${esc(verb)}…</button>`;
+    }
+    if (kind === 'host') { const c = mgHostCommand(it); return `<button class="btn small ew-copy" data-action="ew-copy" data-text="${esc(c)}" title="${esc(c)}">${svgCopy}Copy the command</button>`; }
+    if (kind === 'fix') {
+      if (ewFixNeedsClaude(it)) return noClaudeNote('small');
+      // "Try again" does not do the thing itself a second time for sure: an outline, like Copy
+      const again = (it.last_run || {}).result === 'fix_failed' || (!!r && r.phase === 'done' && (r.kind === 'fix' || r.result === 'not_fixed' || (r.not_fixed || []).length > 0));
+      return `<button class="btn small ${again ? '' : 'primary '}ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${off || ` title="${esc(ewFixTitle(it))}"`}>${again ? 'Try again' : 'Fix it'}</button>`;
+    }
+    if (kind === 'copy') return `<button class="btn small ew-copy" data-action="ew-copy" data-text="${esc(it.command)}" title="${esc(it.command)}">${svgCopy}Copy the command</button>`;
+    if (kind === 'open') return `<button class="btn small ew-open" data-action="open-url" data-url="${esc(it.link)}" title="${esc(it.link)}">Open ↗</button>`;
+    if (kind !== 'do') return '';
+    const asks = mgAsks(it), held = ewHeld(it);
+    const label = `${asks ? svgKey : ''}${esc(mgVerb(it))}${asks ? '…' : ''}`;
+    const cls = `btn small primary ew-do${it.action === 'turn_on' ? ' ew-turn-on' : ''}${it.action === 'restart_update' ? ' ew-restart-update' : ''}`;
+    if (held) return `<button class="${cls}" disabled title="${esc(held)}">${label}</button>`;
+    return `<button class="${cls}" data-action="ew-update" data-id="${esc(it.id)}"${off || ` title="${esc((asks ? pwTitle + '\n' : '') + ewDoes(it, true))}"`}>${label}</button>`;
+  }
+  function mgRow(it) {
+    const open = state.ewOpen.has(it.id), run = mgRun(it), say = mgSay(it), host = mgHost(it);
+    const name = host ? (/^Cannot log in\./.test(it.hint || '') ? 'Cannot log in' : 'Could not be checked') : ewName(it);
+    let ver = host || (run && run.phase === 'done' && run.ok) ? '' : ewVersion(it);
+    // "2 packages" counts what the button takes: a package named in "Left alone" or in its own row is not in it
+    const live = (it.members || []).filter(p => !p.stuck && !p.kept && !p.remove).length, n = /^(\d+) packages?$/.exec(ver);
+    if (n && live > 0 && live < Number(n[1])) ver = `${live} package${live === 1 ? '' : 's'}`;
+    let html = `<div class="row ew-row mg-row ${open ? 'open' : ''}" data-action="ew-expand" data-id="${esc(it.id)}" data-status="${esc(it.status)}" data-severity="${esc(it.severity)}" data-act="${esc(it.action || '')}" data-safe="0" data-say="${say[0]}" role="button" aria-expanded="${open}">
+      ${mgLead(it, say[0])}
+      <div class="body"><div class="hd"><span class="name" title="${esc(it.name)}">${esc(name)}</span>${ver ? `<span class="ver${it.latest ? '' : ' words'}">${ver}</span>` : ''}</div>
+        ${say[1] ? `<div class="ew-hint ${say[0]}">${esc(say[1])}</div>` : ''}</div>
+      <span class="ew-btn">${mgButton(it)}</span>${svgChev}</div>`;
+    if (state.ewConfirm === it.id) html += renderEwConfirm(it);
+    const did = run && run.phase === 'done' ? mgSummary(run)[1] : '';
+    if (did) html += `<div class="mg-did" data-id="${esc(it.id)}"><b>What the run did:</b> ${esc(did[0].toUpperCase() + did.slice(1))}</div>`;
+    const lines = run ? run.lines.slice(-8) : [];
+    if (run && lines.length && (run.phase === 'running' || (!run.ok && run.kind !== 'fix' && !run.password && !/^(needs_you|partial|refused|skipped|not_fixed)$/.test(run.result || '')))) html += `<div class="r-log" data-id="${esc(it.id)}"><pre class="ew-log mono">${lines.map(esc).join('\n')}</pre></div>`;
+    if (open) html += renderEwDetails(it);
+    return html;
+  }
+  // One row per package Homebrew no longer offers: Remove (it keeps its one confirmation: it cannot be
+  // installed again) and a quiet "Keep it" that is remembered (machineKeep) and stops the question.
+  function mgRemoveRow(it, p) {
+    const key = ewPkgKey(p), r = mgPkgRun(it, key), where = it.machine_label || 'that machine';
+    const mine = !!r && r.phase === 'running', done = !!r && r.phase === 'done', asks = done && !!r.password;
+    const keeping = state.mgKeeping === it.machine + '|' + key;
+    const off = mine || keeping ? ' disabled' : mgWorking(it) ? ` disabled title="Rivet is working on ${esc(where)}"` : ewBusy() ? ' disabled title="Another update is running"' : '';
+    const say = mine ? esc(r.msg || 'Removing…') : keeping ? 'Keeping it…' : done && !asks && !r.ok && !/^(refused|skipped)$/.test(r.result || '') ? esc(r.summary || 'It could not be removed.')
+      : 'Homebrew no longer offers it. Once removed it cannot be installed again.';
+    const btn = asks ? `<button class="btn small mg-rm ew-password" data-action="ew-password" data-id="${esc(it.id)}"${off || ` title="Asks for the password of ${esc(where)}, in a box. Used for this one run, not saved."`}>${svgKey}Remove ${esc(p.name)}…</button>`
+      : `<button class="btn small mg-rm ew-pkg-remove" data-action="ew-remove" data-id="${esc(it.id)}" data-pkg="${esc(key)}"${off || ` title="Remove ${esc(p.name)} from ${esc(where)} (asks first)"`}>Remove ${esc(p.name)}</button>`;
+    return `<div class="row ew-row mg-row mg-remove" data-of="${esc(it.id)}" data-pkg="${esc(key)}">
+      <span class="lead">${mine ? '<span class="spin" role="img" aria-label="Working"></span>' : `<span class="risk yellow" data-risk="yellow" title="${MG_RISK.yellow}"></span>`}</span>
+      <div class="body"><div class="hd"><span class="name">${esc(p.name)}</span><span class="ver">${esc(p.installed || '')}</span></div>
+        <div class="ew-hint${done && !asks && say !== '' && r.summary && !r.ok ? ' bad' : ''}"${p.disabled ? ` title="${esc(p.disabled)}"` : ''}>${say}</div></div>
+      <button class="mg-quiet mg-keep" data-action="mg-keep" data-machine="${esc(it.machine)}" data-pkg="${esc(key)}"${off || ` title="Keeps ${esc(p.name)} on ${esc(where)} and stops asking"`}>Keep it</button>
+      <span class="ew-btn">${btn}</span><span class="chev-slot" aria-hidden="true"></span></div>`;
+  }
+  function mgVer(it) { return it.latest ? String(it.latest) : it.summary ? String(it.summary) : ''; }
+  // a thing in a quiet line: "Tailscale 1.90.8", "apt: 2 packages" (not "apt packages: 2 packages")
+  function mgThing(it) {
+    const v = mgVer(it), name = !it.latest && /packages?/.test(v) ? String(it.name || '').replace(/ packages$/, '') : it.name;
+    return `${esc(name)}${v ? (it.latest ? ' ' : ': ') + esc(v) : ''}`;
+  }
+  // the reason of a thing left alone, as a few words in brackets: one clause, where it has to happen last
+  function mgWhy(it) {
+    const at = /^Needs you at /.test(it.manual || '') ? lowerFirst(it.manual) : '', label = it.machine_label || '';
+    let why = noDot(it.reason || '').split(/\.\s+/).map(lowerFirst).join(', ');
+    if (at && !(label && why.includes(label))) why = why ? `${why}, ${at}` : at;
+    else if (!at && it.manual && !/^Could not be updated$/.test(it.manual)) why = noDot(lowerFirst(it.manual)) + (why ? ': ' + why : '');
+    return why;
+  }
+  // where each row of a machine goes: a row with a button, or words in one of the quiet lines
+  function mgSplit(rows) {
+    const out = { show: [], self: [], alone: [], lines: [], asleep: null, old: [] };
+    for (const it of rows) {
+      if (mgHost(it) && it.status !== 'failed') out.asleep = it;
+      else if (it.as_of && !mgRun(it)) out.old.push(it);
+      else if (mgIsRow(it)) out.show.push(it);
+      else if (it.status === 'ok' && (it.self_handled === true || /^(Restarts|Installs) itself/.test(it.manual || ''))) out.self.push(it);
+      else if (it.status === 'ok' || it.status === 'kept') out.alone.push(it);
+      else if (it.status === 'failed' || it.status === 'cant_check') out.lines.push(it);
+    }
+    return out;
+  }
+  function mgFoot(mark, html, cls) { return `<div class="foot ${cls || ''}"><span class="lead">${mark}</span><p>${html}</p></div>`; }
+  function mgSelfItem(it) {
+    const why = /itself/.test(it.manual || '') ? it.manual : /^Installs itself/.test(it.reason || '') ? '' : it.reason;
+    return `${mgThing(it)}${why ? ` (${esc(noDot(lowerFirst(why)))})` : ''}`;
+  }
+  function mgAloneItems(rows, alone) {
+    const items = [];
+    for (const it of rows) for (const p of (it.members || [])) {
+      if (p.kept) items.push(`${esc(p.name)}${p.installed ? ' ' + esc(p.installed) : ''} (kept)`);
+      else if (p.stuck && !it.as_of) items.push(`${esc(p.name)} (${esc(noDot(lowerFirst(p.stuck)))})`);
+    }
+    for (const it of alone) {
+      if ((it.members || []).length) continue;                 // its packages are named above, or have rows of their own
+      const why = mgWhy(it);
+      items.push(`${mgThing(it)}${why ? ` (${esc(why)})` : ''}`);
+    }
+    return items;
+  }
+  // "What changed": what Rivet did on this machine today and at its last run (machines[].changed, newest first)
+  function mgChangedPanel(m) {
+    const list = Array.isArray(m.changed) ? m.changed : [], label = m.label || 'this machine';
+    let prev = null;
+    const rows = list.map(c => { const when = c.at && c.at !== prev ? ' ' + mgWhen(c.at) : ''; prev = c.at;
+      return `<div class="mg-xr" data-kind="${esc(c.kind)}"><span class="k">${esc(MG_KIND[c.kind] || c.kind || '')}${esc(when)}</span><span class="v">${esc(c.text || '')}</span></div>`; }).join('');
+    const sw = m.routine === 'on' ? `<div class="mg-xr mg-xsw"><span class="v">Rivet does the routine things on ${esc(label)} by itself.</span><button class="mg-quiet" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="0">Ask me first</button></div>`
+      : m.routine === 'off' ? `<div class="mg-xr mg-xsw"><span class="v">Rivet asks before every routine thing on ${esc(label)}.</span><button class="mg-quiet" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="1">Do them by itself</button></div>` : '';
+    return `<div class="mg-x" data-machine="${esc(m.id)}">${rows || `<div class="mg-xr"><span class="v quiet">Rivet has changed nothing on ${esc(label)} today.</span></div>`}${sw}</div>`;
+  }
+  // The one consent, asked once per machine that Rivet may update ("apply": true) and never answered
+  function mgConsent(m) {
+    const label = m.label || 'this machine', wait = state.mgRoutine === m.id ? ' disabled' : '';
+    return `<div class="mg-ask" data-machine="${esc(m.id)}"><p class="q">Let Rivet do the routine things on ${esc(label)} by itself?<span class="why">Green updates, leftovers nothing uses, and its own fix steps after an update. It still asks before anything yellow, anything that cannot be undone, and any password.</span></p>
+      <span class="act"><button class="mg-quiet" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="0"${wait}>Keep asking me</button><button class="btn small primary" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="1"${wait}>Yes, do it</button></span></div>`;
+  }
+  function mgGroup(g, rows, q) {
+    const m = g.machine || {}, s = mgSplit(rows), label = m.label || g.title;
+    const head = m.status === 'failed' ? 'not checked' : m.status === 'unreachable' ? [m.os, 'not reachable'].filter(Boolean).join(', ') : (m.os || '');
+    const hasChanged = !!g.machine && (m.routine === 'on' || m.routine === 'off' || (Array.isArray(m.changed) && m.changed.length > 0));
+    const xOpen = hasChanged && state.mgChanged.has(m.id);
+    let body = '';
+    if (m.routine === 'ask' && !q) body += mgConsent(m);
+    if (m.working) { const w = m.working;
+      body += `<div class="mg-work" data-machine="${esc(m.id)}"><span class="lead"><span class="spin" role="img" aria-label="Working"></span></span><p><b>${esc(noDot(w.text || 'Working'))}${w.of ? ',' : '.'}</b>${w.of ? ` ${esc(String(w.done || 0))} of ${esc(String(w.of))} done.` : ''}</p></div>`; }
+    for (const it of s.show) body += mgRow(it);
+    for (const it of rows) if (!it.as_of && !mgHost(it)) for (const p of mgRemovables(it)) body += mgRemoveRow(it, p);
+    if (xOpen) body += mgChangedPanel(m);
+    const drawn = body !== '';
+    for (const it of s.lines) body += mgFoot(svgBar, `<b>${esc(it.name)}:</b> ${esc(it.hint || it.reason || 'Rivet could not check this one.')}`, it.status === 'failed' ? 'bad' : '');
+    if (s.asleep || m.status === 'unreachable') {
+      const had = s.old.map(mgThing);
+      const when = s.old.length && s.old[0].as_of ? ewWhen(s.old[0].as_of) : '';
+      body += mgFoot(svgBar, `${esc(noDot(m.note || (s.asleep || {}).hint || 'Not reachable'))}.${had.length ? ` <b>Waiting there${when ? ' (' + esc(when) + ')' : ''}:</b> ${had.join(', ')}.` : ''}`, 'asleep');
+    }
+    const alone = q ? [] : mgAloneItems(rows, s.alone);
+    if (alone.length) body += mgFoot(svgBar, `<b>Left alone:</b> ${alone.join('; ')}.`, 'alone');
+    const su = m.self_updating && m.self_updating.enabled === true, note = m.status === 'ok' ? noDot(m.note || '') : '';
+    if (!q && (su || s.self.length) && m.status !== 'unreachable') {
+      body += mgFoot(svgLoop, `<b>Looks after itself:</b> ${su && note ? esc(lowerFirst(note)) + '. ' : ''}${s.self.length ? (su && note ? 'Waiting for that: ' : '') + s.self.map(mgSelfItem).join(', ') + '.' : drawn || alone.length ? '' : 'Nothing waiting.'}`, 'self');
+    } else if (!q && !body) body += mgFoot(svgBar, m.status === 'ok' ? `${note ? esc(note) + '. ' : ''}Nothing waiting.` : 'Nothing to show.', 'empty ew-mempty');
+    return `<div class="ew-group machine" data-group="${esc(g.id)}"${g.machine ? ` data-status="${esc(m.status || '')}" data-routine="${esc(m.routine || '')}"` : ''}>
+        <div class="ew-sub"><span class="ew-sub-t">${esc(g.title)}</span>${head ? `<span class="os" title="${esc(m.error || head)}">${esc(head)}</span>` : ''}${
+          hasChanged ? `<button class="mg-quiet mg-more${xOpen ? ' open' : ''}" data-action="mg-changed" data-machine="${esc(m.id)}" aria-expanded="${xOpen}">What changed${svgChev}</button>` : ''}</div>
+        <div class="card ew-card machine" data-label="${esc(label)}">${body}</div></div>`;
+  }
+
   // the safe rows of a group as the section shows them (filter applied)
   function ewGroupRows(gid, q) {
     const matches = (it) => !q || `${it.name} ${it.source} ${EW_SRC[it.source] || ''} ${it.command || ''} ${it.hint || ''} ${it.what || ''} ${it.used_by || ''} ${it.machine_label || ''} ${it.reason || ''} ${(it.members || []).map(p => p.name).join(' ')}`.toLowerCase().includes(q);
@@ -1481,7 +1755,8 @@
     const note = [`Outside dnf and Flatpak`,
       failed ? `<span class="bad">${failed} check${failed === 1 ? '' : 's'} failed</span>` : '',
       cant ? `${cant} can’t check` : '', e.checked_at ? `checked ${hhmm(e.checked_at)}` : ''].filter(Boolean).join(' · ');
-    const body = groups.length ? groups.map(({ g, rows }) => { const m = g.machine, ticks = !!m || rows.some(ewTickable);   // a machine's card always: names share one edge down the page
+    const body = groups.length ? groups.map(({ g, rows }) => { const m = g.machine, ticks = rows.some(ewTickable);
+      if (/^m:/.test(g.id)) return mgGroup(g, rows, q);          // another machine: its own layout (2026-12-27 r)
       return `<div class="ew-group${m ? ' machine' : ''}" data-group="${esc(g.id)}"${m ? ` data-status="${esc(m.status || '')}"` : ''}>
         <div class="ew-sub"><span class="ew-sub-t">${esc(g.title)}<span class="n">${m ? rows.filter(i => i.status === 'ok').length : rows.length}</span></span>${m ? ewMachineNote(m) : ''}${ewBulkControl(g, rows)}</div>
         <div class="card ew-card ${m ? 'machine' : esc(g.id)}${ticks ? ' ticks' : ''}">${rows.length ? rows.map(it => renderEwRow(it, g.id, ticks)).join('')
@@ -1554,6 +1829,9 @@
       r.phase = 'done'; r.ok = ev.status === 'ok'; r.result = o.result || (r.ok ? 'updated' : 'failed');
       r.summary = ev.summary || ev.msg || ''; r.restart = o.restart || null;
       r.password = [ev.needs_password, o.needs_password, ((o.item || {}).last_run || {}).needs_password].includes(true);    // 2026-12-27 h
+      // 2026-12-27 r: what the update's own fix steps put right and what is still off; `at`: the check this result belongs to
+      r.fixed = [].concat(o.fixed || ev.fixed || []); r.not_fixed = [].concat(o.not_fixed || ev.not_fixed || []);
+      r.at = (elsewhere() || {}).checked_at || null;
       if (o.item && state.doc && state.doc.elsewhere && Array.isArray(state.doc.elsewhere.items)) {
         state.doc.elsewhere.items = state.doc.elsewhere.items.map(i => i.id === o.item.id ? o.item : i);
       }
@@ -1596,21 +1874,13 @@
     if (!items.length || !ok) toast(ev.summary || (ok ? 'Home Assistant restarted.' : 'Home Assistant was not restarted.'), false, 6000);
     render();
   }
-  // Update now with a ticked row that needs a machine's password (2026-12-27 h): the bridge asks up front,
-  // then the run starts. Skipping there leaves out only the packages that need it.
-  function ewAskFirst(ids, go) {
-    if (!ids.some(id => ewPassword(ewItemById(id)))) { go(); return; }
-    state.ewPwThen = go;
-    send({ cmd: 'machinePassword', ids });
-  }
-  function onPasswordAsked() { const go = state.ewPwThen; state.ewPwThen = null; if (go) { go(); render(); } }
   function ewStartFix(it) {
     state.ewRuns[it.id] = { id: it.id, kind: 'fix', phase: 'running', lines: [], msg: ewMachine(it) ? `Looking at ${it.machine_label || 'the other machine'}…` : 'Claude is looking into it…', pct: null };
     send({ cmd: 'otherFix', id: it.id });
   }
   function ewStartRemove(it, pkg) {
     if (ewMachine(it)) {
-      state.ewRuns[it.id] = { id: it.id, kind: 'remove', phase: 'running', lines: [], msg: `Connecting to ${it.machine_label || 'the other machine'}…`, pct: null };
+      state.ewRuns[it.id] = { id: it.id, kind: 'remove', pkg, phase: 'running', lines: [], msg: `Removing ${String(pkg || '').replace(/^[a-z]+:/, '')} from ${it.machine_label || 'the other machine'}…`, pct: null };
       send({ cmd: 'otherRemove', id: it.id, package: pkg, confirmed: true });
       return;
     }
@@ -2338,7 +2608,7 @@
     const dark = resolvedTheme() === 'dark';
     const size = s.type_size === 'comfortable' ? 'comfortable' : 'compact';
     return `<div class="backdrop" data-action="close-modal"><div class="modal" role="dialog" aria-label="Preferences" data-stop>
-      <div class="modal-h"><img class="app-icon sm" src="rivet-icon.png" alt="" aria-hidden="true"><div><div class="t">Preferences</div>${state.version ? `<div class="ver-note">${esc(versionNote())}</div>` : ''}</div>
+      <div class="modal-h"><img class="app-icon sm" src="rivet-icon.png" alt="" aria-hidden="true"><div><div class="t">Preferences</div>${versionPrefs()}</div>
         <button class="btn icon" data-action="close-modal" aria-label="Close">${svgX}</button></div>
       <div class="modal-b">
         <div class="set-h">APPEARANCE</div>
@@ -2397,7 +2667,13 @@
       if (checkBusy() && !force) return;             // never yank the floor from under an update or a fix
       requestCheck(state.view === 'updates' || state.view === 'empty');
     },
-    'restart-app': () => { if (restartWait() || state.restarting) return; state.restarting = true; send({ cmd: 'restartApp' }); },
+    // never a dead button (2026-12-27 r): while something runs the restart is queued, not refused
+    'restart-app': () => {
+      if (state.restarting) return;
+      if (restartWait()) { send({ cmd: 'restartApp', when_done: true }); return; }
+      state.restarting = true; send({ cmd: 'restartApp', when_done: true });
+    },
+    'restart-cancel': () => { send({ cmd: 'restartCancel' }); },
     'quit-steam': () => { toast('Asking Steam to quit…', true, 4000); send({ cmd: 'quitSteam' }); },
     'select-safe': () => { state.menuOpen = false; if (state.view === 'updates') selectSafe(); },
     'select-security': () => { state.menuOpen = false; if (state.view === 'updates' && securityCount()) selectSecurity(); },
@@ -2430,28 +2706,25 @@
       if (!ids.length && !other.length) return;
       // One run at a time: a second click (double-click, or a click that lands before the
       // first progress event) is ignored until a terminal event arrives.
-      if (state.view === 'applying' || (state.apply && !state.apply.result) || state.ewPwThen) return;
+      if (state.view === 'applying' || (state.apply && !state.apply.result)) return;
       if (other.length && ewBusy()) { toast('Other software is still updating. Try again when it finishes.', false, 5000); return; }
       if (t && t.disabled !== undefined) t.disabled = true;
-      ewAskFirst(other, () => {
-        if (!ids.length) {                         // only Other rows: no system run, they stream in their rows
-          ewStartTicked(other);
-          actions['scroll-elsewhere']();
-          return;
-        }
-        state.apply = newApply(ids);
-        state.apply.then = other;
-        state.view = 'applying';
-        send({ cmd: 'apply', items: ids });
-      });
+      if (!ids.length) {                         // only Other rows: no system run, they stream in their rows
+        ewStartTicked(other);
+        actions['scroll-elsewhere']();
+        return;
+      }
+      state.apply = newApply(ids);
+      state.apply.then = other;
+      state.view = 'applying';
+      send({ cmd: 'apply', items: ids });
     },
     'ew-tick': (t) => {
       const it = ewItemById(t.dataset.id);
       if (!it || !ewTickable(it)) return;
       if (state.ewTicked.has(it.id)) { state.ewTicked.delete(it.id); return; }
       // HA core (2026-11-10): ticking it is a decision to restart Home Assistant, so it asks first
-      // 2026-12-27 b: the same for a row of another machine that asks before it runs
-      if (ewCore(it) || ewMachineAsks(it)) { state.ewConfirm = it.id; state.ewConfirmTick = it.id; state.ewRestartAsk = null; return; }
+      if (ewCore(it)) { state.ewConfirm = it.id; state.ewConfirmTick = it.id; state.ewRestartAsk = null; return; }
       state.ewTicked.add(it.id);
     },
     'ew-tick-go': (t) => {
@@ -2557,7 +2830,7 @@
     'ew-password': (t) => {
       const it = ewItemById(t.dataset.id), r = it && state.ewRuns[it.id];
       if (!r || ewBusy()) return;
-      state.ewRuns[it.id] = { id: it.id, kind: r.kind, phase: 'running', lines: [], msg: `Waiting for the password of ${it.machine_label || 'the other machine'}…`, pct: null };
+      state.ewRuns[it.id] = { id: it.id, kind: r.kind, pkg: r.pkg, phase: 'running', lines: [], msg: `Waiting for the password of ${it.machine_label || 'the other machine'}…`, pct: null };
       send({ cmd: 'otherPassword', id: it.id });
     },
     'ew-fix': (t) => {
@@ -2590,6 +2863,23 @@
       if (it && !ewBusy() && (ewMachine(it) ? ewRemovables(it).some(p => ewPkgKey(p) === pkg) : ewRemovable(it))) ewStartRemove(it, pkg);
     },
     'ew-dismiss': (t) => { delete state.ewRuns[t.dataset.id]; },
+    // ---- Other machines, redesigned (2026-12-27 r) ----
+    'mg-changed': (t) => { const id = t.dataset.machine; state.mgChanged.has(id) ? state.mgChanged.delete(id) : state.mgChanged.add(id); },
+    // the routine question (and its way back in "What changed"): the bridge writes the answer into
+    // machines.json and pushes a fresh state, which is what redraws the group
+    'mg-routine': (t) => {
+      const id = t.dataset.machine;
+      if (!id || state.mgRoutine) return;
+      state.mgRoutine = id;
+      send({ cmd: 'machineRoutine', id, on: t.dataset.on === '1' });
+    },
+    // "Keep it": remembered for this package on this machine; the fresh state names it under "Left alone"
+    'mg-keep': (t) => {
+      const id = t.dataset.machine, pkg = t.dataset.pkg;
+      if (!id || !pkg || state.mgKeeping || ewBusy()) return;
+      state.mgKeeping = id + '|' + pkg;
+      send({ cmd: 'machineKeep', id, package: pkg });
+    },
     'ew-copy': (t) => {
       const text = String(t.dataset.text || '').slice(0, 500);
       if (!text) return;
@@ -2925,11 +3215,21 @@
     later(900, () => ev({ step: 'done', status: 'ok', summary: `${it.name} was uninstalled from Home Assistant. (mock: nothing ran)`, other: { id, result: 'removed', item: null, removed: true } }));
   }
 
+  const mockVersion = { text: '0.2.0.73 (mock)', started_at: new Date().toISOString(), disk: null, queued: false };
+  // change the sample document like the backend would, then push it as the fresh state
+  function mockMachines(change) {
+    if (!mockDoc) return;
+    change(mockDoc);
+    const d = clone(state.doc || mockDoc);
+    change(d);
+    later(250, () => receive({ type: 'state', state: d }));
+  }
   function mockHandle(msg) {
     switch (msg.cmd) {
       case 'ready':
         receive({ type: 'settings', settings: mockSettings });
-        receive({ type: 'version', version: { text: '0.2.0.73 (mock)', started_at: new Date().toISOString(), disk: null } });
+        if (params.get('newer')) mockVersion.disk = { text: '0.2.0.78 (4889aa9)', newer: true };
+        receive({ type: 'version', version: clone(mockVersion) });
         loadSample().then(d => {
           mockDoc = d;
           receive({ type: 'state', state: clone(d) });
@@ -2962,6 +3262,11 @@
       case 'otherUpdateMany': mockOtherMany((msg.ids || []).filter(id => (msg.ticked ? ewTickable : ewSafe)(ewItemById(id) || {}))); break;
       case 'otherStop': if (mockBatch) mockBatch.stop = true; break;
       case 'otherRemove': mockRemove(msg.id); break;
+      // 2026-12-27 r/s: the two answers the redesign sends; like the bridge, a fresh state is the reply
+      case 'machineRoutine': mockMachines(d => { const m = ((d.elsewhere || {}).machines || []).find(x => x.id === msg.id); if (m) m.routine = msg.on === true ? 'on' : 'off'; }); break;
+      case 'machineKeep': mockMachines(d => { for (const it of ((d.elsewhere || {}).items || [])) if (it.machine === msg.id) for (const p of (it.members || [])) if ((p.cask ? 'cask:' : 'formula:') + p.name === msg.package) { p.kept = true; delete p.remove; } }); break;
+      case 'restartApp': later(300, () => { if (mockVersion.disk) { mockVersion.queued = msg.when_done === true && !!restartWait(); receive({ type: 'version', version: clone(mockVersion) }); if (!mockVersion.queued) toast('(mock) Rivet would restart here.', false, 3000); } }); break;
+      case 'restartCancel': mockVersion.queued = false; receive({ type: 'version', version: clone(mockVersion) }); break;
       case 'otherFix': later(1200, () => receive({ type: 'other', event: { other_id: msg.id, step: 'done', status: 'ok', summary: 'Fixed: Home Assistant needed a restart to load it (mock: nothing ran).', other: { id: msg.id, result: 'fixed', item: null } } })); break;
       case 'haRestart': later(1200, () => receive({ type: 'other', event: { other_id: 'ha:_restart', step: 'done', status: 'ok', summary: 'Restarted Home Assistant. (mock)', other: { id: 'ha:_restart', result: 'restarted', items: [] } } })); break;
       case 'copyText': try { navigator.clipboard.writeText(msg.text).catch(() => {}); } catch (e) { /* no clipboard in this browser */ } break;
