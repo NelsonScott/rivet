@@ -1291,6 +1291,7 @@
   function renderEwMachineConfirm(it, tick) {
     const where = it.machine_label || it.host || 'the other machine', thing = (it.id || '').split(':')[2];
     const extra = thing === 'apt' ? `Runs as root on ${where}${ewPassword(it) ? '' : ', and only if it lets its user do that without a password'}. Rivet never restarts ${where}; afterwards it checks for half-installed packages and newly failed services.`
+      : /^su-/.test(thing) ? `Exactly this one update from Apple, nothing else. It does not restart ${where}.`
       : `${it.count ? `Exactly these ${it.count - (it.stuck_count || 0)} packages, nothing else. ` : ''}${ewLeftovers(it).length ? `Removes what nothing on ${where} uses: ${ewLeftovers(it).map(p => p.name).join(', ')}. ` : ''}Afterwards Rivet checks that the services Homebrew runs are still up and that nothing has broken links; it says what it finds and repairs nothing.`;
     return `<div class="ew-confirm ew-machine-confirm" data-id="${esc(it.id)}">
       <p><b>${esc(it.button || 'Update')} ${esc(it.name)} on ${esc(where)}?</b> ${esc(it.summary || (it.installed && it.latest ? it.installed + ' → ' + it.latest : ''))}, over ssh.</p>

@@ -26,6 +26,7 @@ os.environ["RIVET_CONFIG_DIR"] = str(SCRATCH / "config")
 import elsewhere as E  # noqa: E402
 import elsewhere_apply as EA  # noqa: E402
 import machines as M  # noqa: E402
+import machines_apple as MAP  # noqa: E402
 import machines_apply as MA  # noqa: E402
 import machines_left as ML  # noqa: E402
 import machines_remove as MR  # noqa: E402
@@ -162,7 +163,7 @@ class TheSwitch(Base):
         rows = self.collect()
         self.assertEqual({k: r["action"] for k, r in rows.items()},
                          {BREW: "update", TS: "turn_on", MACOS: None,          # TS (f): a setting, test_machines_tailscale
-                          "machine:laptop:su-command-line-tools-for-xcode": None, APT: "update"})
+                          "machine:laptop:su-command-line-tools-for-xcode": "update", APT: "update"})      # k
         b = rows[BREW]
         self.assertTrue(b["confirm"])                       # yellow: ffmpeg 7 -> 9
         self.assertEqual(b["does"], ["brew upgrade -- ffmpeg gh jq ripgrep aom x265 libpng openssl@3",
@@ -307,7 +308,7 @@ class Refusals(Base):
     def test_rows_that_stay_with_the_person_at_the_machine(self):
         self.collect()
         self.refused(MACOS, r"Apple's updates are installed at MacBook, never from Rivet")
-        self.refused("machine:laptop:su-command-line-tools-for-xcode", r"never from Rivet")
+        self.refused("machine:laptop:su-command-line-tools-for-xcode", r"needs the password of MacBook")      # 2026-12-27 k
         # 2026-12-27 c: also when a tampered state.json gives the Tailscale row an Update button
         self.tamper(TS, action="update", can_update=True, does=["x"], command="ssh laptop Tailscale update --yes")
         self.refused(TS, r"has no Update button", confirmed=True)
@@ -806,14 +807,16 @@ class WriteCommands(unittest.TestCase):
         '"$B" uninstall --formula -- "$1" 2>&1 </dev/null',
         'sudo -n true 2>/dev/null',
         'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y -- "$@" 2>&1 </dev/null',
+        # machines_apple (2026-12-27 k): one update, by its label
+        'sudo -n softwareupdate --install "$1" --agree-to-license 2>&1 </dev/null',
         # 2026-12-27 f: the one setting, as the user
         'defaults write io.tailscale.ipn.macsys SUAutomaticallyUpdate -bool true 2>&1 </dev/null',
     }
     # programs that change nothing, and for the ones that could, the only first arguments allowed
     READS = {"export": None, "printf": None, "echo": None, "[": None, "exit": None, "shift": None, "head": None,
-             "tail": None, "command": ("-v",), "systemctl": ("--failed",), "defaults": ("read",),
+             "tail": None, "command": ("-v",), "systemctl": ("--failed",), "defaults": ("read",), "softwareupdate": ("--history",),
              '"$B"': ("services", "missing", "linkage", "info")}
-    READ_ONLY = ("brew-check", "apt-check", "brew-look")
+    READ_ONLY = ("brew-check", "apt-check", "brew-look", "history")
     KEYWORDS = ("if", "then", "else", "fi", "do", "done", "!")
 
     def segments(self, script: str) -> list[list[str]]:
@@ -833,7 +836,7 @@ class WriteCommands(unittest.TestCase):
 
     def test_the_complete_list_of_write_commands(self):
         seen = set()
-        for key, script in {**MA.SCRIPTS, **MR.SCRIPTS}.items():
+        for key, script in {**MA.SCRIPTS, **MR.SCRIPTS, **MAP.SCRIPTS}.items():
             self.assertNotIn("'", script, key)                       # travels as ONE single-quoted argument
             self.assertTrue(script.lstrip().startswith(('printf "@@RIVET begin', "export LC_ALL=C")), key)
             self.assertIn('printf "@@RIVET begin\\n"', script, key)
@@ -847,6 +850,7 @@ class WriteCommands(unittest.TestCase):
         self.assertEqual(seen, self.WRITES)
         self.assertEqual(sorted(MA.SCRIPTS), ["apt", "apt-check", "brew", "brew-check", "tailscale-auto"])
         self.assertEqual(sorted(MR.SCRIPTS), ["brew-look", "brew-remove"])
+        self.assertEqual(sorted(MAP.SCRIPTS), ["history", "install"])
 
     def test_nothing_can_restart_or_shut_down_or_remove(self):
         for key, script in MA.SCRIPTS.items():

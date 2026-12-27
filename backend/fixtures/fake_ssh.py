@@ -60,6 +60,11 @@ next read shows what a real machine would. The story per tool:
                     Turning automatic updates on is remembered in FAKE_SSH_STATE, like an upgrade.
                     "Behind for 15 days" is not told here: the test ages machines-tailscale.json.
 
+    FAKE_SSH_SU     Apple's updates on the laptop (2026-12-27 k, backend/machines_apple.py): ok (default) | fail
+                    (softwareupdate says so, exit 1) | quiet (exit 0 and it is still waiting) | gone ("No such
+                    update", exit 0, as the real one ends) | lost (the link drops, it goes in all the same)
+                    | dropped (the link drops, nothing goes in) | nolist (Apple gives no list afterwards)
+
 The machine's password (2026-12-27 h, backend/machines_password.py): FAKE_SSH_PASSWORD is the right one.
 A script that carries a password gets it on stdin and nowhere else (this fake fails when it sees it in
 its arguments). FAKE_SSH_LOG then has `PASSWORD check right | wrong | denied` per attempt.
@@ -440,6 +445,70 @@ def ts_auto() -> str:
     return "1" if st.get("ts_auto") else os.environ.get("FAKE_SSH_TS_AUTO", "")
 
 
+SU = os.environ.get("FAKE_SSH_SU", "ok")
+SU_ALL = {"Command Line Tools for Xcode 27.3-27.3":
+          "Title: Command Line Tools for Xcode 27.3, Version: 27.3, Size: 525423KiB, Recommended: YES, ",
+          "macOS 27.3.1-26C91":
+          "Title: macOS 27.3.1, Version: 27.3.1, Size: 6277347KiB, Recommended: YES, Action: restart, "}
+
+
+def su_list() -> str:
+    if st.get("su_nolist"):
+        return "Software Update Tool\n\nCan\u2019t connect to the Apple Software Update server.\n"
+    left = [k for k in SU_ALL if k not in (st.get("su_done") or [])]
+    return "Software Update Tool\n\nFinding available software\n" + (
+        "Software Update found the following new or updated software:\n" + "".join(f"* Label: {k}\n\t{SU_ALL[k]}\n" for k in left)
+        if left else "No new software available.\n")
+
+
+def su_history() -> None:
+    """machines_apple.HISTORY_SCRIPT. Read-only."""
+    assert not ARGS and "--install" not in script
+    rows = "".join(f"{k.rsplit('-', 1)[0]:<51}{k.rsplit('-', 1)[1]:<11}12/27/2026, 18:02:11  \n" for k in st.get("su_done") or [])
+    emit({"begin": "", "history": "Display Name                                       Version    Date                  \n"
+          "------------                                       -------    ----                  \n"
+          "Command Line Tools for Xcode 27.2                  27.2       12/12/2026, 17:21:32  \n" + rows})
+
+
+def su_install() -> None:
+    """machines_apple.INSTALL_SCRIPT: one label, no restart."""
+    assert len(ARGS) == 1 and "--restart" not in script and "--all" not in script, ARGS
+    note("softwareupdate")
+    say("@@RIVET begin")
+    if not ROOT:
+        say("@@RIVET nosudo")
+        sys.exit(77)
+    label, name = ARGS[0], ARGS[0].rsplit("-", 1)[0]
+    say("Software Update Tool")
+    say("Finding available software")
+    if SU == "gone" or label not in SU_ALL:
+        say(f"{label}: No such update")
+        say("No updates are available.")
+        sys.exit(0)
+    assert "Action: restart" not in SU_ALL[label], "this script must never get an update that restarts"
+    say(f"Downloading {name}")
+    for pct in ("0.00", "20.51", "20.90", "61.00", "100.00"):
+        say(f"Downloading: {pct}%")
+    if SU == "echo":
+        say(f"debug: {PW}")
+    if SU == "dropped":
+        lost()
+    if SU == "fail":
+        say(f"Error: {name} failed to install: not enough free space")
+        sys.exit(1)
+    say(f"Downloaded {name}")
+    say(f"Installing {name}")
+    if SU == "quiet":
+        sys.exit(0)
+    st["su_done"] = sorted(set(st.get("su_done") or []) | {label})
+    st["su_nolist"] = SU == "nolist"
+    save(st)
+    if SU == "lost":
+        lost()
+    say(f"Done with {name}")
+    say("Done.")
+
+
 def tailscale_auto_on() -> None:
     """machines_tailscale.AUTO_ON_SCRIPT: the one setting, then the same setting read back."""
     assert not ARGS and "-bool true" in script and "softwareupdate" not in script, ARGS
@@ -540,6 +609,10 @@ if "update --yes" in script or "Tailscale update" in script:
     sys.exit(64)
 elif host == "laptop" and "defaults write" in script:
     tailscale_auto_on()
+elif host == "laptop" and "softwareupdate --history" in script:
+    su_history()
+elif host == "laptop" and "softwareupdate --install" in script:
+    su_install()
 elif "RIVET_PW" in script and "SUDO_ASKPASS" not in script:
     password_check()
 elif host == "laptop" and "@@RIVET formulae" in script:
@@ -576,12 +649,7 @@ elif host == "laptop":
           "brew-unused": "\n".join(unused),
           "brew-info": brew_info(False, sorted({p["name"] for p in behind["formulae"]} | set(unused))),
           "brew-info-casks": brew_info(True, [p["name"] for p in behind["casks"]]),
-          "softwareupdate": "Software Update Tool\n\nFinding available software\n"
-                            "Software Update found the following new or updated software:\n"
-                            "* Label: Command Line Tools for Xcode 27.3-27.3\n"
-                            "\tTitle: Command Line Tools for Xcode 27.3, Version: 27.3, Size: 525423KiB, Recommended: YES, \n"
-                            "* Label: macOS 27.3.1-26C91\n"
-                            "\tTitle: macOS 27.3.1, Version: 27.3.1, Size: 6277347KiB, Recommended: YES, Action: restart, \n"})
+          "softwareupdate": su_list()})
 elif host == "pi@raspberrypi.local":
     assert "apt list --upgradable" in command
     debian(model="Raspberry Pi 4 Model B Rev 1.5", kernel="6.18.65+rpt-rpi-v8",

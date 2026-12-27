@@ -40,6 +40,13 @@
 > row goes. With apply off the row is as in (c). New file `STATE_DIR/machines-tailscale.json`. See
 > "Tailscale on a Mac" under Other machines.
 
+> **Changed 2026-12-27 (k): Apple's own updates on a Mac (all additive; `backend/machines_apple.py`).**
+> Why: with the password box (h) a "Needs you at <label>" for Command Line Tools was no longer true. A
+> `su-` row whose list entry does not restart the Mac gets **Update** on a machine with `"apply": true`:
+> it asks for that machine's password, installs exactly that one update by its label, then the Mac's own
+> install history and its list decide. New row field `apple: {label, title, restart, os, why}`. See
+> "Apple's updates on a Mac" under Other machines.
+
 > **Changed 2026-12-27 (g): Homebrew packages that can only be removed (all additive;
 > `backend/machines_remove.py`).** The row said "needs you at <label>" for packages nobody can
 > update, there or here. The read script now also asks Homebrew what is unused and what it has
@@ -1138,8 +1145,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   from before this change loses its `command` the same way. The App Store build, or a current one: no row; the feed unreadable: a
   failed row. `su-<name>` per `softwareupdate -l` entry: red + `badge: security` when the title says
   Security (a Rapid Security Response), yellow + `badge: restart` when its action is restart, else
-  green; always `manual: "Needs you at <label>"` (it asks for that machine's password; never
-  installed remotely), and for macOS itself the reason says when macOS is set to install it by itself.
+  green; `manual: "Needs you at <label>"` (it asks for that machine's password), except what (k) below
+  gives a button, and for macOS itself the reason says when macOS is set to install it by itself.
   `brew`: ONE row, `summary` "N packages", members sorted yours first (`brew leaves` and casks), pinned
   formulae left out; yellow when one you installed jumps a major version or when Homebrew's own list
   is 14 days old or more (said first), else green; the reason gives the split ("174 behind: 38 you
@@ -1187,7 +1194,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     A member name that does not match `^[A-Za-z0-9][A-Za-z0-9._+@/:-]{0,127}$` (no leading dash, no
     shell character), or a row with more packages than `members` lists, keeps `copy`.
   - **Never.** An update of `tailscale` (its one setting is (f), below; 2026-12-27 c: "<name>: the Mac app has no update command; it updates
-    from its own menu at <label>."), `su-*` rows (macOS, Command Line Tools: "Needs you at <label>"),
+    from its own menu at <label>."), a `su-*` row that restarts the Mac (2026-12-27 k: the others are below),
     `softwareupdate`, `restart`, `self-update`, `dpkg`, `_host`, `_config`. No code path restarts or shuts down another
     machine. `rivet-apply` ends these `refused`, exit 2, having started nothing.
   - **`rivet-apply --other-update machine:<id>:<thing> [--confirmed]`.** Rebuilt from state.json AND
@@ -1304,6 +1311,23 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     - *App Store build:* no row; the App Store updates it.
     - While the Mac does not answer, a kept row has no button; a kept row that says the app updates
       itself and carries no `behind_days` (written before this change) is dropped.
+  - **Apple's updates on a Mac (2026-12-27 k, `machines_apple.py`).** `softwareupdate -l` gives a label,
+    a title and whether it restarts; the row keeps them in `apple`. Two updates with one title get
+    different ids (`-<version>` at the end of the second).
+    - *Which rows.* `apple.restart` is exactly `false` (unknown counts as a restart), apply on, `ok`, no
+      `as_of`, a label that matches `^[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,127}$`. `action: "update"`,
+      `manual: null`, `password: {names: [name], only: true}`, reason "No restart. Rivet asks for the
+      password of <label>." It can be ticked for Update now, never in the safe set. A kept row of a
+      Mac that does not answer: no button, `manual: "Waits for <label>"`.
+    - *The run.* `machines_apple.INSTALL_SCRIPT`: `sudo -n softwareupdate --install "$1"
+      --agree-to-license`, the label as its own quoted argument, wrapped by (h) for the password. Never
+      `--all`, `--recommended`, `--restart`, `--force`. Up to an hour (`RIVET_APPLE_TIMEOUT_S`);
+      "Downloading: 41.20%" becomes `pct` and the row's line. Root is enough here: an owner's password
+      (`--user`, `--stdinpass`) is only for macOS itself on Apple silicon.
+    - *What decides.* `softwareupdate --install` ends 0 for a label Apple withdrew. So: `updated` when
+      `softwareupdate --history` lists that title and version, or when the command ended 0 and the list,
+      read again, no longer has the label. "No such update" = failed, "Apple no longer offers it". Still
+      listed = failed, with the line softwareupdate gave. List unreadable or link lost = "could not confirm".
   - **With that machine's password (2026-12-27 h, `machines_password.py`).** For a machine with
     `"apply": true` only.
     - *Which packages.* An entry of machines-left.json whose `why` is "its installer asks for the
@@ -1490,6 +1514,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   `backend/tests/test_machines_password.py` (2026-12-27 h: right, wrong, not allowed, link lost, a tool
   that echoes the password; a canary looked for in every file and all output; the real shell text
   under sh, bash and dash with a fake sudo), selftest "machine password", e2e `other-machines-password`.
+  `backend/tests/test_machines_apple.py` and e2e `other-machines-apple` (2026-12-27 k).
 
 **Shell extension.** Unchanged and must stay so: it reads `groups`/`summary`, and `elsewhere` is
 neither, so Other software can never inflate the top-bar badge. (There is no flag for counting it; one

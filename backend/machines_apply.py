@@ -12,8 +12,8 @@ Rules of this file:
 - Everything is rebuilt from state.json AND machines.json. The host is the config entry's; the
   only words of the other machine that travel back to it are package names, each matched against
   NAME_RE and passed as its own quoted argument to a constant script.
-- Never macOS itself, Command Line Tools, a restart, a repair: plan() refuses them. Nothing here
-  can restart or shut down another machine.
+- Never macOS itself, a restart, a repair: plan() refuses them. Nothing here can restart or shut
+  down another machine. Apple's updates that need no restart (2026-12-27 k) are machines_apple.
 - Never an update of Tailscale (2026-12-27 c): the Mac app has no update command (`Tailscale update`
   answers "not supported on this platform" and exits 0). The one thing its row can run is the
   switch in machines_tailscale (2026-12-27 f): one constant `defaults write`, as the user, that
@@ -40,6 +40,7 @@ import time
 import elsewhere as E
 import elsewhere_apply as EA
 import machines as M
+import machines_apple as MAP
 import machines_left as ML
 import machines_password as MP
 import machines_remove as MR
@@ -142,7 +143,9 @@ def plan(it: dict, *, password: bool = False) -> dict:
     thing = thing_of(it)
     if it.get("source") != "machine":
         raise Refused(f"{name} is not a row of another machine.")
-    if thing.startswith("su-") or thing == "softwareupdate":
+    if MAP.is_apple(thing):                 # 2026-12-27 k
+        return MAP.plan(it, password=password)
+    if thing == "softwareupdate":
         raise Refused(f"{name}: Apple's updates are installed at {label}, never from Rivet.")
     if thing == "restart":
         raise Refused(f"Rivet never restarts another machine: restart {label} yourself.")
@@ -224,6 +227,9 @@ def offer(rows: list, m: dict) -> None:
         if p["thing"] == "tailscale":
             MT.offered(it)
             continue                    # never asks for a password: it writes one setting as the user
+        if p["thing"] == "apple":
+            MAP.offered(it)
+            continue
         asks = [q["name"] for q in it["members"] if q.get("password") and q["name"] in p["names"]]
         if asks:                    # 2026-12-27 h: the app asks for the password before it runs this row
             it["password"] = {"names": asks, "only": len(asks) == len(p["names"]) and not p.get("remove")}
@@ -796,7 +802,9 @@ def run(em, it: dict, state: dict | None, *, confirmed: bool = False) -> int:
     if p["thing"] == "tailscale":
         return MT.turn_on(em, it, m, ssh)
     stopped = password_stop(em, it, m, ssh)
-    return run_packages(em, it, m, p, ssh) if stopped is None else stopped
+    if stopped is not None:
+        return stopped
+    return MAP.install(em, it, m, ssh) if p["thing"] == "apple" else run_packages(em, it, m, p, ssh)
 
 
 def run_check_password(em, item_id: str, state: dict | None) -> int:

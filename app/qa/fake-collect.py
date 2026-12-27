@@ -15,6 +15,7 @@ install its own updates (the read-only scenario's is not). The config and the fa
 state live in the scratch state dir, where qa/fake-apply.py finds them for the REAL rivet-apply.
 RIVET_FAKE_SCENARIO=machines-tailscale (2026-12-27 f): the same, but this Mac's Tailscale does not
 update itself yet. From the third check on it has been behind for 15 days (machines-tailscale.json aged).
+RIVET_FAKE_SCENARIO=machines-apple (2026-12-27 k): the Mac with Apple's own updates waiting, "apply" on.
 RIVET_FAKE_SCENARIO=machines-password (2026-12-27 h): the same, after a first run: on the Mac one app whose
 installer wants the password and one disabled formula are left, and the NAS wants a password for apt.
 RIVET_FAKE_SCENARIO=machines-fix (2026-12-27 i): machines-apply, where the Mac still has what the update
@@ -44,7 +45,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "release":
     doc["flags"]["reboot_required"] = True
     doc["host"]["os"] = "Fedora Linux 44 (Workstation Edition)"
 
-if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password", "machines-remove", "machines-fix"):
+if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password", "machines-remove", "machines-fix", "machines-apple"):
     import datetime, tempfile
     password = os.environ["RIVET_FAKE_SCENARIO"] == "machines-password"
     applying = os.environ["RIVET_FAKE_SCENARIO"] != "machines"

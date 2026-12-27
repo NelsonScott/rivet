@@ -429,7 +429,10 @@ def rows_mac(E, ctx, m: dict, sec: dict, *, tailnet: bool, now: float) -> tuple[
                                    if "end" not in sec else
                                    f"softwareupdate gave no list ({said[:120] or 'no output'}).")))
         for u in ups or []:
-            rows.append(row_softwareupdate(E, m, u, osver, auto))
+            r = row_softwareupdate(E, m, u, osver, auto)
+            if any(x["id"] == r["id"] for x in rows):       # two versions on offer: one row each (2026-12-27 k)
+                r["id"] += "-" + slug(u["version"] or u["label"])
+            rows.append(r)
     elif "end" not in sec:
         rows.append(mrow(E, m, "softwareupdate", "macOS updates", osver, None, status="cant_check",
                          risk="yellow", reason="", what="Apple's Software Update.",
@@ -449,6 +452,7 @@ def row_softwareupdate(E, m: dict, u: dict, osver: str | None, auto: dict) -> di
         risk, why = "yellow", "Installing it restarts the Mac."
     else:
         risk, why = "green", "No restart."
+    head = why                          # 2026-12-27 k: what machines_apple says it with when Rivet may install it
     if is_os and auto["install"]:
         why += " macOS is set to install it by itself overnight; or do it at the Mac."
     else:
@@ -458,6 +462,7 @@ def row_softwareupdate(E, m: dict, u: dict, osver: str | None, auto: dict) -> di
                 badge="security" if security else "restart" if u["restart"] else None,
                 what=("The operating system." if is_os else "From Apple's Software Update."),
                 manual=f"Needs you at {m['label']}", restart=u["restart"],
+                apple={"label": u["label"], "title": title, "restart": u["restart"], "os": is_os, "why": head},
                 size_bytes=(u["kib"] or 0) * 1024 or None)
 
 
@@ -811,6 +816,7 @@ def rows_debian(E, m: dict, sec: dict, *, now: float) -> tuple[list, dict]:
 # --------------------------------------------------------------------------- one machine
 def carried(prev_rows: list, m: dict, now: float) -> list:
     """The rows this machine had the last time it answered, marked with that time."""
+    import machines_apple
     import machines_tailscale
     out = []
     for it in prev_rows:
@@ -830,6 +836,7 @@ def carried(prev_rows: list, m: dict, now: float) -> list:
                 continue                        # kept from before 2026-12-27 f: it updates itself
             # no button on old news, and a row from before 2026-12-27 c had a Copy command macOS never had
             old.update(command=None, manual=f"Needs you at {m['label']}")
+        machines_apple.old_news(old, m)
         out.append(dict(old, as_of=as_of, machine_label=m["label"], host=m["host"]))
     return out
 
