@@ -35,7 +35,7 @@ FAKE = str(BACKEND / "fixtures" / "fake_ssh.py")
 FEED = {"Version": "1.90.6", "MacZipsVersion": "1.90.8"}
 BREW, TS, APT = "machine:laptop:brew", "machine:laptop:tailscale", "machine:nas:apt"
 MACOS = "machine:laptop:su-macos"
-FAKE_KEYS = ("FAKE_SSH_BREW", "FAKE_SSH_TS_AUTO", "FAKE_SSH_DOWN", "FAKE_SSH_APT", "FAKE_SSH_AFTER", "FAKE_SSH_UP",
+FAKE_KEYS = ("FAKE_SSH_BREW", "FAKE_SSH_TS_AUTO", "FAKE_SSH_TS", "FAKE_SSH_DOWN", "FAKE_SSH_APT", "FAKE_SSH_AFTER", "FAKE_SSH_UP",
              "FAKE_SSH_STATE", "FAKE_SSH_LOG", "RIVET_SSH_BIN", "RIVET_MACHINES_FILE")
 
 
@@ -68,7 +68,7 @@ class Base(unittest.TestCase):
             os.environ.pop(k, None)
         os.environ.update(RIVET_SSH_BIN=FAKE, RIVET_MACHINES_FILE=str(self.cfg), FAKE_SSH_STATE=str(self.world),
                           FAKE_SSH_LOG=str(self.log), FAKE_SSH_UP="nas")
-        for f in ("health.json", "state.json", "machines-left.json"):
+        for f in ("health.json", "state.json", "machines-left.json", "machines-tailscale.json"):
             (STATE_DIR / f).unlink(missing_ok=True)
         self.keep = MA.CHECK_TIMEOUT_S
 
@@ -160,17 +160,12 @@ class TheSwitch(Base):
     def test_on_two_rows_get_update_and_nothing_else(self):
         rows = self.collect()
         self.assertEqual({k: r["action"] for k, r in rows.items()},
-                         {BREW: "update", TS: None, MACOS: None,
+                         {BREW: "update", TS: "turn_on", MACOS: None,          # TS (f): a setting, test_machines_tailscale
                           "machine:laptop:su-command-line-tools-for-xcode": None, APT: "update"})
         b = rows[BREW]
         self.assertTrue(b["confirm"])                       # yellow: ffmpeg 7 -> 9
         self.assertEqual(b["does"], ["brew upgrade -- ffmpeg gh jq ripgrep aom x265 libpng openssl@3",
                                      "brew upgrade --cask -- maccy"])
-        # Tailscale (2026-12-27 c): the Mac app has no update command, so the switch gives it nothing
-        t = rows[TS]
-        self.assertEqual((t["confirm"], t["command"], t["manual"]), (False, None, "Needs you at MacBook"))
-        for k in ("can_update", "does", "ask"):
-            self.assertNotIn(k, t)
         self.assertFalse(rows[APT]["confirm"])              # no kernel, libc or the like among them
         self.assertEqual(rows[APT]["does"], ["sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install "
                                              "--only-upgrade -y -- docker-ce syncthing"])
@@ -238,9 +233,9 @@ class WhichRows(unittest.TestCase):
         self.assertEqual(MA.why_left(real, "icu4c", "brew"), "Homebrew did not upgrade it and gave no reason")   # a whole name, not a prefix
         self.assertEqual(MA.why_left([], "curl", "apt"), "apt did not upgrade it and gave no reason")
 
-    def test_tailscale_is_never_planned(self):
+    def test_a_tailscale_that_updates_itself_is_never_planned(self):
         self.assertEqual(MA.THINGS, ("brew", "apt"))
-        for facts in ({}, {"via_tailscale": False}, {"severity": "major"}, {"can_update": True, "action": "update"}):
+        for facts in ({}, {"self_installs": True}, {"self_installs": None}, {"severity": "major"}, {"can_update": True, "action": "update"}):
             with self.assertRaisesRegex(EA.Refused, r"^Tailscale: the Mac app has no update command; "
                                                     r"it updates from its own menu at Box\.$"):
                 MA.plan(self.row("tailscale", name="Tailscale", **facts))
@@ -310,9 +305,10 @@ class Refusals(Base):
         self.refused(MACOS, r"Apple's updates are installed at MacBook, never from Rivet")
         self.refused("machine:laptop:su-command-line-tools-for-xcode", r"never from Rivet")
         # 2026-12-27 c: also when a tampered state.json gives the Tailscale row an Update button
-        self.refused(TS, r"^Tailscale: the Mac app has no update command; it updates from its own menu at MacBook\.$")
         self.tamper(TS, action="update", can_update=True, does=["x"], command="ssh laptop Tailscale update --yes")
-        self.refused(TS, r"the Mac app has no update command", confirmed=True)
+        self.refused(TS, r"has no Update button", confirmed=True)
+        self.tamper(TS, self_installs=True)
+        self.refused(TS, r"^Tailscale: the Mac app has no update command; it updates from its own menu at MacBook\.$")
         for thing, words in (("restart", "never restarts another machine"), ("self-update", "repair"),
                              ("dpkg", "repair"), ("_host", "nothing here")):
             self.refused(self.add_row(thing, members=[{"name": "x"}], command="ssh laptop sudo reboot"), words)
@@ -788,10 +784,12 @@ class WriteCommands(unittest.TestCase):
         '"$B" upgrade -- "$@" 2>&1 </dev/null',
         'sudo -n true 2>/dev/null',
         'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y -- "$@" 2>&1 </dev/null',
+        # 2026-12-27 f: the one setting, as the user
+        'defaults write io.tailscale.ipn.macsys SUAutomaticallyUpdate -bool true 2>&1 </dev/null',
     }
     # programs that change nothing, and for the ones that could, the only first arguments allowed
     READS = {"export": None, "printf": None, "echo": None, "[": None, "exit": None, "shift": None, "head": None,
-             "tail": None, "command": ("-v",), "systemctl": ("--failed",),
+             "tail": None, "command": ("-v",), "systemctl": ("--failed",), "defaults": ("read",),
              '"$B"': ("services", "missing", "linkage")}
     READ_ONLY = ("brew-check", "apt-check")
     KEYWORDS = ("if", "then", "else", "fi", "do", "done", "!")
@@ -825,7 +823,7 @@ class WriteCommands(unittest.TestCase):
                 self.assertNotIn(key, self.READ_ONLY, f"{key} is a check and must not write: {line}")
                 seen.add(line)
         self.assertEqual(seen, self.WRITES)
-        self.assertEqual(sorted(MA.SCRIPTS), ["apt", "apt-check", "brew", "brew-check"])
+        self.assertEqual(sorted(MA.SCRIPTS), ["apt", "apt-check", "brew", "brew-check", "tailscale-auto"])
 
     def test_nothing_can_restart_or_shut_down_or_remove(self):
         for key, script in MA.SCRIPTS.items():
@@ -834,13 +832,17 @@ class WriteCommands(unittest.TestCase):
                                         r"full-upgrade|curl|wget|eval|bash)\b", key)
             files = re.findall(r"(?<![0-9&])>\s*(\S+)", script.replace("2>&1", "").replace("2>/dev/null", ""))
             self.assertEqual([f for f in files if f != "/dev/null"], [], key)
-            self.assertNotRegex(script, r"(?i)tailscale|nohup", key)             # 2026-12-27 c
+            if key != "tailscale-auto":
+                self.assertNotRegex(script, r"(?i)tailscale", key)                # 2026-12-27 c
+            self.assertNotRegex(script, r"nohup|Tailscale", key)
         self.assertEqual(len(re.findall(r"\bsudo\b", "".join(MA.SCRIPTS.values()))), 2)
         self.assertNotRegex("".join(v for k, v in MA.SCRIPTS.items() if k != "apt"), r"\bsudo\b")
 
     def test_the_pin_itself_catches_an_addition(self):
         for bad in ('"$B" cleanup\n', "sudo reboot\n", 'if true; then "$B" uninstall x; fi\n', "X=$(sudo -n id)\n",
-                    'echo hi | sudo tee /etc/x\n', 'systemctl restart docker\n', '"$T" down\n'):
+                    'echo hi | sudo tee /etc/x\n', 'systemctl restart docker\n', '"$T" down\n',
+                    "defaults write io.tailscale.ipn.macsys SUAutomaticallyUpdate -bool false\n",
+                    "defaults delete io.tailscale.ipn.macsys\n"):
             hits = [w for w in self.segments(bad)
                     if not (w[0] in self.READS and (self.READS[w[0]] is None or (w[1] if len(w) > 1 else "") in self.READS[w[0]]))
                     and " ".join(w) not in self.WRITES]

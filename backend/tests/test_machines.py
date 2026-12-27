@@ -353,12 +353,8 @@ class Mac(unittest.TestCase):
         rows, _, _ = one(MAC, mac_out(), resolve={"laptop": "laptop.lan"})
         self.assertEqual((rows["tailscale"]["risk"], rows["tailscale"]["via_tailscale"]), ("green", False))
 
-    def test_tailscale_says_whether_the_app_installs_its_own_updates(self):
-        rows, _, _ = one(MAC, mac_out(ts="1.90.2\nstandalone\nauto=1"), resolve={"laptop": "laptop.lan"})
-        t = rows["tailscale"]
-        self.assertEqual((t["self_installs"], t["risk"], t["manual"], t["command"]), (True, "green", "Needs you at MacBook", None))
-        self.assertEqual(t["reason"], "Tailscale is set to install its own updates on MacBook and has not yet; "
-                                      "opening its menu there starts it.")
+    def test_tailscale_without_automatic_updates_has_a_row(self):
+        # set to update itself = no row (2026-12-27 f): test_machines_tailscale
         for ts in ("1.90.2\nstandalone\nauto=0", "1.90.2\nstandalone\nauto=", "1.90.2\nstandalone",       # an old read: no line
                    "1.90.2\nstandalone\nauto=yes"):
             rows, _, _ = one(MAC, mac_out(ts=ts), resolve={"laptop": "laptop.lan"})
@@ -375,7 +371,7 @@ class Mac(unittest.TestCase):
     def test_tailscale_is_yellow_only_on_a_major_version(self):
         rows, _, _ = one(MAC, mac_out(ts="0.98.1\nstandalone\nauto="), resolve={"laptop": "laptop.lan"})
         self.assertEqual((rows["tailscale"]["severity"], rows["tailscale"]["risk"]), ("major", "yellow"))
-        rows, _, _ = one(MAC, mac_out(ts="1.88.0\nstandalone\nauto=1"), resolve={"laptop": TAILNET_IP})
+        rows, _, _ = one(MAC, mac_out(ts="1.88.0\nstandalone\nauto=0"), resolve={"laptop": TAILNET_IP})
         self.assertEqual((rows["tailscale"]["severity"], rows["tailscale"]["risk"]), ("minor", "green"))
 
     def test_tailscale_current_app_store_or_missing_is_no_row(self):

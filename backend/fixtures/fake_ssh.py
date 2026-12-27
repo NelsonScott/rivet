@@ -36,6 +36,12 @@ next read shows what a real machine would. The story per tool:
     FAKE_SSH_DOWN   hosts that do not answer right now, comma separated (connect timed out)
     FAKE_SSH_SLOW   seconds to sleep per output line (app QA: the run is visible)
 
+    FAKE_SSH_TS     Tailscale on the laptop (2026-12-27 f), comma separated: mas (the App Store build)
+                    | current (nothing newer) | nostick (the write is accepted, the setting still
+                    reads 0) | denied (the write fails) | cut (the link drops after the write).
+                    Turning automatic updates on is remembered in FAKE_SSH_STATE, like an upgrade.
+                    "Behind for 15 days" is not told here: the test ages machines-tailscale.json.
+
 There is no Tailscale update story (2026-12-27 c): the Mac app has no update command, so a script
 that tries one is a bug and ends this fake with exit 64.
 """
@@ -231,6 +237,29 @@ def brew_apply() -> None:
     sys.exit(rc)
 
 
+TS = os.environ.get("FAKE_SSH_TS", "").split(",")
+
+
+def ts_auto() -> str:
+    return "1" if st.get("ts_auto") else os.environ.get("FAKE_SSH_TS_AUTO", "")
+
+
+def tailscale_auto_on() -> None:
+    """machines_tailscale.AUTO_ON_SCRIPT: the one setting, then the same setting read back."""
+    assert not ARGS and "-bool true" in script and "softwareupdate" not in script, ARGS
+    note("tailscale-auto")
+    say("@@RIVET begin")
+    if "denied" in TS:
+        say("Could not write domain io.tailscale.ipn.macsys; exiting")
+    elif "nostick" not in TS:
+        st["ts_auto"] = True
+        save(st)
+    if "cut" in TS:
+        sys.stderr.write("client_loop: send disconnect: Broken pipe\n")
+        sys.exit(255)
+    say(f"@@RIVET auto={ts_auto() or ('0' if 'nostick' in TS else '')}")
+
+
 def apt_apply() -> None:
     assert ARGS and "sudo -n true" in script, ARGS
     note("apt")
@@ -264,6 +293,8 @@ if host in os.environ.get("FAKE_SSH_DOWN", "").split(","):
 if "update --yes" in script or "Tailscale update" in script:
     sys.stderr.write("fake ssh: nothing may try to update Tailscale (the Mac app has no update command)\n")
     sys.exit(64)
+elif host == "laptop" and "defaults write" in script:
+    tailscale_auto_on()
 elif host == "laptop" and "upgrade --cask" in script:
     brew_apply()
 elif host == "laptop" and "services list --json" in script:
@@ -273,7 +304,7 @@ elif host == "laptop":
     behind = {k: [p for p in v if p["name"] not in (st.get("brew_done") or [])] for k, v in BREW.items()}
     emit({"os": f"27.2.1\n26C80\narm64\n{now}",
           "auto": "AutomaticDownload=1\nAutomaticallyInstallMacOSUpdates=1\nCriticalUpdateInstall=1",
-          "tailscale": f"{TS_OLD}\nstandalone\nauto={os.environ.get('FAKE_SSH_TS_AUTO', '')}",
+          "tailscale": f"{'1.90.8' if 'current' in TS else TS_OLD}\n{'mas' if 'mas' in TS else 'standalone'}\nauto={ts_auto()}",
           "brew": f"bin /opt/homebrew/bin/brew\nrefreshed 1\nstamp {now - 600}",
           "brew-leaves": "ffmpeg\ngh\njq\nripgrep",
           "brew-outdated": json.dumps(behind),
