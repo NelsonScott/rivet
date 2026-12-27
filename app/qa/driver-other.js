@@ -85,6 +85,8 @@
     check(mach.filter(g => g !== 'm:').join(',') === ms.map(m => 'm:' + m.id).join(','), 'one group per machine, in the order of machines.json (' + mach + ')');
     check(qa('.ew-group:not(.machine) .ew-sub-t').filter(h => h.closest('.ew-group').dataset.group !== 'm:').every(h => /^(This PC|Home Assistant|Containers)\d+$/.test(txt('.ew-sub-t', h.parentNode))), 'each group has its sub-heading with a count');
     check(qa('.ew-group.machine').every(g => /\d+$/.test(txt('.ew-sub-t', g)) && !!g.querySelector('.ew-mnote')), 'each machine has its name, a count and a status line');
+    const lefts = [...new Set(qa('.ew-group.machine .ew-row .name').map(e => Math.round(e.getBoundingClientRect().left)))];
+    check(lefts.length <= 1, 'the names in every machine group share one left edge (' + lefts + ')');
     // read-only unless its machine has "apply": true (2026-12-27 b): then Update and a checkbox, never Install
     const applies = (r) => (ms.find(m => 'm:' + m.id === r.closest('.ew-group').dataset.group) || {}).apply === true;
     check(qa('.ew-group[data-group^="m:"] .ew-row').every(r => applies(r) ? r.dataset.act !== 'ha_install'
@@ -663,7 +665,7 @@
   }
 
   if (SC === 'other-machines-tailscale') {
-    const TS = 'machine:laptop:tailscale', grp = () => q('.ew-group[data-group="m:laptop"]');
+    const TS = 'machine:laptop:tailscale', BREW_ROW = 'machine:laptop:brew', grp = () => q('.ew-group[data-group="m:laptop"]');
     const count = () => txt('.ew-sub-t', grp());
     const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => { scrollTo(grp(), 70); shot(name + '-' + theme()); }, 8); toggleTheme(); };
     const recheck = (what, fn) => {
@@ -675,7 +677,8 @@
       dumpRows();
       shapeChecks(st().doc);
       const r = row(TS), b = r.querySelectorAll('.ew-btn .btn');
-      check(b.length === 1 && b[0].textContent === 'Turn on automatic updates', 'Tailscale has ONE button: Turn on automatic updates');
+      check(b.length === 1 && b[0].textContent === 'Turn on', 'Tailscale has ONE button: Turn on');
+      check(r.querySelector('.ew-btn').offsetWidth === row(BREW_ROW).querySelector('.ew-btn').offsetWidth, 'its button column is as wide as Homebrew\'s: the tags line up');
       check(!r.querySelector('.cb') && r.dataset.safe === '0' && !r.querySelector('.ew-copy') && !r.querySelector('.ew-manual'), 'no checkbox, not in the safe set, no Copy, no "Needs you"');
       check(txt('.ew-hint', r) === 'Tailscale on MacBook is not set to update itself. Turn that on once and Rivet leaves it alone.', 'the row says why');
       check(b[0].getBoundingClientRect().right <= r.getBoundingClientRect().right && b[0].scrollWidth <= b[0].clientWidth + 1, 'the button fits');

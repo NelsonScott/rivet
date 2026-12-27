@@ -30,7 +30,7 @@ from common import STATE_DIR, write_json_atomic
 
 PATH = STATE_DIR / "machines-tailscale.json"
 QUIET_DAYS = 14
-BUTTON = "Turn on automatic updates"
+BUTTON = "Turn on"
 WRITE = "defaults write io.tailscale.ipn.macsys SUAutomaticallyUpdate -bool true"
 TIMEOUT_S = 30
 _LOCK = threading.Lock()                # the collector reads its machines in parallel

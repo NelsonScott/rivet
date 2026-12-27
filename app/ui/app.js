@@ -1432,7 +1432,8 @@
     const note = [`Outside dnf and Flatpak`,
       failed ? `<span class="bad">${failed} check${failed === 1 ? '' : 's'} failed</span>` : '',
       cant ? `${cant} can’t check` : '', e.checked_at ? `checked ${hhmm(e.checked_at)}` : ''].filter(Boolean).join(' · ');
-    const body = groups.length ? groups.map(({ g, rows }) => { const ticks = rows.some(ewTickable); const m = g.machine; return `<div class="ew-group${m ? ' machine' : ''}" data-group="${esc(g.id)}"${m ? ` data-status="${esc(m.status || '')}"` : ''}>
+    const body = groups.length ? groups.map(({ g, rows }) => { const m = g.machine, ticks = !!m || rows.some(ewTickable);   // a machine's card always: names share one edge down the page
+      return `<div class="ew-group${m ? ' machine' : ''}" data-group="${esc(g.id)}"${m ? ` data-status="${esc(m.status || '')}"` : ''}>
         <div class="ew-sub"><span class="ew-sub-t">${esc(g.title)}<span class="n">${m ? rows.filter(i => i.status === 'ok').length : rows.length}</span></span>${m ? ewMachineNote(m) : ''}${ewBulkControl(g, rows)}</div>
         <div class="card ew-card ${m ? 'machine' : esc(g.id)}${ticks ? ' ticks' : ''}">${rows.length ? rows.map(it => renderEwRow(it, g.id, ticks)).join('')
           : `<div class="ew-empty ew-mempty">${m && m.status === 'ok' ? 'Nothing waiting.' : 'Nothing to show.'}</div>`}</div></div>`; }).join('')

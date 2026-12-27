@@ -1178,7 +1178,7 @@ def run():
     mmac = dict(mbrew, id="machine:laptop:su-macos", name="macOS", action=None, confirm=False)
     mts = dict(mbrew, id="machine:laptop:tailscale", name="Tailscale", action="turn_on", confirm=False)   # 2026-12-27 f
     check(not U.Bridge.other_tickable(mts) and not U.Bridge.other_safe(mts),
-          "Tailscale's \"Turn on automatic updates\" is a setting: never ticked, never in the safe set")
+          "Tailscale's \"Turn on\" is a setting: never ticked, never in the safe set")
     check(U.Bridge.other_tickable(mbrew) and U.Bridge.other_tickable(mapt), "a machine row with Update can be ticked")
     check(not any(U.Bridge.other_safe(r) for r in (mbrew, mapt, mcopy, mmac)),
           "no machine row is ever in the safe set, not even a patch that needs no confirmation")

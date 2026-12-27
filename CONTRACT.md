@@ -1277,7 +1277,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       <label>"`, reason "<label> is set to update Tailscale by itself and has not for N days. Its menu
       there has the update."
     - *Does not update itself:* with apply off, the row of (c). With apply on: `action: "turn_on"`,
-      `button: "Turn on automatic updates"`, `does` the one command, no `manual`, no confirmation.
+      `button: "Turn on"`, `does` the one command, no `manual`, no confirmation.
       `rivet-apply --other-update machine:<id>:tailscale` runs `machines_tailscale.AUTO_ON_SCRIPT`:
       `defaults write io.tailscale.ipn.macsys SUAutomaticallyUpdate -bool true` as the user, then
       `defaults read` of the same key in the same session. Only a `1` read back is success: result
@@ -1332,7 +1332,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       starts, and ends with `{"type": "password", "ids"}`; then the run begins. **Skip** (or a
       password that was wrong twice) leaves out only the packages that need it; a row with nothing
       else ends `skipped` and stays ticked. Never part of "Update the safe ones".
-    - Tailscale's "Turn on automatic updates" (`turn_on`) never asks: it writes the user's own
+    - Tailscale's "Turn on" (`turn_on`) never asks: it writes the user's own
       setting. A password handed over with it is not used, and `--check-password` on that row is
       `failed`, exit 2, nothing sent.
     - macOS itself, a restart and everything else in "Never" stay refused, password or not.
