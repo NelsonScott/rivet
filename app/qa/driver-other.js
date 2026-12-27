@@ -60,7 +60,7 @@
   const btnText = (id) => txt('.ew-btn .btn', row(id));
   const SEV = { major: 0, minor: 1, patch: 2, unknown: 3 };
   let wait = 0, bad = 0, sel0 = -1, count0 = ''; const t0 = Date.now();
-  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-machines-(apply|tailscale|remove)$/.test(SC) ? 150000 : /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
+  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-machines-(apply|tailscale|remove|fix)$/.test(SC) ? 150000 : /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
   const check = (cond, what) => { if (!cond) { bad++; log('CHECK FAILED: ' + what); } else log('ok: ' + what); };
   const steps = [];
   const then = (fn, w) => steps.push([fn, w || 3]);
@@ -790,6 +790,65 @@
     both('machines-remove-done');
     then(() => { const b = q('[data-action="check-now"]'); check(!!b, 'there is a Check now'); if (b) b.click(); }, 5);
     until(() => !row(BREW), 'after the next check the row is gone: nothing left to do', () => check(!/c4nary|not-the-one/.test(document.documentElement.outerHTML + JSON.stringify([st().ewRuns, st().doc])), 'the page never saw the password'));
+  }
+
+  if (SC === 'other-machines-fix') {
+    // 2026-12-27 i: an update that leaves three things off, Fix it twice (a service that will not stay
+    // up the first time), and a clean row at the end. This PC has no Claude Code.
+    const BREW = 'machine:laptop:brew', APT = 'machine:nas:apt';
+    const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => shot(name + '-' + theme()), 8); toggleTheme(); };
+    const fixBtn = (el) => el && el.querySelector('[data-action="ew-fix"]');
+    const ended = () => runOf(BREW) && !runOf(BREW).classList.contains('running');
+    then(() => { check(!fixBtn(row(BREW)), 'before the update: no Fix it'); row(BREW).querySelector('[data-action="ew-update"]').click(); }, 4);
+    then(() => q(`.ew-machine-confirm[data-id="${BREW}"] [data-action="ew-go"]`).click(), 3);
+    until(ended, 'the update ends', () => {
+      const r = runOf(BREW);
+      log('update: [' + r.className + '] ' + txt('.st', r));
+      check(r.classList.contains('needs') && /Updated 9 packages on MacBook, but/.test(txt('.st', r)), 'updated, but: amber');
+      check(txt('[data-action="ew-fix"]', r) === 'Fix it' && !fixBtn(r).disabled, 'the outcome offers Fix it, without Claude Code');
+      check(!/Install Claude Code/.test(row(BREW).innerText + r.innerText), 'and no note about Claude Code');
+      r.querySelector('[data-action="ew-dismiss"]').click();
+    });
+    then(() => {
+      check(txt('.ew-fix', row(BREW)) === 'Fix it' && /^⚠Updated, but the Homebrew service postgresql@17/.test(txt('.ew-hint', row(BREW))), 'dismissed: the row says what is off and has Fix it');
+      scrollTo(row(BREW), 70);
+    }, 3);
+    both('machines-fix-before');
+    then(() => fixBtn(row(BREW)).click(), 1);
+    until(() => runOf(BREW) && runOf(BREW).classList.contains('running') && /Restarting postgresql@17 on MacBook/.test(txt('.st', runOf(BREW))), 'Fix it streams its steps', () => {
+      check(!fixBtn(row(BREW)) && !fixBtn(runOf(BREW)), 'no second Fix it while it runs');
+      shot('machines-fix-running-' + theme());
+    });
+    until(ended, 'the first Fix it ends', () => {
+      const r = runOf(BREW);
+      log('fix 1: [' + r.className + '] ' + txt('.st', r));
+      check(r.classList.contains('needs') && /^⚠ Not fixed: the Homebrew service postgresql@17 does not stay up after a restart \(it says error\).*Done: installed x265; linked gh \(\/opt\/homebrew\/bin\/gh was in the way, now in ~\/moved-by-rivet\//.test(txt('.st', r)), 'what is still wrong, what was done, and where the file went');
+      check(txt('[data-action="ew-fix"]', r) === 'Try again', 'and Try again');
+      scrollTo(row(BREW), 70);
+    });
+    both('machines-fix-not-fixed');
+    then(() => fixBtn(runOf(BREW)).click(), 1);
+    until(ended, 'the second Fix it ends', () => {
+      const r = runOf(BREW);
+      log('fix 2: [' + r.className + '] ' + txt('.st', r));
+      check(r.classList.contains('ok') && /^✓ Fixed: restarted postgresql@17\./.test(txt('.st', r)), 'Fixed, in green');
+      check(!fixBtn(r) && !fixBtn(row(BREW)), 'the button is gone');
+      r.querySelector('[data-action="ew-dismiss"]').click();
+    });
+    then(() => {
+      check(!fixBtn(row(BREW)) && txt('.ew-hint', row(BREW)) === 'Fixed: restarted postgresql@17' && !!row(BREW).querySelector('.badge.patch'), 'dismissed: UPDATED in green, one line about the fix, no button');
+      check(!fixBtn(row(APT)), 'the Debian box has no Fix it');
+      check(!/undefined|null|NaN/.test(q('.ew-group[data-group="m:laptop"]').innerText), 'no stray undefined / null');
+      scrollTo(row(BREW), 70);
+    }, 3);
+    both('machines-fix-after');
+    then(() => row(BREW).click(), 3);
+    then(() => {
+      const a = q(`.ew-expand[data-id="${BREW}"] .ew-after`);
+      log('details: ' + (a ? a.innerText.replace(/\n+/g, ' | ') : 'none'));
+      check(!!a && /Fix it did\s*installed x265; linked gh .*moved-by-rivet.*; restarted postgresql@17/i.test(a.innerText) && !/no rollback/.test(a.innerText), 'the details say what Fix it did');
+    }, 3);
+    then(() => shot('machines-fix-details-' + theme()), 8);
   }
 
   if (SC === 'other-machines') {

@@ -42,7 +42,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "release":
     doc["flags"]["reboot_required"] = True
     doc["host"]["os"] = "Fedora Linux 44 (Workstation Edition)"
 
-if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password", "machines-remove"):
+if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password", "machines-remove", "machines-fix"):
     import datetime, tempfile
     password = os.environ["RIVET_FAKE_SCENARIO"] == "machines-password"
     applying = os.environ["RIVET_FAKE_SCENARIO"] != "machines"

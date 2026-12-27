@@ -927,8 +927,15 @@
   // 2026-12-27 b: `partial` (another machine: some packages went in, the rest need you there) reads the same way
   function ewNeedsYou(it) { return /^(needs_you|partial)$/.test((it.last_run || {}).result || ''); }
   function ewRunFailed(it) { return EW_FAILED.includes((it.last_run || {}).result) && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running'); }
-  // never for a row of another machine (2026-12-27 b): no Claude run against it
-  function ewFixable(it) { return ewRunFailed(it) && it.source !== 'machine'; }
+  // a row of another machine (2026-12-27 i): only when the backend says so (`can_fix`: "steps" = Rivet
+  // does it itself, "claude" = only Claude can look into it); a clean row has no button
+  function ewFixable(it) { return it.source === 'machine' ? !!it.can_fix && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running') : ewRunFailed(it); }
+  function ewFixNeedsClaude(it) { return noClaude() && it.can_fix !== 'steps'; }
+  function ewFixTitle(it) {
+    if (it.source !== 'machine') return 'Claude looks into it (Home Assistant state and logs), retries once, restarts Home Assistant only if a restart is pending';
+    const where = it.machine_label || 'the other machine';
+    return it.can_fix === 'steps' ? `Puts it right on ${where} (restarts the service, links or installs what is missing), then checks again. Deletes nothing.` : `Claude looks into it on ${where} and can try the update once more. Deletes nothing.`;
+  }
   // Fix it needs the Claude Code CLI (2026-11-01 abuse pass): without it the button is a quiet note
   const NO_CLAUDE_TITLE = 'Fix it asks Claude Code to look into a failure. Install Claude Code (claude.com/claude-code), run claude once to log in, then reopen Rivet.';
   function noClaude() { return state.caps.claude === false; }
@@ -1106,9 +1113,11 @@
     if (it.restart_pending && !state.ewRuns[it.id]) return ['warn', 'Downloaded; Home Assistant needs a restart to load it.'];
     // 2026-12-13: waiting on the user in Home Assistant (HACS's one-time warning): amber, no Fix it
     if (ewNeedsYou(it) && !state.ewRuns[it.id]) return ['warn', it.last_run.note || 'Home Assistant is waiting for you.'];
-    if (ewFixable(it) && !state.ewRuns[it.id]) return ['bad', (it.last_run.note || 'The last update failed.').replace(/^(Not fixed: )?/, it.last_run.result === 'fix_failed' ? 'Not fixed: ' : '')];
+    if (ewMachine(it) && /^(fixed|fix_failed)$/.test((it.last_run || {}).result || '') && !state.ewRuns[it.id]) return [it.last_run.result === 'fixed' ? '' : 'warn', it.last_run.note || ''];
+    if (ewFixable(it) && !ewMachine(it) && !state.ewRuns[it.id]) return ['bad', (it.last_run.note || 'The last update failed.').replace(/^(Not fixed: )?/, it.last_run.result === 'fix_failed' ? 'Not fixed: ' : '')];
     // another machine (2026-12-27 b): updated but something is off afterwards; a failed run (no Fix it); on hold
     if (it.status === 'updated' && ewAfterOff(it)) return ['warn', (it.badge === 'done' ? 'Removed, but ' : 'Updated, but ') + ((it.after_check.problems || [])[0] || 'something is off afterwards') + '.'];
+    if (it.status === 'updated' && ewFixable(it)) return ['warn', String(((it.after_check || {}).notes || [])[0] || 'Fix it has something to put right').replace(/ \(brew [^)]*\)$/, '') + '.'];
     if (ewMachine(it) && ewRunFailed(it) && !state.ewRuns[it.id]) return ['bad', it.last_run.note || 'The last update failed.'];
     if (it.status === 'updated' || it.status === 'rebuilt') return null;
     if (ewHeld(it)) return ['warn', ewHeld(it)];
@@ -1163,8 +1172,8 @@
   function ewSecondary(it) {
     const busy = ewBusy() ? ' disabled title="Another update is running"' : '';
     let extra = '';
-    if (ewFixable(it) && !state.ewRuns[it.id] && noClaude()) extra += noClaudeNote('small');
-    else if (ewFixable(it) && !state.ewRuns[it.id]) extra += `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${busy || ' title="Claude looks into it (Home Assistant state and logs), retries once, restarts Home Assistant only if a restart is pending"'}>Fix it</button>`;
+    if (ewFixable(it) && !state.ewRuns[it.id] && ewFixNeedsClaude(it)) extra += noClaudeNote('small');
+    else if (ewFixable(it) && !state.ewRuns[it.id]) extra += `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${busy || ` title="${esc(ewFixTitle(it))}"`}>Fix it</button>`;
     if (ewNeedsYou(it) && it.last_run.link && !state.ewRuns[it.id]) extra += `<button class="btn small ew-open" data-action="open-url" data-url="${esc(it.last_run.link)}" title="${esc(it.last_run.link)}">Open HACS ↗</button>`;
     if (it.restart_pending && it.source === 'ha' && !state.ewRuns[it.id]) extra += `<button class="btn small ew-restart" data-action="ew-restart-ask" data-id="${esc(it.id)}"${busy || ' title="Restart Home Assistant so it loads the downloaded version (asks first)"'}>Restart HA</button>`;
     return extra + ewSecondaryRemove(it);
@@ -1228,10 +1237,10 @@
     const ha = r.kind === 'remove' && !r.ok && (r.link || ewRemoveLink(it));
     const fallback = ha ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(ha)}" title="${esc(ha)}">Open in Home Assistant ↗</button>` : '';
     // waiting on the user (in HA, or at another machine; an update that left something off): amber, no Fix it
-    const needs = r.result === 'needs_you' || r.result === 'partial' || (r.ok && ewAfterOff(it));
+    const needs = r.result === 'needs_you' || (ewMachine(it) && r.result === 'not_fixed') || r.result === 'partial' || (r.ok && ewAfterOff(it));
     const hacs = needs && r.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(r.link)}" title="${esc(r.link)}">Open HACS ↗</button>` : '';
-    const fixable = !r.ok && !needs && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove' && !ewMachine(it);
-    const fix = fixable && noClaude() ? noClaudeNote('small') : fixable ? `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ' title="Claude looks into it (state and logs), retries once, restarts Home Assistant only if a restart is pending"'}>${r.kind === 'fix' ? 'Try again' : 'Fix it'}</button>` : '';
+    const fixable = !r.ok && !needs && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove' && !ewMachine(it) || ewMachine(it) && ewFixable(it) && r.result !== 'refused';
+    const fix = fixable && ewFixNeedsClaude(it) ? noClaudeNote('small') : fixable ? `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ` title="${esc(ewFixTitle(it))}"`}>${r.kind === 'fix' ? 'Try again' : 'Fix it'}</button>` : '';
     // 2026-12-27 h: it stopped on that machine's password; when the row's own Update does not ask for it, this does (a Remove always: g)
     const pw = r.password && (r.kind === 'remove' || !ewPassword(it)) ? `<button class="btn small primary ew-password" data-action="ew-password" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ''}>${r.kind === 'remove' ? 'Remove' : r.kind === 'fix' ? 'Fix it' : esc(it.button || 'Update')} with the password of ${esc(it.machine_label || 'that machine')}</button>` : '';
     const skipped = r.result === 'skipped';       // nothing ran (HA went away mid-bulk): neutral, not red
@@ -1353,11 +1362,13 @@
   function ewAfterDetails(it) {
     const ac = it.after_check, lr = it.last_run || {};
     let h = '';
-    if (lr.note && /^(partial|needs_you|failed)$/.test(lr.result || '')) h += `<p class="${lr.result === 'failed' ? 'bad' : 'warn'}">${esc(lr.note)}${/[.…]$/.test(lr.note) ? '' : '.'}</p>`;
+    if (lr.note && /^(partial|needs_you|failed|fixed|fix_failed)$/.test(lr.result || '')) h += `<p class="${lr.result === 'failed' ? 'bad' : lr.result === 'fixed' ? '' : 'warn'}">${esc(lr.note)}${/[.…]$/.test(lr.note) ? '' : '.'}</p>`;
     if (!ac) return h ? `<div class="ew-after">${h}</div>` : '';
     const list = (cls, lbl, xs) => (xs || []).length ? `<p class="${cls}"><span class="lbl">${lbl}</span>${esc(xs.join('; '))}.</p>` : '';
     h += list('warn', 'Off afterwards', ac.problems) + list('', 'Checked', ac.checked) + list('', 'Not checked', ac.not_checked) + (ac.notes || []).map(n => `<p>${esc(n)}.</p>`).join('');
-    if (ac.ok === false) h += '<p class="small">Rivet changed nothing else: no rollback, no restart, no repair.</p>';
+    h += list('', 'Fix it did', (ac.earlier || []).concat(ac.did || []));
+    if (it.can_fix) h += `<p class="small">${esc(it.can_fix === 'steps' ? 'Fix it puts this right from here, then checks again.' : 'Fix it asks Claude to look into it.')}</p>`;
+    else if (ac.ok === false && !/^fix/.test(lr.result || '')) h += '<p class="small">Rivet changed nothing else: no rollback, no restart, no repair.</p>';
     return `<div class="ew-after ew-mach">${h}</div>`;
   }
   function renderEwDetails(it) {
@@ -1560,7 +1571,7 @@
   }
   function onPasswordAsked() { const go = state.ewPwThen; state.ewPwThen = null; if (go) { go(); render(); } }
   function ewStartFix(it) {
-    state.ewRuns[it.id] = { id: it.id, kind: 'fix', phase: 'running', lines: [], msg: 'Claude is looking into it…', pct: null };
+    state.ewRuns[it.id] = { id: it.id, kind: 'fix', phase: 'running', lines: [], msg: ewMachine(it) ? `Looking at ${it.machine_label || 'the other machine'}…` : 'Claude is looking into it…', pct: null };
     send({ cmd: 'otherFix', id: it.id });
   }
   function ewStartRemove(it, pkg) {

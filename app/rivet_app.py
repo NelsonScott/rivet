@@ -1796,7 +1796,7 @@ class Bridge:
     # Fix it on a failed row (CONTRACT.md, 2026-11-01): one `rivet-apply --other-fix ID`
     # (a bounded claude -p run, see backend/other_fix.py), streamed exactly like an Update.
     def cmd_otherFix(self, msg):
-        if not self.claude_path() and not self.demo:
+        if not self.claude_path() and not self.demo and not self._fix_by_steps(str(msg.get("id") or "")):
             self._other_push_done(str(msg.get("id") or ""), self.NO_CLAUDE, result="refused", clear=False)
             return False
         if self._batch is not None:
@@ -1804,6 +1804,12 @@ class Bridge:
             self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False)
             return False
         return self._other_spawn(msg, "--other-fix")
+
+    # 2026-12-27 i: another machine's Homebrew row that Rivet's own steps can fix needs no Claude Code
+    def _fix_by_steps(self, rid):
+        items = ((self.load_state() or {}).get("elsewhere") or {}).get("items") or []
+        return any(isinstance(i, dict) and i.get("id") == rid and self.is_machine(i) and i.get("can_fix") == "steps"
+                   for i in items)
 
     # Restart Home Assistant core (2026-11-01): after an integration install that left
     # `restart_pending` (once per bulk run, at its end), or from the row's Restart button.

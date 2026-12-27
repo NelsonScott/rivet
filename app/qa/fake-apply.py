@@ -107,6 +107,20 @@ if "--other-remove" in sys.argv and not any(a.startswith("machine:") for a in sy
     out({"step": "done", "status": "ok", "summary": msg, "other": {"id": rid, "result": "removed", "item": None, "removed": True}})
     sys.exit(0)
 
+if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-fix" and ("--other-fix" in sys.argv or "--other-update" in sys.argv):
+    # Fix it on another machine (2026-12-27 i): the REAL rivet-apply with fake_ssh.py as ssh. The
+    # update leaves a stopped service, an unlinked formula and a missing dependency. The first Fix it
+    # meets a service that does not stay up, the second one does not. No Claude Code on this PC.
+    backend = os.path.join(HERE, "..", "..", "backend")
+    sd = os.environ.get("RIVET_STATE_DIR") or os.path.expanduser("~/.local/state/rivet")
+    log = os.path.join(sd, "fake-ssh.log")
+    again = os.path.exists(log) and "APPLY fix-restart" in open(log).read()
+    env = dict(os.environ, RIVET_SSH_BIN=os.path.join(backend, "fixtures", "fake_ssh.py"),
+               RIVET_MACHINES_FILE=os.path.join(sd, "qa-machines.json"), FAKE_SSH_STATE=os.path.join(sd, "fake-ssh-world.json"),
+               FAKE_SSH_LOG=log, FAKE_SSH_UP="nas", FAKE_SSH_SLOW="0.5", FAKE_SSH_AFTER="service,unlinked,missing",
+               FAKE_SSH_FIX="" if again else "stubborn")
+    os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
+
 if "--other-fix" in sys.argv:
     # Fix it (2026-11-01): the REAL backend (other_fix.run) with the canned 2026-11-01 Alexa
     # evidence (backend/fixtures/fix-alexa.json: no Home Assistant call) and a fake claude
