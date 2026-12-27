@@ -1423,6 +1423,8 @@ def decide_action(it: dict) -> dict:
             act = "update"
         elif src == "machine" and it.get("can_update") is True and not it.get("as_of"):
             act = "update"
+        elif src == "machine" and it.get("manual") and not it.get("command"):
+            act = None              # 2026-12-27 c: done at that machine (macOS, Tailscale's own menu): no button
         elif src == "ha" and it.get("installable") and it.get("kind") in ("addon", "integration", "core"):
             act = "ha_install"
         elif it.get("link") and src in ("ha", "gnome-ext"):

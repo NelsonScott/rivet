@@ -1,16 +1,28 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-27 (c): Rivet never updates Tailscale on a Mac, and its row has no command.**
+> Why: the command does not exist on macOS. On a real Mac with the standalone app,
+> `Tailscale update --dry-run` answers "The 'update' command is not supported on this platform" and
+> exits 0; the app updates itself through its own menu and offers no command-line update. So the
+> Tailscale apply path of (b) was removed (not switched off): `rivet-apply --other-update
+> machine:<id>:tailscale` is `refused`, exit 2. The read-only row loses `command` (the Copy command
+> it carried since 2026-12-27 never worked), gets `manual: "Needs you at <label>"` and a new fact
+> `self_installs` (the app's own "Automatically install updates"), and is green on a patch or minor
+> and yellow only on a major version; `via_tailscale` stays as a fact and no longer sets the colour.
+> The Mac read script gained one read-only line (`defaults read io.tailscale.ipn.macsys
+> SUAutomaticallyUpdate`). Updating stays for two rows: Homebrew and apt.
+
 > **Changed 2026-12-27 (b): Other machines can be updated, switched OFF by default (all additive;
 > `backend/machines_apply.py`).** A machine entry in machines.json may carry `"apply": true` (bools
 > only; nothing else turns it on) and `"hold_when_unwell": true`; both land in
 > `elsewhere.machines[]`. With apply on, a machine that answered at this check gets `action:
-> "update"` on three rows only: Homebrew (`brew upgrade` of exactly the listed packages), the
-> standalone Tailscale app (`Tailscale update --yes`, detached, then polled) and apt on a box that does
+> "update"` on two rows only (three until (c) removed Tailscale the same day): Homebrew (`brew
+> upgrade` of exactly the listed packages) and apt on a box that does
 > not install them itself (`sudo -n … apt-get install --only-upgrade`). New row fields `does` (the
 > exact remote commands), `last_run` and `after_check`; `rivet-apply --other-update
 > machine:<id>:<thing>` runs it (results `updated`, `partial`, `needs_you`, `failed`, `refused`). Every
 > update is followed by a read-only look at whether things still work (`after_check`: services still
-> running, no broken links, Tailscale Running, no newly failed unit); a problem is said, never
+> running, no broken links, no newly failed unit); a problem is said, never
 > repaired. macOS, Command Line Tools, a restart and every repair stay with the person at the
 > machine. Machine rows can be ticked for Update now (they run after the local rows), are never in the
 > safe set and never get Fix it. With apply off nothing changes. See "Other machines" under Other
@@ -1016,8 +1028,10 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   On this PC it starts
   `ssh` and one GET of `https://pkgs.tailscale.com/stable/?mode=json`; nothing else.
   - `mac`: `sw_vers`; the three automatic-update keys of
-    `/Library/Preferences/com.apple.SoftwareUpdate`; `/Applications/Tailscale.app` version and whether
-    it is the standalone build (no `_MASReceipt`); `brew` (PATH, else `/opt/homebrew/bin`,
+    `/Library/Preferences/com.apple.SoftwareUpdate`; `/Applications/Tailscale.app` version, whether
+    it is the standalone build (no `_MASReceipt`) and, 2026-12-27 c, whether it installs its own
+    updates (`defaults read io.tailscale.ipn.macsys SUAutomaticallyUpdate`, printed as `auto=<value>`;
+    the line may be absent); `brew` (PATH, else `/opt/homebrew/bin`,
     `/usr/local/bin`): `brew leaves`, `brew outdated --json=v2`, and the age of its own package list
     (newest of its API cache and `FETCH_HEAD`); `softwareupdate -l`, last.
   - `debian`: `/etc/os-release`, `uname -r`, the device-tree model; `apt list --upgradable`; the
@@ -1038,7 +1052,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   apply `badge` (`restart | security`), `summary` (the text shown where a version would be, e.g.
   "174 packages"), `count`, `members` (`[{name, installed, latest, severity, leaf?, cask?, security?,
   core?, suite?}]`, 400 at most), `manual` (words shown where a button would be), `as_of`,
-  `self_handled`, `restart`, `via_tailscale`, `list_at`. `what` / `used_by` are written by machines.py
+  `self_handled`, `restart`, `via_tailscale`, `self_installs`, `list_at`. `what` / `used_by` are written by machines.py
   and never asked of the model (`know.needs_ai` is false for the source). `action` is `copy` (a
   command to run yourself, e.g. `ssh laptop /opt/homebrew/bin/brew upgrade`) or null; `update` only
   on a machine whose config entry says `"apply": true` (see "Applying" below), and even then no row
@@ -1049,9 +1063,15 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   absent when the source did not run. `counts.stale` counts machine rows like any other; nothing reaches `summary`, `flags`, the
   notification or the top-bar badge.
 - **Rows and colours, Mac.** `tailscale` (standalone app older than the feed's `MacZipsVersion`):
-  yellow when `ssh -G <host>` resolves to a tailnet address or a `.ts.net` name ("Rivet reaches it
-  through Tailscale: if this update goes wrong, it is out of reach until someone is at it"), or on a
-  major version; else green. The App Store build, or a current one: no row; the feed unreadable: a
+  green on a patch or minor, yellow on a major version. Since 2026-12-27 c the row has no `command`
+  and no button (`action: null`, `manual: "Needs you at <label>"`): the Mac app has no update
+  command. `self_installs: true` when the read said `auto=1` (reason: "Tailscale is set to install
+  its own updates on <label> and has not yet; opening its menu there starts it."), else false
+  (`auto=0`, empty or no such line; reason: "The Mac app has no update command. At <label>: the
+  Tailscale icon in the menu bar, Settings, turn on Automatically install updates, or pick the
+  update there."). `via_tailscale` (`ssh -G <host>` resolves to a tailnet address or a `.ts.net`
+  name) is kept as a fact and no longer changes the colour. A row kept for an unreachable machine
+  from before this change loses its `command` the same way. The App Store build, or a current one: no row; the feed unreadable: a
   failed row. `su-<name>` per `softwareupdate -l` entry: red + `badge: security` when the title says
   Security (a Rapid Security Response), yellow + `badge: restart` when its action is restart, else
   green; always `manual: "Needs you at <label>"` (it asks for that machine's password; never
@@ -1092,26 +1112,25 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
     (`"yes"`, `1`, `"true"` are off); it lands in `elsewhere.machines[].apply`. Nothing else turns it
     on: no setting, no bridge command, no environment variable. Off = everything above, unchanged.
   - **Which rows get `action: "update"`.** Only with apply on, on a row with `status: "ok"` and no
-    `as_of` (the machine answered at THIS check), and only these three; each carries `does`, the exact
+    `as_of` (the machine answered at THIS check), and only these two; each carries `does`, the exact
     remote commands as a list of strings, and `confirm`:
     - `machine:<id>:brew`: `brew upgrade -- <formulae>` and `brew upgrade --cask -- <casks>` for
       exactly the row's `members`, by name. `confirm: true` when the row is yellow.
-    - `machine:<id>:tailscale` (the standalone app): `/Applications/Tailscale.app/Contents/MacOS/Tailscale
-      update --yes`. `confirm: true` when `via_tailscale` (or on a major version).
     - `machine:<id>:apt` when not `self_handled`: `sudo -n env DEBIAN_FRONTEND=noninteractive apt-get
       install --only-upgrade -y -- <names>` for the row's members. `confirm: true` when a `core`
       member is among them.
     A member name that does not match `^[A-Za-z0-9][A-Za-z0-9._+@/:-]{0,127}$` (no leading dash, no
     shell character), or a row with more packages than `members` lists, keeps `copy`.
-  - **Never.** `su-*` rows (macOS, Command Line Tools: "Needs you at <label>"), `softwareupdate`,
-    `restart`, `self-update`, `dpkg`, `_host`, `_config`. No code path restarts or shuts down another
+  - **Never.** `tailscale` (2026-12-27 c: "<name>: the Mac app has no update command; it updates
+    from its own menu at <label>."), `su-*` rows (macOS, Command Line Tools: "Needs you at <label>"),
+    `softwareupdate`, `restart`, `self-update`, `dpkg`, `_host`, `_config`. No code path restarts or shuts down another
     machine. `rivet-apply` ends these `refused`, exit 2, having started nothing.
   - **`rivet-apply --other-update machine:<id>:<thing> [--confirmed]`.** Rebuilt from state.json AND
     machines.json, never from the UI: the machine must be configured with apply on, the row's `host`
-    must equal the config entry's (the host used is the config's), the row must be one of the three
+    must equal the config entry's (the host used is the config's), the row must be one of the two
     above, `ok`, without `as_of`, and a row with `confirm: true` needs `--confirmed`. Anything else is
     `refused`, exit 2, nothing sent. The remote command is a fixed script per kind
-    (`machines_apply.BREW_SCRIPT`, `TAILSCALE_START_SCRIPT`, `TAILSCALE_POLL_SCRIPT`, `APT_SCRIPT`)
+    (`machines_apply.BREW_SCRIPT`, `APT_SCRIPT`)
     sent as `sh -c '<script>' rivet <args>` with the package names as separate, quoted arguments,
     over the same `ssh -T -o BatchMode=yes …` line as reading. Events are the usual `step: "other"`
     lines (the remote output streams as progress), `done.other = {id, result, item}`, and the row is
@@ -1136,18 +1155,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       `failed` "could not confirm".
     - *apt* first runs `sudo -n true`: without passwordless sudo the result is `needs_you` ("run it
       at the machine"), nothing installed, no Fix it.
-    - *Tailscale*: the update cuts the ssh link when Rivet reaches the Mac through Tailscale, so it
-      is started detached (`nohup … &`, output to `${TMPDIR:-$HOME}/rivet-tailscale-update.log`) and
-      the version and `Tailscale status --json` are then polled in fresh ssh sessions every 5 s
-      (`RIVET_MACHINE_POLL_S`) for up to 5 min (`RIVET_TAILSCALE_TIMEOUT_S`). "Unreachable while
-      Tailscale restarts" is expected and said so in the stream. Done = the installed version is at
-      or past the row's `latest` AND `BackendState` is `Running`, on the same host name. Not back by
-      the cap = `failed`, "out of reach: needs you at the Mac"; back but still old = `failed` with
-      the last lines of the update log; on the new version but not Running by the cap = `updated`
-      with a problem in `after_check`.
   - **Does it still work (`after_check`).** Part of every machine update that changed something;
-    read-only commands in their own sessions (`BREW_CHECK_SCRIPT`, `APT_CHECK_SCRIPT`, the Tailscale
-    poll), a little recorded before the change and compared after it. On the row and in
+    read-only commands in their own sessions (`BREW_CHECK_SCRIPT`, `APT_CHECK_SCRIPT`), a little recorded before the change and compared after it. On the row and in
     `done.other`: `after_check: {ok, checked: [..], problems: [..], not_checked: [..], notes: [..],
     at}`, every entry a plain phrase.
     - Homebrew. Before: `brew services list --json` (the ones `started`) and `brew missing`. After:
@@ -1155,8 +1164,6 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       before; `brew linkage --test` of each formula that upgraded exits 0. The whole after-look is
       capped at 2 min (`RIVET_MACHINE_CHECK_S`): what it did not get to is `not_checked` ("broken
       links (took too long)").
-    - Tailscale: the version, `BackendState: Running`, and that the machine answers on the same
-      host name again.
     - apt. Before: `systemctl --failed --no-legend --plain`. After: `dpkg --audit` (from the
       re-read) is empty and no unit is failed that was not failing before. A waiting restart is a
       `notes` entry ("A restart is waiting on NAS; Rivet does not restart another machine").
@@ -1202,8 +1209,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   the real subprocess path and a fake_ssh.py that keeps state, per-package outcomes, every
   after-check and what it says when it could not run, the write-command pin), selftest "other
   machines", e2e `other-machines-apply` (apply on for the fake laptop: Update buttons and
-  checkboxes, the confirmation, a Homebrew run with an app macOS refuses and a service that stopped,
-  a Tailscale run whose link drops and comes back, a held machine).
+  checkboxes, the confirmation, a Homebrew run with an app macOS refuses, a held machine, an apt
+  run that leaves a failed unit; Tailscale with no Update, no Copy and no checkbox).
 
 **Shell extension.** Unchanged and must stay so: it reads `groups`/`summary`, and `elsewhere` is
 neither, so Other software can never inflate the top-bar badge. (There is no flag for counting it; one

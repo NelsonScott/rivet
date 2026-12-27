@@ -3,7 +3,8 @@
 real backend/machines.py runs end to end (argv, the quoted script, sections, exit codes) without
 a network. Nothing is executed: the script argument is only checked for the kind it belongs to.
 
-    laptop                  a Mac: Tailscale.app behind, macOS + Command Line Tools waiting, Homebrew
+    laptop                  a Mac: Tailscale.app behind (it does not install its own updates;
+                            FAKE_SSH_TS_AUTO=1: it does), macOS + Command Line Tools waiting, Homebrew
     pi@raspberrypi.local    a Debian box that patches itself nightly; nothing waiting
     nas                     does not answer (No route to host), unless FAKE_SSH_UP names it: then a
                             Debian box with a package its nightly run left behind
@@ -13,22 +14,23 @@ a network. Nothing is executed: the script argument is only checked for the kind
 FAKE_SSH_LOG=<file> appends one line per call (QA reads it), and `APPLY <what> <args>` for a write.
 
 Applying (2026-12-27 b, backend/machines_apply.py). The apply scripts "work" against a small state
-file, FAKE_SSH_STATE=<json file> (what has been upgraded, when the Tailscale update started), so the
+file, FAKE_SSH_STATE=<json file> (what has been upgraded), so the
 next read shows what a real machine would. The story per tool:
 
     FAKE_SSH_BREW   ok (default) | partial (ffmpeg fails to build, the rest upgrade) | fail (locked)
                     | cask (the app fails alone: "Operation not permitted", macOS will not let ssh
                     replace it) | git (gh fails: git cannot read the user's config over ssh)
-    FAKE_SSH_TS     ok (default: the link drops for FAKE_SSH_TS_DOWN_S, default 3 s, then answers on
-                    the new version) | never (it never answers again) | stuck (answers, still old)
-                    | stopped (back on the new version, but BackendState stays Stopped)
     FAKE_SSH_APT    ok (default) | nosudo (sudo wants a password) | dpkg (docker-ce fails to configure)
     FAKE_SSH_AFTER  what is off AFTER an upgrade, comma separated: service (a Homebrew service that
                     ran before now says error) | link (ffmpeg has broken links) | missing (a
                     dependency went missing) | slow (the link test never finishes) | noservices
                     (brew services gives no list) | unit (a unit fails after apt) | reboot (apt
                     leaves a restart waiting)
+    FAKE_SSH_DOWN   hosts that do not answer right now, comma separated (connect timed out)
     FAKE_SSH_SLOW   seconds to sleep per output line (app QA: the run is visible)
+
+There is no Tailscale update story (2026-12-27 c): the Mac app has no update command, so a script
+that tries one is a bug and ends this fake with exit 64.
 """
 import json
 import os
@@ -55,7 +57,7 @@ script, rest = words[2], words[3:]
 assert not rest or rest[0] == "rivet", rest
 ARGS = rest[1:]
 STATE = os.environ.get("FAKE_SSH_STATE")
-TS_NEW, TS_OLD = "1.90.8", "1.90.2"
+TS_OLD = "1.90.2"
 
 
 def load() -> dict:
@@ -126,12 +128,6 @@ def debian(*, apt="Listing...", model="", reboot_cfg="", lists_h=9, run_h=6, ker
 AFTER = [x for x in os.environ.get("FAKE_SSH_AFTER", "").split(",") if x]
 
 
-def ts_version() -> str:
-    """What Tailscale.app reports now: the new version once an `ok` update has had its restart."""
-    t = st.get("ts_started")
-    return TS_NEW if t and os.environ.get("FAKE_SSH_TS", "ok") in ("ok", "stopped") else TS_OLD
-
-
 def brew_check() -> None:
     """machines_apply.BREW_CHECK_SCRIPT: services, missing, and (after) the link test. Read-only."""
     when, names = ARGS[0], ARGS[1:]
@@ -155,14 +151,6 @@ def brew_check() -> None:
                 time.sleep(30)
             print(f"{n} {1 if n == 'ffmpeg' and 'link' in AFTER else 0}", flush=True)
     print("@@RIVET end")
-
-
-def ts_down() -> bool:
-    """Is the laptop off the tailnet right now (the update is restarting the VPN client)?"""
-    t, story = st.get("ts_started"), os.environ.get("FAKE_SSH_TS", "ok")
-    if not t or story == "stuck":
-        return False
-    return story == "never" or time.time() < t + float(os.environ.get("FAKE_SSH_TS_DOWN_S") or 3)
 
 
 def brew_apply() -> None:
@@ -234,33 +222,22 @@ def apt_apply() -> None:
     sys.exit(rc)
 
 
-if host == "laptop" and ts_down():
-    sys.stderr.write("ssh: connect to host laptop port 22: Operation timed out\n")
+if host in os.environ.get("FAKE_SSH_DOWN", "").split(","):
+    sys.stderr.write(f"ssh: connect to host {host} port 22: Operation timed out\n")
     sys.exit(255)
+if "update --yes" in script or "Tailscale update" in script:
+    sys.stderr.write("fake ssh: nothing may try to update Tailscale (the Mac app has no update command)\n")
+    sys.exit(64)
 elif host == "laptop" and "upgrade --cask" in script:
     brew_apply()
 elif host == "laptop" and "services list --json" in script:
     brew_check()
-elif host == "laptop" and "update --yes" in script:
-    assert "nohup" in script and not ARGS, ARGS
-    note("tailscale")
-    say("@@RIVET begin")
-    st["ts_started"] = time.time()
-    save(st)
-    say("Started. Its output goes to /var/folders/zz/T/rivet-tailscale-update.log")
-elif host == "laptop" and "@@RIVET version" in script:
-    assert "update --yes" not in script
-    emit({"begin": "", "version": ts_version(),
-          "status": json.dumps({"Version": ts_version(), "BackendState": "Stopped" if os.environ.get("FAKE_SSH_TS") == "stopped"
-                                and st.get("ts_started") else "Running", "Self": {"Online": True}}),
-          "log": "Downloading https://pkgs.tailscale.com/stable/Tailscale-latest-macos.zip\n"
-                 + ("Update complete" if ts_version() == TS_NEW else "Verifying the download...")})
 elif host == "laptop":
     assert "softwareupdate -l" in command
     behind = {k: [p for p in v if p["name"] not in (st.get("brew_done") or [])] for k, v in BREW.items()}
     emit({"os": f"27.2.1\n26C80\narm64\n{now}",
           "auto": "AutomaticDownload=1\nAutomaticallyInstallMacOSUpdates=1\nCriticalUpdateInstall=1",
-          "tailscale": f"{ts_version()}\nstandalone",
+          "tailscale": f"{TS_OLD}\nstandalone\nauto={os.environ.get('FAKE_SSH_TS_AUTO', '')}",
           "brew": f"bin /opt/homebrew/bin/brew\nrefreshed 1\nstamp {now - 600}",
           "brew-leaves": "ffmpeg\ngh\njq\nripgrep",
           "brew-outdated": json.dumps(behind),

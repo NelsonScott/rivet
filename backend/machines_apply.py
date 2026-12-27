@@ -1,11 +1,9 @@
 """rivet-apply --other-update machine:<id>:<thing>: the Update button of an Other-machines row.
 
 Added 2026-12-27 (b); see CONTRACT.md "Other machines", "Applying". OFF unless the machine's
-entry in machines.json says `"apply": true`. Three things, and only these:
+entry in machines.json says `"apply": true`. Two things, and only these:
 
     brew        brew upgrade -- <formulae> / brew upgrade --cask -- <casks>: exactly the row's members
-    tailscale   Tailscale update --yes (the standalone Mac app), started detached because the update
-                cuts the very ssh link; then the version is polled in fresh ssh sessions
     apt         apt-get install --only-upgrade -y -- <names> as root (the last line of APT_SCRIPT),
                 on a box that does not install them itself, and only when that box lets its user
                 become root without a password
@@ -16,13 +14,14 @@ Rules of this file:
   NAME_RE and passed as its own quoted argument to a constant script.
 - Never macOS itself, Command Line Tools, a restart, a repair: plan() refuses them. Nothing here
   can restart or shut down another machine.
+- Never Tailscale (2026-12-27 c): the Mac app has no update command (`Tailscale update` answers
+  "not supported on this platform" and exits 0; it updates through its own menu). The path that
+  started it and polled for five minutes was removed; plan() refuses the row.
 - The exit code does not decide. After brew / apt the machine is read again with the collector's
   own read-only script, and the answer is per package: what upgraded counts, what did not is named
-  ("needs you at <label>"); the row is `failed` only when nothing upgraded. After Tailscale its
-  version is polled.
+  ("needs you at <label>"); the row is `failed` only when nothing upgraded.
 - Every update is followed by a look at whether things still work (`after_check` on the row):
-  Homebrew's services that ran before still run, nothing is missing, no broken links; Tailscale
-  says Running; no unit failed that was not failing before and dpkg is consistent. Read-only
+  Homebrew's services that ran before still run, nothing is missing, no broken links; no unit failed that was not failing before and dpkg is consistent. Read-only
   commands. A problem is SAID (the row ends updated, yellow); nothing is rolled back, restarted
   or repaired, and a check that could not run is said as such, never counted as passed.
 - Nothing escalates on THIS PC. The one escalation is on the other machine, inside APT_SCRIPT's
@@ -45,15 +44,11 @@ from common import run as sh_run
 from elsewhere_apply import Refused
 
 STEP = "other"
-THINGS = ("brew", "tailscale", "apt")
+THINGS = ("brew", "apt")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+@/:-]{0,127}$")     # no leading dash, no shell character
 BEGIN, NOSUDO = "begin", "nosudo"
-TAILSCALE_BIN = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 BREW_TIMEOUT_S = float(os.environ.get("RIVET_BREW_TIMEOUT_S", "1800"))
 APT_TIMEOUT_S = float(os.environ.get("RIVET_APT_TIMEOUT_S", "1200"))
-TAILSCALE_TIMEOUT_S = float(os.environ.get("RIVET_TAILSCALE_TIMEOUT_S", "300"))
-POLL_S = float(os.environ.get("RIVET_MACHINE_POLL_S", "5"))
-START_TIMEOUT_S = 30
 POLL_TIMEOUT_S = 20
 CHECK_TIMEOUT_S = float(os.environ.get("RIVET_MACHINE_CHECK_S", "120"))     # the after-check, whole
 
@@ -94,27 +89,6 @@ fi
 printf "@@RIVET end\n"
 """
 
-TAILSCALE_START_SCRIPT = r"""
-printf "@@RIVET begin\n"
-T=/Applications/Tailscale.app/Contents/MacOS/Tailscale
-if [ ! -x "$T" ]; then echo "The standalone Tailscale app is not installed here."; exit 127; fi
-L=${TMPDIR:-$HOME}/rivet-tailscale-update.log
-nohup "$T" update --yes >"$L" 2>&1 </dev/null &
-echo "Started. Its output goes to $L"
-"""
-
-TAILSCALE_POLL_SCRIPT = r"""
-printf "@@RIVET begin\n"
-T=/Applications/Tailscale.app/Contents/MacOS/Tailscale
-printf "@@RIVET version\n"
-"$T" version 2>/dev/null | head -n 1
-printf "@@RIVET status\n"
-"$T" status --json 2>/dev/null </dev/null
-printf "@@RIVET log\n"
-tail -n 6 "${TMPDIR:-$HOME}/rivet-tailscale-update.log" 2>/dev/null
-printf "@@RIVET end\n"
-"""
-
 APT_SCRIPT = r"""
 export LC_ALL=C
 printf "@@RIVET begin\n"
@@ -132,8 +106,7 @@ systemctl --failed --no-legend --plain 2>/dev/null
 printf "@@RIVET end\n"
 """
 APT_SHOWN = APT_SCRIPT.strip().splitlines()[-1].split(' "$@"')[0]     # the install line, as the page shows it
-SCRIPTS = {"brew": BREW_SCRIPT, "brew-check": BREW_CHECK_SCRIPT, "tailscale-start": TAILSCALE_START_SCRIPT,
-           "tailscale-poll": TAILSCALE_POLL_SCRIPT, "apt": APT_SCRIPT, "apt-check": APT_CHECK_SCRIPT}
+SCRIPTS = {"brew": BREW_SCRIPT, "brew-check": BREW_CHECK_SCRIPT, "apt": APT_SCRIPT, "apt-check": APT_CHECK_SCRIPT}
 
 
 # --------------------------------------------------------------------------- what a row may run
@@ -167,17 +140,14 @@ def plan(it: dict) -> dict:
         raise Refused(f"Rivet never restarts another machine: restart {label} yourself.")
     if thing in ("self-update", "dpkg"):
         raise Refused(f"{name}: a repair on {label} is done at the machine, never from Rivet.")
+    if thing == "tailscale":
+        raise Refused(f"{name}: the Mac app has no update command; it updates from its own menu at {label}.")
     if thing not in THINGS:
         raise Refused(f"{name}: there is nothing here Rivet can update.")
     if it.get("status") != "ok":
         raise Refused(f"{name} on {label} has nothing to update (check again first).")
     if it.get("as_of"):
         raise Refused(f"{label} did not answer at the last check, so its list is old. Check again first.")
-    if thing == "tailscale":
-        if not E.vtuple(it.get("latest")) or not E.is_newer(it.get("installed"), it.get("latest")):
-            raise Refused(f"{name} on {label}: no newer version in the list (check again first).")
-        return {"thing": thing, "runs": [], "names": [], "does": [f"{TAILSCALE_BIN} update --yes"],
-                "ask": it.get("via_tailscale") is not False or it.get("severity") == "major"}
     members = it.get("members")
     if not isinstance(members, list) or not members:
         raise Refused(f"{name} on {label} lists no packages (check again first).")
@@ -572,79 +542,8 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
     return _fail(em, it, note.rstrip("."), result="partial", row=row, left=left, updated=done, after_check=ac)
 
 
-# --------------------------------------------------------------------------- Tailscale
-def poll_tailscale(ssh: str, m: dict) -> tuple[str, str | None, str | None, list, str | None]:
-    """One fresh ssh session -> (ok | unreachable | failed, version, BackendState, last log lines, why)."""
-    cp = sh_run(ssh_argv(ssh, m["host"], TAILSCALE_POLL_SCRIPT, []), timeout=POLL_TIMEOUT_S)
-    sec = M.split_sections(cp.stdout or "")
-    if "version" in sec:
-        v = next((x.strip() for x in sec["version"] if x.strip()), None)
-        raw = "\n".join(sec.get("status") or []).strip()
-        try:
-            backend = str(json.loads(raw[raw.index("{"):]).get("BackendState") or "") or None
-        except ValueError:
-            backend = None
-        return "ok", v, backend, [x for x in sec.get("log") or [] if x.strip()], None
-    status, why = M.classify(cp.returncode, cp.stderr or "", {}, m["host"], POLL_TIMEOUT_S)
-    return status, None, None, [], why
-
-
-def run_tailscale(em, it: dict, m: dict, p: dict, ssh: str, sleep=time.sleep) -> int:
-    label, target, cap = m["label"], str(it.get("latest")), TAILSCALE_TIMEOUT_S
-    em.emit(STEP, "start", 0, f"Starting the Tailscale update on {label}…",
-            f"{m['host']} $ nohup {p['does'][0]} &")
-    res = remote(em, ssh, m["host"], TAILSCALE_START_SCRIPT, [], START_TIMEOUT_S)
-    if not res["began"]:
-        return _fail(em, it, not_sent(res, m, START_TIMEOUT_S))
-    if res["rc"] not in (0, 255):           # 255 = the link went down under us: the update is at work
-        return _fail(em, it, f"the update could not be started on {label}"
-                     + (f": {res['last'][:160]}" if res["last"] else f" (exit {res['rc']})"))
-    em.emit(STEP, "progress", 10, f"Tailscale is updating itself on {label}. The connection may drop for a moment; "
-            f"Rivet asks for its version every {POLL_S:g} s (up to {EA._dur(cap)})…", None)
-    t0 = time.monotonic()
-    said, gone, reachable, version, backend, tail = None, False, True, it.get("installed"), None, []
-    new = False
-    while True:
-        sleep(POLL_S)
-        status, v, state, log, why = poll_tailscale(ssh, m)
-        if status == "ok":
-            reachable, version, backend, tail = True, v or version, state, log or tail
-            new = bool(v and E.vtuple(v) and not E.is_newer(v, target))
-            if new and state == "Running":
-                break
-            msg = (f"{label} answers on {v}; Tailscale says {state or 'nothing yet'}, not Running. Waiting…" if new
-                   else f"{label} answers; Tailscale still reports {v}. Waiting…" if v
-                   else f"{label} answers; Tailscale is being replaced. Waiting…")
-        else:
-            reachable, gone = False, True
-            msg = (f"{label} is unreachable while Tailscale restarts. This is expected; Rivet keeps trying "
-                   f"(up to {EA._dur(cap)})…")
-        if msg != said:
-            em.emit(STEP, "progress", None, msg, f"({why})" if why else None)
-            said = msg
-        if time.monotonic() - t0 >= cap:
-            break
-    if not reachable:
-        return _fail(em, it, f"{label} has not answered since the Tailscale update started ({EA._dur(cap)} ago). "
-                     "It is out of reach: needs you at the Mac", out_of_reach=True)
-    if not new:
-        for line in tail:
-            em.emit(STEP, "progress", None, line[:200], line[:500])
-        return _fail(em, it, f"Tailscale on {label} still reports {version}, wanted {target}, "
-                     f"{EA._dur(cap)} after the update started" + (f" (its log ends: {tail[-1][:140]})" if tail else ""))
-    answers = f"{label} answers on {m['host']}" + (" again" if gone else "")
-    if backend == "Running":
-        ac = verdict([f"version {version}", "Tailscale says Running", answers], [], [])
-    elif backend:
-        ac = verdict([f"version {version}", answers],
-                     [f"Tailscale says {backend}, not Running, {EA._dur(cap)} after the update"], [])
-    else:
-        ac = verdict([f"version {version}", answers], [], ["whether Tailscale is running (it gave no status)"])
-    return _updated(em, it, f"Tailscale on {label} is now {version}", ac, installed=version)
-
-
 # --------------------------------------------------------------------------- the entry point
-def run(em, it: dict, state: dict | None, *, confirmed: bool = False, sleep=time.sleep) -> int:
+def run(em, it: dict, state: dict | None, *, confirmed: bool = False) -> int:
     """One machine row. Raises Refused (elsewhere_apply.run turns it into `refused`, exit 2) before
     anything is sent; after that every ending is a done event with the row as it is now."""
     name, label = it.get("name") or it.get("id"), it.get("machine_label") or "that machine"
@@ -661,6 +560,4 @@ def run(em, it: dict, state: dict | None, *, confirmed: bool = False, sleep=time
     ssh = os.environ.get("RIVET_SSH_BIN") or shutil.which("ssh")
     if not ssh:
         raise Refused("ssh is not installed on this PC.")
-    if p["thing"] == "tailscale":
-        return run_tailscale(em, it, m, p, ssh, sleep)
     return run_packages(em, it, m, p, ssh)

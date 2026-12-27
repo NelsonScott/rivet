@@ -34,7 +34,7 @@ FAKE = str(BACKEND / "fixtures" / "fake_ssh.py")
 FEED = {"Version": "1.90.6", "MacZipsVersion": "1.90.8"}
 BREW, TS, APT = "machine:laptop:brew", "machine:laptop:tailscale", "machine:nas:apt"
 MACOS = "machine:laptop:su-macos"
-FAKE_KEYS = ("FAKE_SSH_BREW", "FAKE_SSH_TS", "FAKE_SSH_TS_DOWN_S", "FAKE_SSH_APT", "FAKE_SSH_AFTER", "FAKE_SSH_UP",
+FAKE_KEYS = ("FAKE_SSH_BREW", "FAKE_SSH_TS_AUTO", "FAKE_SSH_DOWN", "FAKE_SSH_APT", "FAKE_SSH_AFTER", "FAKE_SSH_UP",
              "FAKE_SSH_STATE", "FAKE_SSH_LOG", "RIVET_SSH_BIN", "RIVET_MACHINES_FILE")
 
 
@@ -69,11 +69,10 @@ class Base(unittest.TestCase):
                           FAKE_SSH_LOG=str(self.log), FAKE_SSH_UP="nas")
         for f in ("health.json", "state.json"):
             (STATE_DIR / f).unlink(missing_ok=True)
-        self.keep = (MA.POLL_S, MA.TAILSCALE_TIMEOUT_S, MA.CHECK_TIMEOUT_S)
-        MA.POLL_S, MA.TAILSCALE_TIMEOUT_S = 0.2, 3.0
+        self.keep = MA.CHECK_TIMEOUT_S
 
     def tearDown(self):
-        MA.POLL_S, MA.TAILSCALE_TIMEOUT_S, MA.CHECK_TIMEOUT_S = self.keep
+        MA.CHECK_TIMEOUT_S = self.keep
         for k in FAKE_KEYS:
             os.environ.pop(k, None)
 
@@ -139,7 +138,7 @@ class TheSwitch(Base):
     def test_off_by_default_everything_is_as_before(self):
         rows = self.collect(apply=False, nas={"apply": False})
         self.assertEqual({k: r["action"] for k, r in rows.items()},
-                         {BREW: "copy", TS: "copy", MACOS: None, "machine:laptop:su-command-line-tools-for-xcode": None,
+                         {BREW: "copy", TS: None, MACOS: None, "machine:laptop:su-command-line-tools-for-xcode": None,
                           APT: "copy"})
         for r in rows.values():
             self.assertFalse(r["confirm"])
@@ -157,17 +156,20 @@ class TheSwitch(Base):
         m = M.load_config(self.cfg)[0][0]
         self.assertEqual((m["apply"], m["hold_when_unwell"]), (True, True))
 
-    def test_on_three_rows_get_update_and_nothing_else(self):
+    def test_on_two_rows_get_update_and_nothing_else(self):
         rows = self.collect()
         self.assertEqual({k: r["action"] for k, r in rows.items()},
-                         {BREW: "update", TS: "update", MACOS: None,
+                         {BREW: "update", TS: None, MACOS: None,
                           "machine:laptop:su-command-line-tools-for-xcode": None, APT: "update"})
         b = rows[BREW]
         self.assertTrue(b["confirm"])                       # yellow: ffmpeg 7 -> 9
         self.assertEqual(b["does"], ["brew upgrade -- ffmpeg gh jq ripgrep aom x265 libpng openssl@3",
                                      "brew upgrade --cask -- maccy"])
-        self.assertTrue(rows[TS]["confirm"])                # ssh rides on Tailscale
-        self.assertEqual(rows[TS]["does"], ["/Applications/Tailscale.app/Contents/MacOS/Tailscale update --yes"])
+        # Tailscale (2026-12-27 c): the Mac app has no update command, so the switch gives it nothing
+        t = rows[TS]
+        self.assertEqual((t["confirm"], t["command"], t["manual"]), (False, None, "Needs you at MacBook"))
+        for k in ("can_update", "does", "ask"):
+            self.assertNotIn(k, t)
         self.assertFalse(rows[APT]["confirm"])              # no kernel, libc or the like among them
         self.assertEqual(rows[APT]["does"], ["sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install "
                                              "--only-upgrade -y -- docker-ce syncthing"])
@@ -209,15 +211,15 @@ class WhichRows(unittest.TestCase):
         p = MA.plan(self.row(members=self.members("maccy", cask=True)))
         self.assertEqual(p["does"], ["brew upgrade --cask -- maccy"])
 
-    def test_tailscale_asks_when_ssh_rides_on_it_or_on_a_major(self):
-        self.assertTrue(MA.plan(self.row("tailscale", via_tailscale=True))["ask"])
-        self.assertFalse(MA.plan(self.row("tailscale", via_tailscale=False))["ask"])
-        self.assertTrue(MA.plan(self.row("tailscale", via_tailscale=False, severity="major"))["ask"])
-        self.assertTrue(MA.plan(self.row("tailscale"))["ask"])            # not known = ask
-        with self.assertRaises(EA.Refused):
-            MA.plan(self.row("tailscale", latest=None))
-        with self.assertRaises(EA.Refused):
-            MA.plan(self.row("tailscale", installed="1.2", latest="1.1"))
+    def test_tailscale_is_never_planned(self):
+        self.assertEqual(MA.THINGS, ("brew", "apt"))
+        for facts in ({}, {"via_tailscale": False}, {"severity": "major"}, {"can_update": True, "action": "update"}):
+            with self.assertRaisesRegex(EA.Refused, r"^Tailscale: the Mac app has no update command; "
+                                                    r"it updates from its own menu at Box\.$"):
+                MA.plan(self.row("tailscale", name="Tailscale", **facts))
+        rows = [self.row("tailscale")]
+        MA.offer(rows, {"apply": True, "kind": "mac"})
+        self.assertNotIn("can_update", rows[0])
 
     def test_apt_asks_for_a_core_package_and_leaves_a_self_patching_box_alone(self):
         self.assertFalse(MA.plan(self.row("apt", members=self.members("curl")))["ask"])
@@ -268,10 +270,9 @@ class WhichRows(unittest.TestCase):
 
     def test_the_caps(self):
         self.assertEqual((MA.BREW_TIMEOUT_S, MA.APT_TIMEOUT_S, MA.CHECK_TIMEOUT_S), (1800, 1200, 120))
-        self.assertEqual(os.environ.get("RIVET_TAILSCALE_TIMEOUT_S"), None)
         src = (BACKEND / "machines_apply.py").read_text()
-        self.assertIn('TAILSCALE_TIMEOUT_S = float(os.environ.get("RIVET_TAILSCALE_TIMEOUT_S", "300"))', src)
-        self.assertIn('POLL_S = float(os.environ.get("RIVET_MACHINE_POLL_S", "5"))', src)
+        for gone in ("TAILSCALE_", "update --yes", "nohup", "POLL_S ="):       # 2026-12-27 c: removed, not switched off
+            self.assertNotIn(gone, src)
 
 
 class Refusals(Base):
@@ -281,6 +282,10 @@ class Refusals(Base):
         self.collect()
         self.refused(MACOS, r"Apple's updates are installed at MacBook, never from Rivet")
         self.refused("machine:laptop:su-command-line-tools-for-xcode", r"never from Rivet")
+        # 2026-12-27 c: also when a tampered state.json gives the Tailscale row an Update button
+        self.refused(TS, r"^Tailscale: the Mac app has no update command; it updates from its own menu at MacBook\.$")
+        self.tamper(TS, action="update", can_update=True, does=["x"], command="ssh laptop Tailscale update --yes")
+        self.refused(TS, r"the Mac app has no update command", confirmed=True)
         for thing, words in (("restart", "never restarts another machine"), ("self-update", "repair"),
                              ("dpkg", "repair"), ("_host", "nothing here")):
             self.refused(self.add_row(thing, members=[{"name": "x"}], command="ssh laptop sudo reboot"), words)
@@ -326,7 +331,6 @@ class Refusals(Base):
     def test_a_row_that_asks_first_needs_the_confirmation(self):
         self.collect()
         self.refused(BREW, "only after you confirm it in its row", confirmed=False)
-        self.refused(TS, "only after you confirm it in its row", confirmed=False)
 
     def test_tampered_names_never_reach_a_command_line(self):
         for bad in ("-y", "jq; reboot", "$(reboot)", "jq reboot"):
@@ -345,7 +349,6 @@ class Refusals(Base):
         self.collect(hold_when_unwell=True)
         (STATE_DIR / "health.json").write_text(json.dumps({"checks": [{"id": "doc-portal", "title": "Flatpak apps may not start"}]}))
         self.refused(BREW, sentence)
-        self.refused(TS, sentence)
         (STATE_DIR / "health.json").write_text(json.dumps({"checked_at": None, "checks": []}))
         doc = self.state()
         doc["status"] = "error"
@@ -452,8 +455,7 @@ class Homebrew(Base):
 
     def test_unreachable_before_anything_was_sent(self):
         self.collect()
-        self.world.write_text(json.dumps({"ts_started": time.time()}))
-        os.environ["FAKE_SSH_TS"] = "never"                 # the laptop is off the network
+        os.environ["FAKE_SSH_DOWN"] = "laptop"              # the laptop is off the network
         rc, em = self.apply(BREW)
         self.assertEqual((rc, em.final["other"]["result"]), (1, "failed"))
         self.assertRegex(em.final["summary"], r"could not reach MacBook over ssh \(connect to host laptop port 22: "
@@ -496,61 +498,6 @@ class Homebrew(Base):
         ac = self.row(BREW)["after_check"]
         self.assertEqual(ac["not_checked"], ["services (they could not be read before the upgrade)"])
         self.assertFalse([c for c in ac["checked"] if "service" in c])
-
-
-class Tailscale(Base):
-    def test_the_link_drops_and_comes_back_on_the_new_version(self):
-        os.environ["FAKE_SSH_TS_DOWN_S"] = "1"
-        self.collect()
-        rc, em = self.apply(TS)
-        self.assertEqual((rc, em.final["other"]["result"]), (0, "updated"), em.final)
-        self.assertEqual(self.writes(), ["APPLY tailscale"])
-        self.assertIn("MacBook is unreachable while Tailscale restarts. This is expected", em.said())
-        self.assertEqual(em.final["summary"], "Tailscale on MacBook is now 1.90.8. Checked: version 1.90.8, "
-                         "Tailscale says Running, MacBook answers on laptop again.")
-        row = self.row(TS)
-        self.assertEqual((row["status"], row["installed"], row["action"], row["after_check"]["ok"]),
-                         ("updated", "1.90.8", None, True))
-
-    def test_it_never_comes_back(self):
-        os.environ["FAKE_SSH_TS"] = "never"
-        MA.TAILSCALE_TIMEOUT_S = 1.5
-        self.collect()
-        rc, em = self.apply(TS)
-        o = em.final["other"]
-        self.assertEqual((rc, o["result"], o["out_of_reach"]), (1, "failed", True))
-        self.assertRegex(em.final["summary"], r"has not answered since the Tailscale update started .*"
-                                              r"It is out of reach: needs you at the Mac")
-        self.assertEqual(self.row(TS)["last_run"]["result"], "failed")
-
-    def test_back_but_still_on_the_old_version(self):
-        os.environ["FAKE_SSH_TS"] = "stuck"
-        MA.TAILSCALE_TIMEOUT_S = 1.0
-        self.collect()
-        rc, em = self.apply(TS)
-        self.assertEqual((rc, em.final["other"]["result"]), (1, "failed"))
-        self.assertRegex(em.final["summary"], r"still reports 1\.90\.2, wanted 1\.90\.8.*its log ends: Verifying the download")
-        self.assertNotIn("out_of_reach", em.final["other"])
-
-    def test_back_on_the_new_version_but_not_running(self):
-        os.environ.update(FAKE_SSH_TS="stopped", FAKE_SSH_TS_DOWN_S="0.3")
-        MA.TAILSCALE_TIMEOUT_S = 1.5
-        self.collect()
-        rc, em = self.apply(TS)
-        self.assertEqual((rc, em.final["other"]["result"]), (0, "updated"))
-        ac = self.row(TS)["after_check"]
-        self.assertEqual(ac["ok"], False)
-        self.assertRegex(ac["problems"][0], r"^Tailscale says Stopped, not Running")
-        self.assertRegex(em.final["summary"], r"^Tailscale on MacBook is now 1\.90\.8, but Tailscale says Stopped")
-        self.assertEqual(self.writes(), ["APPLY tailscale"])             # no second attempt, no restart
-
-    def test_unreachable_before_it_starts(self):
-        self.collect()
-        self.world.write_text(json.dumps({"ts_started": time.time()}))
-        os.environ["FAKE_SSH_TS"] = "never"
-        rc, em = self.apply(TS)
-        self.assertRegex(em.final["summary"], "could not reach MacBook over ssh .*nothing was changed")
-        self.assertEqual(self.writes(), [])
 
 
 class Apt(Base):
@@ -612,15 +559,14 @@ class WriteCommands(unittest.TestCase):
     WRITES = {
         '"$B" upgrade --cask -- "$@" 2>&1 </dev/null',
         '"$B" upgrade -- "$@" 2>&1 </dev/null',
-        'nohup "$T" update --yes >"$L" 2>&1 </dev/null',
         'sudo -n true 2>/dev/null',
         'sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y -- "$@" 2>&1 </dev/null',
     }
     # programs that change nothing, and for the ones that could, the only first arguments allowed
     READS = {"export": None, "printf": None, "echo": None, "[": None, "exit": None, "shift": None, "head": None,
              "tail": None, "command": ("-v",), "systemctl": ("--failed",),
-             '"$B"': ("services", "missing", "linkage"), '"$T"': ("version", "status")}
-    READ_ONLY = ("brew-check", "tailscale-poll", "apt-check")
+             '"$B"': ("services", "missing", "linkage")}
+    READ_ONLY = ("brew-check", "apt-check")
     KEYWORDS = ("if", "then", "else", "fi", "do", "done", "!")
 
     def segments(self, script: str) -> list[list[str]]:
@@ -652,6 +598,7 @@ class WriteCommands(unittest.TestCase):
                 self.assertNotIn(key, self.READ_ONLY, f"{key} is a check and must not write: {line}")
                 seen.add(line)
         self.assertEqual(seen, self.WRITES)
+        self.assertEqual(sorted(MA.SCRIPTS), ["apt", "apt-check", "brew", "brew-check"])
 
     def test_nothing_can_restart_or_shut_down_or_remove(self):
         for key, script in MA.SCRIPTS.items():
@@ -659,7 +606,8 @@ class WriteCommands(unittest.TestCase):
                                         r"rm|mv|dd|kill|pkill|killall|autoremove|purge|uninstall|dist-upgrade|"
                                         r"full-upgrade|curl|wget|eval|bash)\b", key)
             files = re.findall(r"(?<![0-9&])>\s*(\S+)", script.replace("2>&1", "").replace("2>/dev/null", ""))
-            self.assertEqual([f for f in files if f != "/dev/null"], ['"$L"'] if key == "tailscale-start" else [], key)
+            self.assertEqual([f for f in files if f != "/dev/null"], [], key)
+            self.assertNotRegex(script, r"(?i)tailscale|nohup", key)             # 2026-12-27 c
         self.assertEqual(len(re.findall(r"\bsudo\b", "".join(MA.SCRIPTS.values()))), 2)
         self.assertNotRegex("".join(v for k, v in MA.SCRIPTS.items() if k != "apt"), r"\bsudo\b")
 
