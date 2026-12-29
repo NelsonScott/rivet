@@ -115,6 +115,13 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
 
 ## Design notes worth knowing
 
+- First principle (the owner, 2026-12-29): Rivet exists to make his life as easy as possible. Anything Rivet can
+  run safely gets a checkbox, and a tick IS the consent: no second question behind a tick, no row that looks
+  tickable and is not. What a row will do belongs in its sentence and its details, not in a panel that stops him.
+  "Open it elsewhere" is a last resort: if a tool, an API or Claude Code can do the update, Rivet does it and
+  watches it come back. The one standing exception is macOS itself on a Mac (it restarts that machine).
+  Safety comes from what Rivet does around a run (order, checks before and after, a clear result), not from friction.
+
 - `state.json` is additive: readers ignore unknown groups, flags and message types.
   Every write is tmp + fsync + rename.
 - Risk colour is deterministic first (`backend/rules.py`); the model may raise a
