@@ -28,7 +28,7 @@ PY=${RIVET_PYTHON:-/usr/bin/python3}
 PYDIR=$(dirname "$PY"); export PATH="$PYDIR:$PATH"
 
 BACKEND_MODULES=$(cd "$ROOT/backend/tests" && ls test_*.py | sort)
-E2E_DEFAULT="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine looks abuse abuse-noclaude second-instance release steam flatpak-groups newer"
+E2E_DEFAULT="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups newer"
 E2E_REAL="other-real looks-real flatpak-real"
 
 RESULTS=()          # "status|seconds|name|detail"

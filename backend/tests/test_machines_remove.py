@@ -26,6 +26,11 @@ GATE = "it does not pass the macOS Gatekeeper check"
 OLDV = "it is an old version kept beside the current one"
 
 
+def whole(row: dict) -> str:
+    """Everything the collector says about a row: the long text (2026-12-27 r: `reason` is the short sentence)."""
+    return row.get("detail") or row["reason"]
+
+
 class Base(T.Base):
     def setUp(self):
         super().setUp()
@@ -60,7 +65,7 @@ class Reading(Base):
         self.assertEqual((row["action"], row["confirm"], row["button"], row["risk"], row["badge"]),
                          ("update", False, "Clean up", "green", "cleanup"))
         self.assertEqual((row["count"], row["summary"], row["manual"], row["command"]), (0, "2 to clean up", None, None))
-        self.assertEqual(row["reason"], "2 leftovers, nothing uses them: icu4c@76, icu4c@77.")
+        self.assertEqual(whole(row), "2 leftovers, nothing uses them: icu4c@76, icu4c@77.")
         self.assertEqual(row["does"], ["brew uninstall --formula -- icu4c@76", "brew uninstall --formula -- icu4c@77"])
         for p in row["members"]:
             self.assertEqual((p["leftover"], p["disabled"], p["leaf"]), (True, OLDV, False))
@@ -70,7 +75,7 @@ class Reading(Base):
         self.old("rar", "only")
         row = self.collect()[BREW]
         self.assertEqual((row["action"], row["manual"], row["count"], row["risk"], row["badge"]), (None, None, 0, "green", "retired"))
-        self.assertEqual((row["summary"], row["reason"]), ("1 no longer offered", f"Homebrew no longer offers rar ({GATE})."))
+        self.assertEqual((row["summary"], whole(row)), ("1 no longer offered", f"Homebrew no longer offers rar ({GATE})."))
         self.assertEqual(row["members"][0]["remove"], "brew uninstall --cask -- rar")
         self.assertNotIn("can_update", row)
         self.assertNotRegex(json.dumps(row), "needs you|Needs you")
@@ -83,7 +88,7 @@ class Reading(Base):
         self.assertEqual(row["does"], ["brew upgrade -- ffmpeg gh jq ripgrep aom x265 libpng openssl@3", "brew upgrade --cask -- maccy",
                                        "brew uninstall --formula -- icu4c@76", "brew uninstall --formula -- icu4c@77"])
         self.assertIn("9 behind: 4 you installed, 4 dependencies, 1 app. 2 leftovers, nothing uses them: icu4c@76, icu4c@77. "
-                      "Update removes them. Homebrew no longer offers", row["reason"])
+                      "Update removes them. Homebrew no longer offers", whole(row))
         self.assertEqual(self.names(row)[9:11], ["icu4c@76", "icu4c@77"])
         # python@3.9 is disabled too, but ffmpeg uses it: no Remove
         self.assertEqual({p["name"] for p in row["members"] if p.get("remove")}, {"rar", "youtube-dl"})
@@ -99,7 +104,7 @@ class Reading(Base):
         row = self.collect(apply=False)[BREW]
         self.assertEqual(row["action"], "copy")
         self.assertFalse([p for p in row["members"] if "remove" in p])
-        self.assertNotIn("Update removes", row["reason"])
+        self.assertNotIn("Update removes", whole(row))
 
     def test_no_answer_about_the_packages_changes_nothing(self):
         self.old("leftover", "rar", "noinfo", "only")

@@ -64,7 +64,7 @@ class TheRow(Base):
                          ("restart_update", "Install and restart", True, None, None))
         self.assertEqual(row["password"], {"names": ["macOS 27.3.1"], "only": True})
         self.assertEqual(row["does"], [f'softwareupdate --install "{LABEL}" --restart --agree-to-license --user "$(id -un)" --stdinpass'])
-        self.assertEqual(row["reason"], "Installing it restarts the Mac. macOS also installs it by itself, but Apple spreads that over weeks.")
+        self.assertEqual(row.get("detail") or row["reason"], "Installing it restarts the Mac. macOS also installs it by itself, but Apple spreads that over weeks.")
 
     def test_apply_off_and_on_battery(self):
         row = self.collect(apply=False)[MACOS]

@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 725 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 748 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -155,8 +155,8 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   read-only check (`after_check`: services still started, nothing missing, no broken links /
   dpkg consistent, no newly failed unit): a problem makes the row "Updated, but
   ..." in yellow and nothing is repaired or rolled back. `"hold_when_unwell": true` refuses while
-  health.json lists a check or the last state.json is an error. Rows can be ticked for Update now
-  (after the local rows, before HA core) and are never in the safe set; Fix it is not offered.
+  health.json lists a check or the last state.json is an error. Machine rows are never ticked for Update now
+  (changed 2026-12-27 r: `other_tickable` refuses them; each has its own button) and never in the safe set.
   QA: `fake_ssh.py` stories (`FAKE_SSH_BREW` / `_APT` / `_AFTER`), selftest "other machines",
   e2e `other-machines-apply`.
 - Tailscale on a Mac (2026-12-27 f, `backend/machines_tailscale.py`): no row while the app updates
@@ -227,4 +227,22 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   password). "Keep it" = `machines-kept.json` (`machines_keep.py`), row status `kept`. What was done, clicked or not, goes through `Recorder` into
   `machines[].changed`. Anything that patches state.json does it inside `common.state_lock()`.
   QA: `FAKE_SSH_LESS=ffmpeg` (a green row) / `_DEPENDENTS` / `_NOUSES` / `_ATWORK` / `_WHO` / `_POWER` / `_BUSY`, selftest "Keep it", e2e `other-machines-routine`.
+- The redesign of Other machines, the page (2026-12-27 r, `app/ui/app.js` from "Other machines, redesigned",
+  CONTRACT.md top): a machine row is a dot, a name, ONE sentence, ONE button (`mgKind` decides which, from the
+  row's data, never from its id); what wants nothing is words in a foot line (`mgSplit`), not a row. `reason`
+  is short and `detail` holds the long text (`backend/machines_words.py`, a hook at the end of
+  `machines.check_one`): a new machine row with a long reason gets its sentence THERE, and tests read
+  `detail or reason`. A key and "…" on a button = it asks for the password; no sentence says so. Machine rows
+  are never ticked (`other_tickable`), so `machinePassword` is gone. A run's outcome is the row's sentence and
+  goes when `elsewhere.checked_at` changes (a fixture that keeps it constant keeps results forever). The
+  removal of ONE package lives in that package's row (`mgPkgRun`). Restart Rivet queues behind a run
+  (`restartApp {when_done}`, `_restart_tick`, `version.queued`). The routine question, "What changed" and
+  Keep it read `machines[].routine / changed / working` and send `machineRoutine` / `machineKeep`.
+  A row patched outside the collector gets its short sentence in `elsewhere_apply.patch_state`; code that rewords
+  a finished row calls `machines_words.whole_again` first (Keep it does). The question is asked only on a machine
+  with `apply` and something Rivet could do. A Mac that restarts is a foot line with a spinner; one that waits at
+  its login screen is a row (it wants you).
+  QA: `test_machines_words`, selftest "queued restart", e2e `other-machines*`, `other-machines-page` (the real
+  bridge on the fixtures of `other-machines-routine`, every answer a click), `newer` (`FAKE_APPLY_SLOW` keeps a
+  run long enough).
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

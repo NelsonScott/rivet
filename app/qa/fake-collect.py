@@ -109,6 +109,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "mach
     ew = doc["elsewhere"]
     ew["items"] = [i for i in ew["items"] if i.get("source") != "machine"] + [elsewhere.decide_action(i) for i in r["items"]]
     ew["machines"] = r["machines"]
+    ew["checked_at"] = datetime.datetime.now().astimezone().isoformat()      # as the real collector: a new time per check (the page drops run results on it)
     ew["sources"].append({"id": "machine", "title": "Other machines", "status": r["status"], "checked": r["checked"],
                           "stale": sum(1 for i in r["items"] if i["status"] == "ok"), "error": None, "hint": None,
                           "checked_at": ew.get("checked_at"), "duration_ms": 0, "v": elsewhere.ROW_VERSION})

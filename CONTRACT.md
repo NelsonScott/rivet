@@ -1,5 +1,53 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-27 (r): the redesign of Other machines, the page's side (`app/ui/app.js` "Other
+> machines, redesigned", `backend/machines_words.py`).** Why: a machine's group asked for too much reading:
+> word tags, tick boxes, banners to dismiss and rows for things that want nothing.
+> - *A machine's group.* Each row is a risk dot (a spinner while it runs, a green tick when done), a name,
+>   ONE sentence and ONE button whose label is the verb (`button`, or Update / Turn on / Install and restart
+>   by `action`), all buttons in one column of one width. No word tag, no tick box, no banner, no Dismiss.
+>   The page draws a row from its data (`action`, `password`, `risk`, `reason`, `can_fix`, `status`,
+>   `last_run`, `after_check`), never from a list of known ids.
+> - *What wants nothing is not a row.* It is words in a quiet line at the foot of the card: "Looks after
+>   itself: ..." (the machine's `note` when `self_updating.enabled`, and rows with `self_handled: true` or a
+>   `manual` that starts "Restarts itself" / "Installs itself"), "Left alone: ..." (rows without an action,
+>   members with `stuck` or `kept`, a row with `status: "kept"`), one line for a machine that is off (with
+>   what waited there) and one for an empty one. Such rows are not in the strip's count.
+> - *New row fields* (additive): `detail` = the long reason the row had before; `reason` is now one short
+>   sentence (`machines_words.finish`, called at the end of `machines.check_one` and for a row read again
+>   after an update). Readers that want the whole text use `detail || reason`. `self_handled: true` on a
+>   macOS row of a Mac that installs its own updates.
+> - *The key.* A button that asks for that machine's password first carries a key and "…" (`password`
+>   on the row, or a run that ended `needs_password`). No sentence says it. `machinePassword` and the
+>   message `{"type": "password"}` are gone: a machine row can no longer be ticked for Update now
+>   (`other_tickable` refuses `source: "machine"`), so nothing asks before a batch.
+> - *A package Homebrew no longer offers* (a member with `remove`, not `kept`) is one row of its own:
+>   [Remove <name>], which keeps its one confirmation, and a quiet "Keep it" = `machineKeep {id, package}`.
+> - *Results.* The outcome of a run is the row's own sentence, green with a tick when all is well, and
+>   it goes at the next check (a state whose `elsewhere.checked_at` is newer). What a Fix it did on the way
+>   ("Done: ..." in its summary) is a line under the row. Fix it is the row's one button while `can_fix`.
+> - *The routine seam* (the other side is letter s): the page reads `machines[].routine` (`ask` = the
+>   question "Let Rivet do the routine things on <label> by itself?" as the first row, answered with
+>   `machineRoutine {id, on}`), `machines[].changed` (the "What changed" panel behind a quiet button in
+>   the group's header; it also carries the way back for the answer) and `machines[].working` (one line
+>   with a spinner; that machine's buttons wait).
+> - *Restart Rivet is never a dead button.* `restartApp {when_done: true}` while something runs queues
+>   the restart instead of refusing it; the `version` message then carries `queued: true`, the line reads
+>   "Rivet restarts when the update is done" with "Do not restart" = `restartCancel {}`. The bridge
+>   restarts after `restart_blocker` has been clear for three looks in a row (500 ms apart), and drops
+>   the queue when the code on disk is this window's again. Without `when_done` it refuses as before.
+> - *The password box* (native, unchanged in what it does): a key and the title, one sentence why, the
+>   field, "Used for this one run, not saved.", Cancel / Continue; a wrong password is one red line and
+>   the button reads "Try once more".
+> QA: `test_machines_words`, selftest "queued restart" and "other machines", e2e `other-machines*`,
+> `other-machines-page` (the real bridge, every answer a click on the page) and `newer`.
+> After the rebase onto (k) and (s): `routine` is "off" for a machine without `apply`, so the page offers the
+> question and its way back only where `machines[].apply` is true, and asks only when that machine has
+> something Rivet could do. A `_host` row with `restarting` is one quiet line with a spinner (header
+> "<os>, restarting"); with `login` it is a row without a button. `elsewhere_apply.patch_state` runs
+> `machines_words.finish` on every machine row it writes; Keep it rewords the long text first
+> (`machines_words.whole_again`).
+
 > **Changed 2026-12-27 (s): routine work on another machine without a click, once its owner said yes; an
 > update puts right what it left off; "Keep it" (all additive; `backend/machines_routine.py`,
 > `machines_keep.py`, `run_lock.py`, `machines_fix.after_update`).** Why: the rows of another machine
@@ -1418,7 +1466,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       `otherPassword {id}`: the same rivet-apply command again, plus `--password-stdin`. A write
       script that goes through `machines_apply.remote()` needs nothing else: `remote` checks the
       password and wraps the script when one is held.
-    - *Ticked for Update now.* `machinePassword {ids}` asks first, once per machine, before anything
+    - *(Gone 2026-12-27 r: machine rows cannot be ticked any more, see the top of this file.)*
+      *Ticked for Update now.* `machinePassword {ids}` asks first, once per machine, before anything
       starts, and ends with `{"type": "password", "ids"}`; then the run begins. **Skip** (or a
       password that was wrong twice) leaves out only the packages that need it; a row with nothing
       else ends `skipped` and stays ticked. Never part of "Update the safe ones".
@@ -1957,7 +2006,8 @@ during a bulk run; `--demo` plays a canned removal; see Other software, "Remove 
 `otherFix {id}` / `haRestart {}` (2026-11-01 c: see "Fix it on a failed row" and "HA core
 restart"; both through `otherUpdate`'s plumbing, refused during a bulk run),
 `otherPassword {id}` / `machinePassword {ids}` (2026-12-27 h: open the password box for a run that ended
-asking for it / before Update now; neither ever carries a password; see "With that machine's password"),
+asking for it / before Update now; neither ever carries a password; see "With that machine's password";
+r: `machinePassword` is removed), `restartCancel {}` (r),
 the four held-back commands above, and `fixIt {log?}` / `runFix {fix: path}` (2026-09-22: one
 rivet-doctor process at a time, a second click is ignored; `runFix` accepts only a file inside
 `~/.local/state/rivet/doctor/`). Doctor output is pushed as
@@ -1994,6 +2044,8 @@ above the list with Restart Rivet. `restartApp {}` closes the window the normal 
 the new one starts). Refused while an update, a held trial, a fix or a check runs, while a
 password box is open or a typed password waits for its run (h), or without a launcher: the `version` message comes back with `refused: "<why>"`, the page toasts it; the page disables
 the button and says why for what it can see itself. Not `restart`, which reboots the computer.
+(r: with `when_done: true` it is queued instead, see the top of this file; the page's button is never
+disabled for a run, it reads "Restart when it is done".)
 The app never replaces a `done` event from rivet-apply. Only when the process ends WITHOUT one
 does it synthesize `{"step":"done","status":"fail","synthetic":true, cause, summary, log_path}`
 naming the exit code, the last step reached and its last message (amended 2026-09-21).

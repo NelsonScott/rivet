@@ -572,6 +572,8 @@ def _fresh(it: dict, rows: list, m: dict) -> dict:
     if new is None:
         return dict(it)
     offer([new], m)
+    import machines_words                   # 2026-12-27 r: the same short sentence the collector writes
+    machines_words.finish(m, [new])
     return E.decide_action(new)
 
 

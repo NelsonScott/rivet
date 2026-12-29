@@ -70,6 +70,8 @@ def _reworded(row: dict, m: dict) -> dict:
     import elsewhere as E
     import machines_apply as MA
     import machines_remove as MR
+    import machines_words                   # 2026-12-27 r: reword the long text, then say it short again
+    machines_words.whole_again(row)
     ms = row["members"]
     dead = lambda: [p for p in ms if p.get("disabled") and not p.get("leftover") and not p.get("kept")]     # noqa: E731
     gone = lambda: [p for p in ms if p.get("leftover") and not p.get("kept") and not p.get("stuck")]        # noqa: E731
@@ -87,6 +89,7 @@ def _reworded(row: dict, m: dict) -> dict:
         row["summary"] = f"{len(gone())} to clean up" if gone() else f"{len(dead())} no longer offered"
         row["badge"] = "cleanup" if gone() else "retired"
     MA.offer([row], m)
+    machines_words.finish(m, [row])
     return E.decide_action(row)
 
 

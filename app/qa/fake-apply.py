@@ -247,15 +247,16 @@ if "--other-update" in sys.argv:
              "other": {"id": rid, "result": "refused", "item": None}})
         sys.exit(2)
     ha = it["source"] == "ha"
+    _slow = float(os.environ.get("FAKE_APPLY_SLOW") or 1)     # 2026-12-27 r: e2e newer needs a run long enough to queue a restart behind
     out({"step": "other", "status": "start", "pct": 0, "msg": "Updating %s\u2026" % it["name"],
          "log": ("POST /api/services/update/install {\"entity_id\": \"%s\"}" % it.get("entity_id")) if ha
          else "$ " + (it.get("command") or "")})
     for line in (["Installing %s\u2026 35%%" % it["name"], "Installing %s\u2026 80%%" % it["name"]] if ha else
                  ["Trying to pull %s..." % it["name"], "Error: initializing source docker://%s: pinging container registry registry-1.docker.io: Get \"https://registry-1.docker.io/v2/\": dial tcp: lookup registry-1.docker.io: no such host" % it["name"]]
                  if "nginx" in rid else ["changed 1 package in 1s", "1 package is looking for funding"]):
-        time.sleep(0.4)
+        time.sleep(0.4 * _slow)
         out({"step": "other", "status": "progress", "msg": line[:200], "log": line})
-    time.sleep(0.4)
+    time.sleep(0.4 * _slow)
     if os.environ.get("RIVET_FAKE_SCENARIO") == "abuse" and ha:
         # 2026-11-01 abuse pass: Home Assistant goes away after the first HA row of a run
         marker = os.path.join(sd, "fake-ha-gone")

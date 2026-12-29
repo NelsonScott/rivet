@@ -498,7 +498,7 @@ class WithClaude(Base):
     def test_broken_links_only_claude_can_look_into(self):
         self.assertEqual(self.broken("link")["can_fix"], "claude")
         rc, em = self.fix()                                     # and without Claude Code it says so
-        self.assertRegex(em.final["summary"], r"^Not fixed: ffmpeg has broken library links \(with Claude Code installed, Fix it can look further\)")
+        self.assertRegex(em.final["summary"], r"^Not fixed: ffmpeg has broken library links\. With Claude Code installed, Fix it can look further")
 
     def test_a_claude_that_dies_leaves_what_rivet_did(self):
         self.broken("missing,link")
@@ -508,7 +508,7 @@ class WithClaude(Base):
         self.D.CLAUDE_CANDIDATES = [str(exe)]
         rc, em = self.fix()
         self.assertEqual(rc, 1)
-        self.assertRegex(em.final["summary"], r"^Not fixed: ffmpeg has broken library links \(Claude Code is not logged in .*Done: installed x265\.$")
+        self.assertRegex(em.final["summary"], r"^Not fixed: ffmpeg has broken library links\. Claude Code is not logged in .*Done: installed x265\.$")
 
     def test_the_budget_is_exact_commands(self):
         self.assertEqual(OF.verbs_for(self.broken("service")), ["state", "logs", "restart-services", "link", "install-missing"])

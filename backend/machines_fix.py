@@ -726,7 +726,7 @@ def conclude(em, row: dict, *, said: str | None = None, extra: str | None = None
         note = note if secret else note[:1].upper() + note[1:]
         return _end(em, row, "needs_you", (note + tail)[:500], password=bool(secret), fix=fix)
     note = said if said and said.startswith("Not fixed:") else "Not fixed: " + "; ".join(x for x in (_sentence(others), asks, _sentence(there)) if x)
-    return _end(em, row, "fix_failed", (note + (f" ({extra})" if extra else "") + tail)[:500], password=bool(secret), fix=fix)
+    return _end(em, row, "fix_failed", (note + (f". {extra[:1].upper()}{extra[1:].rstrip('.')}" if extra else "") + tail)[:500], password=bool(secret), fix=fix)
 
 
 def claude_here() -> bool:

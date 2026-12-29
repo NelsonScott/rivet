@@ -687,3 +687,89 @@ input{font-family:var(--font)}
 /* check marks come from Inter whatever the look's face (IBM Plex and Space Mono have no ✓;
    Periwinkle's Manrope never had one either and already fell back to Inter) */
 :root:not([data-look="periwinkle"]) :is(.cb,.glyph,.hero .ring,.step .ic){font-family:'Inter','Adwaita Sans',sans-serif}
+
+/* ---- Other machines, redesigned (2026-12-27 r): one verb per row ----
+   A machine row: lead (risk dot / spinner / green tick), name + ONE sentence, ONE button in one column,
+   chevron. What wants nothing is a quiet foot line. Tokens only; no look's own tokens change. */
+.ew-group.machine{margin-bottom:20px}
+.ew-group.machine .ew-sub{min-height:0;margin:0 2px 8px;align-items:baseline;gap:10px}
+.ew-h + .ew-group.machine .ew-sub{margin-top:14px}
+.ew-group.machine .ew-sub-t{font-size:13px;font-weight:800;color:var(--fg)}
+.ew-group.machine .ew-sub .os{font-size:12px;color:var(--fg-2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mg-row{padding:12px 18px;gap:14px;align-items:center}
+.ew-card.machine > * > .lead{flex:none;width:14px;height:20px;display:flex;align-items:center;justify-content:center;align-self:flex-start}
+.ew-card.machine > * > .lead .risk.red{box-shadow:none}
+.ew-card.machine > * > .lead svg{width:14px;height:14px;color:var(--fg-2)}
+.ew-card.machine > * > .lead.ok svg{color:var(--green)}
+.ew-card.machine .spin{width:12px;height:12px;flex:none;border-radius:50%;border:2px solid var(--btn-line);border-top-color:var(--accent);animation:spin .9s linear infinite}
+.mg-row .name{max-width:none;line-height:20px}
+.mg-row .hd{gap:10px}
+.mg-row .ver{font-size:12px;color:var(--fg-2)}
+.mg-row .ver.words{font-family:inherit;font-size:12.5px;letter-spacing:0}
+.mg-did{margin:-4px 18px 12px var(--ew-in,46px);font-size:12.5px;line-height:1.5;color:var(--fg-2)}
+.mg-did b{color:var(--fg);font-weight:700}
+.mg-did + .row{border-top:1px solid var(--row-line)}
+.mg-row .ew-hint{color:var(--fg-2);white-space:normal;overflow:visible;font-size:12.5px;line-height:1.45;margin-top:1px}
+.mg-row .ew-hint.ok{color:var(--green)}
+.mg-row .ew-hint.bad{color:var(--red-text)}
+.mg-row .chev,.mg-more .chev{color:var(--fg-2)}
+.mg-row .chev-slot{width:14px;flex:none}
+.mg-row.mg-remove{cursor:default}
+/* the button column: one width, so every button starts and ends on the same two lines */
+.mg-row .ew-btn{flex:none;width:156px;justify-content:stretch}
+.mg-row .ew-btn .btn{width:100%;height:32px;justify-content:center;gap:7px;padding:0 8px;font-size:12.5px}
+.mg-row .ew-btn .btn.primary{padding:0 10px;box-shadow:none}
+.mg-row .ew-btn .btn svg{width:14px;height:14px;flex:none}
+.mg-row .ew-btn .no-claude{font-size:12px;line-height:1.35;text-align:right}
+.btn.mg-rm{border-color:var(--danger-line);color:var(--red-text);font-weight:700}
+/* quiet text buttons: "Keep it", "Keep asking me", "What changed" */
+.mg-quiet{flex:none;border:none;background:none;padding:0;font:600 12.5px var(--font);color:var(--fg-2);cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+.mg-quiet:hover{color:var(--fg);text-decoration:underline}
+.mg-quiet:disabled{opacity:.5;cursor:not-allowed;text-decoration:none}
+.mg-more{margin-left:auto;font-size:12px}
+.mg-more:hover{text-decoration:none}
+.mg-more .chev{width:13px;height:13px;transition:transform .15s}
+.mg-more.open .chev{transform:rotate(180deg)}
+/* the quiet line at the foot of a card: what wants nothing from you */
+.ew-card.machine .foot{display:flex;gap:14px;padding:9px 18px 10px;font-size:12px;line-height:1.5;color:var(--fg-2)}
+.ew-card.machine > .foot > .lead{height:18px}
+.ew-card.machine > .foot > .lead svg{width:12px;height:12px}
+.ew-card.machine .foot p{margin:0;min-width:0}
+.ew-card.machine .foot b{font-weight:700}
+.ew-card.machine .foot.bad b{color:var(--red-text)}
+.ew-card.machine > * + .foot{border-top:1px solid var(--row-line)}
+.ew-card.machine > .foot + .foot{border-top:none;padding-top:0;margin-top:-6px}
+/* under a row: live output */
+.r-log{margin:0 18px 12px 46px}
+.r-log .ew-log{margin:0}
+.ew-card.machine{--ew-in:46px}
+.ew-card.machine > :is(.r-log,.ew-confirm,.ew-expand,.mg-x) + .row,.ew-card.machine > :is(.mg-ask,.mg-work) + .row{border-top:1px solid var(--row-line)}
+/* the one consent, asked once: the first row of the machine's card */
+.mg-ask{display:flex;align-items:center;gap:16px;padding:14px 46px 14px 18px;background:var(--accent-bg)}
+.mg-ask .q{flex:1;min-width:0;margin:0;font-size:13.5px;line-height:1.45;font-weight:700;color:var(--fg)}
+.mg-ask .why{display:block;max-width:760px;font-size:12.5px;font-weight:400;color:var(--fg);margin-top:2px}
+.mg-ask .act{flex:none;display:flex;align-items:center;gap:14px}
+.mg-ask .act .btn{min-width:156px;height:32px;justify-content:center;font-size:12.5px;padding:0 10px;box-shadow:none}
+/* Rivet is working on this machine by itself */
+.mg-work{display:flex;gap:14px;padding:11px 18px;font-size:13px;line-height:20px;color:var(--fg-2)}
+.mg-work p{margin:0}
+.mg-work b{color:var(--fg);font-weight:700}
+/* what changed: plain facts, opened only on request */
+.mg-x{margin:10px 18px 12px 46px;border:1px solid var(--card-line);border-radius:10px;background:var(--field);padding:6px 0}
+.ew-card.machine > .mg-x:first-child{margin-top:12px}
+.mg-xr{display:flex;gap:14px;padding:4px 14px;font-size:12.5px;line-height:1.5}
+.mg-xr .k{flex:none;width:176px;color:var(--fg-2);font-weight:600}
+.mg-xr .v{flex:1;min-width:0;color:var(--fg)}
+.mg-xr .v.quiet{color:var(--fg-2)}
+.mg-xsw{margin-top:4px;padding-top:8px;border-top:1px solid var(--row-line);align-items:baseline}
+.mg-xsw .v{color:var(--fg-2)}
+.mg-anyway{margin-top:4px}
+/* the version line (2026-12-27 r): one sentence, one button that is never dead */
+.newer-line .btn{min-width:156px;justify-content:center}
+.newer-line .mono{font-size:12px}
+.modal-h .ver-note b{color:var(--fg);font-weight:700}
+.modal-h .ver-note .mono{font-size:11.5px}
+.modal-h .ver-note .ew-link{margin-left:4px}
+.modal-h .ver-note .ew-link:disabled{color:var(--fg-2);cursor:default;text-decoration:none}
+@media (max-width:900px){ .mg-row .ew-btn{width:132px} .mg-ask{flex-wrap:wrap} .mg-xr .k{width:120px} }
+@media (max-width:720px){ .mg-row .ew-btn{width:auto} .mg-row .ew-btn .btn{width:auto;padding:0 12px} .mg-row.mg-remove{flex-wrap:wrap} .newer-line .btn{min-width:0} }

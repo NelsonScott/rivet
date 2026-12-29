@@ -27,6 +27,10 @@
  *   other-machines-tailscale (2026-12-27 f) a Mac whose Tailscale does not update itself: the row's one
  *               button turns that on, the row goes; still gone at the next check; behind for 15 days
  *               it is back, yellow, and says so. Light + dark.
+ *   other-machines-page (2026-12-27 r) the redesigned page's own parts through the REAL bridge and backend
+ *               (the fixtures of other-machines-routine): the consent row and its answer, a check that starts
+ *               a routine run (working), "What changed" afterwards, Keep it, the way back, and a Homebrew row
+ *               that holds only kept packages. Light + dark.
  *   other-machines (2026-12-27) Other machines, read-only: one group per machine after the built-in
  *               ones, each with its status line; rows coloured by risk with a one-line reason; Homebrew
  *               as ONE row with its packages in the details; a machine that patches itself shows
@@ -60,7 +64,7 @@
   const btnText = (id) => txt('.ew-btn .btn', row(id));
   const SEV = { major: 0, minor: 1, patch: 2, unknown: 3 };
   let wait = 0, bad = 0, sel0 = -1, count0 = ''; const t0 = Date.now();
-  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-machines-(apply|tailscale|remove|fix)$/.test(SC) ? 150000 : /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
+  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-machines-(apply|tailscale|remove|fix|page)$/.test(SC) ? 150000 : /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
   const check = (cond, what) => { if (!cond) { bad++; log('CHECK FAILED: ' + what); } else log('ok: ' + what); };
   const steps = [];
   const then = (fn, w) => steps.push([fn, w || 3]);
@@ -84,24 +88,32 @@
     const ms = (doc.elsewhere && doc.elsewhere.machines) || [];
     check(mach.filter(g => g !== 'm:').join(',') === ms.map(m => 'm:' + m.id).join(','), 'one group per machine, in the order of machines.json (' + mach + ')');
     check(qa('.ew-group:not(.machine) .ew-sub-t').filter(h => h.closest('.ew-group').dataset.group !== 'm:').every(h => /^(This PC|Home Assistant|Containers)\d+$/.test(txt('.ew-sub-t', h.parentNode))), 'each group has its sub-heading with a count');
-    check(qa('.ew-group.machine').every(g => /\d+$/.test(txt('.ew-sub-t', g)) && !!g.querySelector('.ew-mnote')), 'each machine has its name, a count and a status line');
+    // the redesign (2026-12-27 r): a machine's rows are a dot, a name, one sentence and one button; no tag, no tick box, no count
+    check(qa('.ew-group.machine').every(g => !!txt('.ew-sub-t', g) && !/\d+$/.test(txt('.ew-sub-t', g)) && !g.querySelector('.ew-mnote') && !!g.querySelector('.ew-card').children.length), 'each machine has its name (no count) and a card that is never empty');
+    check(qa('.ew-group.machine .badge, .ew-group.machine .cb, .ew-group.machine .ew-manual, .ew-group.machine .ew-run, .ew-group.machine .src').length === 0, 'no word tag, tick box, "needs you" label or result banner in a machine group');
+    check(qa('.mg-row').every(r => r.querySelectorAll('.lead').length === 1 && r.querySelectorAll('.ew-btn .btn').length <= 1 && r.querySelectorAll('.ew-hint').length <= 1), 'a machine row: one dot, at most one sentence, at most one button');
+    const bw = [...new Set(qa('.mg-row .ew-btn').map(e => Math.round(e.getBoundingClientRect().width) + '@' + Math.round(e.getBoundingClientRect().left)))];
+    check(bw.length <= 1, 'the machine buttons are one column of one width (' + bw + ')');
+    check(qa('.mg-row .ew-btn .btn').every(b => b.scrollWidth <= b.clientWidth + 1), 'no button label is cut off');
+    check(qa('.ew-group.machine .foot p').every(p => !/undefined|null|NaN|\(\)|: \.|, \./.test(p.textContent)), 'the quiet lines are whole sentences');
     const lefts = [...new Set(qa('.ew-group.machine .ew-row .name').map(e => Math.round(e.getBoundingClientRect().left)))];
     check(lefts.length <= 1, 'the names in every machine group share one left edge (' + lefts + ')');
     // read-only unless its machine has "apply": true (2026-12-27 b): then Update and a checkbox, never Install
     const applies = (r) => (ms.find(m => 'm:' + m.id === r.closest('.ew-group').dataset.group) || {}).apply === true;
     check(qa('.ew-group[data-group^="m:"] .ew-row').every(r => applies(r) ? r.dataset.act !== 'ha_install'
-      : !r.querySelector('.cb') && !r.querySelector('[data-action="ew-update"]') && !/^(update|ha_install)$/.test(r.dataset.act)), 'a machine without "apply": no Update, Install or checkbox on its rows');
+      : !r.querySelector('.cb') && !r.querySelector('[data-action="ew-update"]') && !/^(update|ha_install)$/.test(r.dataset.act || '')), 'a machine without "apply": no Update, Install or checkbox on its rows');
     check(qa('.ew-group[data-group^="m:"] .ew-bulk').length === 0, 'no "Update the safe ones" on a machine');
-    check(qa('.ew-row').length === items.length, 'one row per elsewhere item (' + qa('.ew-row').length + '/' + items.length + ')');
-    check(qa('.ew-row .risk').length === 0, 'no severity dot on any Other-software row');
-    check(qa('.ew-row').every(r => r.querySelectorAll('.badge').length === (r.dataset.status === 'rebuilt' ? 0 : 1)), 'every row carries exactly one badge (a rebuilt image none)');
+    const own = items.filter(i => i.source !== 'machine');
+    check(qa('.ew-row:not(.mg-row)').length === own.length, 'one row per item of this PC, Home Assistant and containers (' + qa('.ew-row:not(.mg-row)').length + '/' + own.length + ')');
+    check(qa('.ew-row:not(.mg-row) .risk').length === 0, 'no severity dot on a row of this PC / Home Assistant');
+    check(qa('.ew-row:not(.mg-row)').every(r => r.querySelectorAll('.badge').length === (r.dataset.status === 'rebuilt' ? 0 : 1)), 'every such row carries exactly one badge (a rebuilt image none)');
     // 2026-11-10: a checkbox on exactly the rows with Update / Install in HA (never Open, Copy,
     // a runbook, HA OS / firmware), none ticked by default
-    const tickable = (r) => r.dataset.status === 'ok' && /^(update|ha_install)$/.test(r.dataset.act) && !/home_assistant_operating_system|firmware/.test(r.dataset.id) && !r.querySelector('.ew-manual');
+    const tickable = (r) => !r.classList.contains('mg-row') && r.dataset.status === 'ok' && /^(update|ha_install)$/.test(r.dataset.act) && !/home_assistant_operating_system|firmware/.test(r.dataset.id) && !r.querySelector('.ew-manual');
     check(qa('.ew-row').every(r => !!r.querySelector('.cb[data-action="ew-tick"]') === tickable(r)), 'a checkbox on every Update / Install in HA row and on no other row');
     check(qa('.ew-row .cb.on').length === 0 && !st().ewTicked.size, 'no Other-software row starts ticked');
     check(qa('.ew-row').every(r => !r.querySelector('.ew-what, .ew-used')), 'what it is / used by are not in the collapsed rows');
-    check(qa('.ew-row').every(r => r.querySelectorAll('.ew-hint').length <= 1 && (!r.querySelector('.ew-hint') || r.querySelector('.ew-hint').scrollHeight <= 22)), 'at most one hint per row, one line high');
+    check(qa('.ew-row:not(.mg-row)').every(r => r.querySelectorAll('.ew-hint').length <= 1 && (!r.querySelector('.ew-hint') || r.querySelector('.ew-hint').scrollHeight <= 22)), 'at most one hint per row, one line high');
     for (const g of qa('.ew-group')) {
       if (/^m:/.test(g.dataset.group)) continue;      // a machine's rows are in risk order (red, yellow, green)
       const ranks = [...g.querySelectorAll('.ew-row')].filter(r => r.dataset.status === 'ok').map(r => SEV[r.dataset.severity]);
@@ -552,84 +564,75 @@
     const HELD = 'Not now: this PC reported a problem, and NAS is set to be left alone until that is cleared';
     const conf = (id) => q(`.ew-machine-confirm[data-id="${id}"]`);
     const upd = (id) => row(id).querySelector('[data-action="ew-update"]');
-    const cb = (id) => row(id) && row(id).querySelector('.cb[data-action="ew-tick"]');
+    // the redesign (2026-12-27 r): no tick box, no banner; the outcome is the row's own sentence
+    const hint = (id) => txt('.ew-hint', row(id)), run = (id) => st().ewRuns[id], foot = (id, kind) => txt('.foot.' + kind + ' p', grp(id));
+    const dot = (id) => ((row(id).querySelector('.lead .risk') || {}).dataset || {}).risk || (row(id).querySelector('.lead .spin') ? 'spin' : row(id).querySelector('.lead.ok') ? 'tick' : '');
     const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => shot(name + '-' + theme()), 8); toggleTheme(); };
     until(() => q('.health-banner'), 'this PC reports a problem (the fake document portal)');
     then(() => {
       dumpRows();
       shapeChecks(st().doc);
-      // the switch is on for the Mac: Update and a checkbox on what Rivet may run, nothing else
-      check(btnText(BREW) === 'Update', 'MacBook has "apply": Homebrew says Update');
-      check(!!cb(BREW) && !cb(BREW).classList.contains('on'), 'it can be ticked for Update now and does not start ticked');
-      // Tailscale (2026-12-27 f): this Mac installs its updates itself, so there is no row and nothing counts it
-      check(!row(TS) && /^MacBook3$/.test(txt('.ew-sub-t', grp('laptop'))), 'Tailscale updates itself: no row, MacBook counts 3');
+      qa('.ew-group.machine .foot').forEach(f => log('  foot: ' + f.textContent.replace(/\s+/g, ' ').trim()));
+      // the switch is on for the Mac: its one button is the verb
+      check(btnText(BREW) === 'Update' && !upd(BREW).querySelector('.ic-key') && dot(BREW) === 'yellow', 'MacBook has "apply": Homebrew says Update (no key: nothing asks for a password), yellow dot');
+      check(hint(BREW) === 'ffmpeg jumps from 7 to 9. The other 8 are routine.', 'its one sentence (' + hint(BREW) + ')');
+      check(qa('.ew-group.machine .cb').length === 0 && !st().ewTicked.size, 'no machine row can be ticked for Update now');
+      // Tailscale (2026-12-27 f) and macOS install themselves: no row, one quiet line
+      // k: macOS itself has a button now (Install and restart, driver-apple.js), so it is a row
+      check(!row(TS) && txt('.ew-btn .btn', row(MACOS)) === 'Install and restart…' && /^Looks after itself: /.test(foot('laptop', 'self')), 'Tailscale is not a row; macOS has "Install and restart" (' + foot('laptop', 'self') + ')');
       check(!/update --yes/.test(document.body.innerHTML), 'the command that does not exist on macOS is nowhere on the page');
-      check(txt('.ew-btn .btn', row(MACOS)) === 'Install and restart' && !cb(MACOS), 'macOS itself: "Install and restart" (driver-apple.js), no checkbox');
       check(qa('.ew-group[data-group^="m:"] .ew-bulk').length === 0, 'no "Update the safe ones" on a machine');
       check(!grp('pi').querySelector('.ew-row'), 'the Pi patches itself: "apply" gives it nothing to run');
       check(!grp('backup-vault').querySelector('[data-action="ew-update"]'), 'the box without "apply" has no Update');
-      // the NAS is hold_when_unwell and this PC has a health problem
-      check(txt('.ew-manual', row(APT)) === 'On hold' && !upd(APT) && !cb(APT), 'NAS apt: "On hold", no Update, no checkbox');
-      check(txt('.ew-hint', row(APT)).includes(HELD), 'its hint is the sentence rivet-apply would refuse with');
+      // the NAS is hold_when_unwell and this PC has a health problem: the button is there, off, and the sentence says why
+      const b = row(APT).querySelector('.ew-btn .btn');
+      check(!!b && b.disabled && b.textContent === 'Update' && !upd(APT), 'NAS apt: Update is off while this PC is unwell');
+      check(hint(APT).includes(HELD), 'its sentence is the one rivet-apply would refuse with (' + hint(APT) + ')');
       scrollTo(grp('laptop'), 70);
     }, 4);
     both('machines-apply');
-    // ticking a row that asks opens the same question as HA core's; confirmed it is ticked, then unticked again
-    then(() => cb(BREW).click(), 3);
-    then(() => {
-      const c = conf(BREW);
-      check(!!c && [...c.querySelectorAll('.btns .btn')].map(b => b.textContent).join(',') === 'Cancel,Tick for Update now', 'ticking Homebrew asks first: Cancel / Tick for Update now');
-      c.querySelector('[data-action="ew-tick-go"]').click();
-    }, 3);
-    then(() => { check(cb(BREW).classList.contains('on') && st().ewTicked.has(BREW), 'confirmed: Homebrew is ticked for Update now'); cb(BREW).click(); }, 3);
-    then(() => check(!cb(BREW).classList.contains('on') && !st().ewTicked.size, 'unticked again'), 2);
     // Homebrew is yellow (a major jump): Update asks first, with the exact remote commands
     then(() => upd(BREW).click(), 3);
     then(() => {
       const c = conf(BREW);
-      check(!!c && !runOf(BREW), 'Update on Homebrew opens a confirmation, nothing runs yet');
+      check(!!c && !run(BREW), 'Update on Homebrew opens a confirmation, nothing runs yet');
       log('confirm: ' + c.innerText.replace(/\n+/g, ' | '));
       check(/^Update Homebrew on MacBook\? 9 packages, over ssh\./.test(c.innerText), 'it says what, where and how many');
-      check(/1 major jump among the ones you installed \(ffmpeg 7 → 9\)/.test(txt('.warn', c)), 'it gives the reason the row is yellow');
+      check(/1 major jump among the ones you installed \(ffmpeg 7 → 9\)/.test(txt('.warn', c)), 'it gives the whole reason the row is yellow (the long text)');
       check(c.querySelector('.cmd').textContent === 'MacBook $ brew upgrade -- ffmpeg gh jq ripgrep aom x265 libpng openssl@3\nMacBook $ brew upgrade --cask -- maccy' && /^laptop \$ brew upgrade -- ffmpeg/.test(c.querySelector('.cmd').title), 'the exact remote commands, the packages by name; the ssh alias is in the tooltip');
       check(/checks that the services Homebrew runs are still up/.test(c.innerText) && /repairs nothing/.test(c.innerText), 'it says what is checked afterwards');
-      check([...c.querySelectorAll('.btns .btn')].map(b => b.textContent).join(',') === 'Cancel,Update', 'Cancel and Update');
+      check([...c.querySelectorAll('.btns .btn')].map(b => b.textContent).join(',') === 'Cancel,Update', 'Cancel and Update, no "Tick for Update now"');
       scrollTo(row(BREW), 70);
     }, 3);
     both('machines-apply-confirm');
     then(() => conf(BREW).querySelector('[data-action="ew-go"]').click(), 1);
-    until(() => runOf(BREW) && runOf(BREW).classList.contains('running') && /Pouring/.test(txt('.ew-log', runOf(BREW))), 'brew output streams into the row', () => {
-      check(qa('.ew-row [data-action="ew-update"]:not([disabled])').length === 0 || !!q('.ew-row .btn[disabled]'), 'other rows wait while it runs');
+    until(() => run(BREW) && run(BREW).phase === 'running' && /Pouring/.test(txt(`.r-log[data-id="${BREW}"] .ew-log`)), 'brew output streams under the row', () => {
+      check(dot(BREW) === 'spin' && row(BREW).querySelector('.ew-btn .btn').disabled && btnText(BREW) === 'Update', 'while it runs: a spinner for the dot, the button stays where it is, off');
+      check(qa('.ew-row [data-action="ew-update"]:not([disabled])').length === 0, 'other rows wait while it runs');
       shot('machines-apply-running-' + theme());
     });
-    until(() => runOf(BREW) && !runOf(BREW).classList.contains('running'), 'the Homebrew run ends', () => {
-      const r = runOf(BREW);
-      log('brew run: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('needs'), 'two packages could not go in: the row ends amber, not red');
-      check(/Updated 7 of 9 packages on MacBook\. Not updated: openssl@3 \(Homebrew no longer offers it\)\. Not updated, needs the password of MacBook: maccy\./.test(txt('.st', r)), '7 of 9 updated, the two left named: one Homebrew dropped, one only wants the password');
-      check(!r.querySelector('.ew-password'), '2026-12-27 h: no second button in the outcome: the row has Update, which asks');
-      check(/Checked: 2 services still running, nothing missing, no broken links/.test(txt('.st', r)), 'the outcome says what was checked afterwards');
-      check(!r.querySelector('.ew-fix'), 'no Fix it on a machine row');
-      // 2026-12-27 e: what could not go in is remembered; h: what only wants the password keeps its Update
-      check(txt('.ver', row(BREW)) === '2 packages' && !!upd(BREW) && !!cb(BREW), 'the row is read again: 2 packages left, Update for the one that needs the password');
+    until(() => run(BREW) && run(BREW).phase === 'done', 'the Homebrew run ends', () => {
+      log('brew run: say=' + row(BREW).dataset.say + ' "' + hint(BREW) + '"');
+      check(row(BREW).dataset.say === 'warn' && dot(BREW) === 'yellow', 'two packages could not go in: the sentence is plain and the dot yellow, not red, not green');
+      check(/Updated 7 of 9 packages on MacBook\. Not updated: openssl@3 \(Homebrew no longer offers it\)\. Not updated, needs the password of MacBook: maccy\./.test(hint(BREW)), '7 of 9 updated, the two left named: one Homebrew dropped, one only wants the password');
+      check(/Checked: 2 services still running, nothing missing, no broken links/.test(hint(BREW)), 'the sentence says what was checked afterwards');
+      check(!grp('laptop').querySelector('[data-action="ew-dismiss"]') && !grp('laptop').querySelector('.ew-fix'), 'nothing to dismiss, no Fix it');
+      // 2026-12-27 e: what could not go in is remembered; h: what only wants the password keeps its Update, now with the key
+      check(txt('.ver', row(BREW)) === '1 package' && /Left alone: openssl@3 \(Homebrew no longer offers it\)/.test(foot('laptop', 'alone')) && !!upd(BREW) && !!upd(BREW).querySelector('.ic-key') && btnText(BREW) === 'Update…', 'the row is read again: 1 package left for the button (the other is in "Left alone"), a key and "…" on Update for the one that needs the password');
       scrollTo(row(BREW), 70);
     });
     both('machines-apply-partial');
-    then(() => runOf(BREW).querySelector('[data-action="ew-dismiss"]').click(), 3);
-    then(() => check(!runOf(BREW) && /needs the password of MacBook: maccy/.test(txt('.ew-hint', row(BREW))), 'dismissed: the row keeps saying what asks for the password'), 2);
     // this PC gets well again: the hold lifts
     then(() => { lister().scrollTop = 0; q('.health-banner [data-action="health-fix"]').click(); }, 1);
     until(() => !q('.health-banner') && row(APT) && upd(APT), 'the problem is fixed and the NAS row offers Update', () => {
-      check(!!cb(APT) && !txt('.ew-hint', row(APT)).includes(HELD), 'the hold is gone: Update, a checkbox, its own reason');
+      check(!hint(APT).includes(HELD), 'the hold is gone: Update, its own sentence (' + hint(APT) + ')');
       upd(APT).click();
     });
-    until(() => runOf(APT) && !runOf(APT).classList.contains('running'), 'the apt run ends (no core package: it did not ask)', () => {
-      const r = runOf(APT);
-      log('apt run: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('needs'), 'a unit failed afterwards: the outcome is amber');
-      check(/Updated 2 packages on NAS, but the unit docker\.service failed after the update\. Checked: the package database is consistent/.test(txt('.st', r)), 'updated, but: the failed unit, and what was checked');
-      check(txt('.badge', row(APT)) === 'UPDATED' && !!row(APT).querySelector('.badge.minor') && !upd(APT), 'the row: UPDATED in yellow, no button');
-      check(!r.querySelector('.ew-fix'), 'no Fix it: Rivet repairs nothing on another machine');
+    until(() => run(APT) && run(APT).phase === 'done', 'the apt run ends (no core package: it did not ask)', () => {
+      log('apt run: say=' + row(APT).dataset.say + ' "' + hint(APT) + '"');
+      check(row(APT).dataset.say === 'warn' && dot(APT) === 'yellow', 'a unit failed afterwards: yellow, not a green tick');
+      check(/Updated 2 packages on NAS, but the unit docker\.service failed after the update\. Checked: the package database is consistent/.test(hint(APT)), 'updated, but: the failed unit, and what was checked');
+      check(!row(APT).querySelector('.ew-btn .btn'), 'the row has no button: Rivet repairs nothing on that machine');
       row(APT).click();
     });
     then(() => {
@@ -639,18 +642,18 @@
       scrollTo(row(APT), 70);
     }, 3);
     both('machines-apply-after-check');
-    then(() => runOf(APT).querySelector('[data-action="ew-dismiss"]').click(), 3);
-    then(() => row(APT).click(), 3);                  // close the details: an open row shows no hint
-    then(() => check(!runOf(APT) && /Updated, but the unit docker\.service failed after the update\./.test(txt('.ew-hint', row(APT))), 'dismissed: the row keeps "Updated, but ..." as its hint'), 2);
+    then(() => row(APT).click(), 3);
     then(() => check(!/undefined|null|NaN/.test(grp('laptop').innerText + grp('nas').innerText), 'no stray undefined / null in the machine groups'), 1);
-    // 2026-12-27 e: Check now builds every row again (last_run is gone); Rivet still knows what it could not update
+    // 2026-12-27 e: Check now builds every row again (last_run is gone); Rivet still knows what it could not update.
+    // r: the results of the runs go with that check, nobody had to dismiss them
     then(() => { const b = q('[data-action="check-now"]'); check(!!b, 'there is a Check now'); if (b) b.click(); }, 5);
-    until(() => !row(APT) && row(BREW) && !st().ewRuns[BREW] && !(st().doc.elsewhere.items.find(i => i.id === BREW) || {}).last_run, 'the check is back (the NAS has nothing left, the Homebrew row is new)', () => {
+    until(() => !row(APT) && row(BREW) && !st().ewRuns[BREW] && !(st().doc.elsewhere.items.find(i => i.id === BREW) || {}).last_run, 'the check is back: the results are gone by themselves (the NAS has nothing left, the Homebrew row is new)', () => {
       const it = st().doc.elsewhere.items.find(i => i.id === BREW);
-      log('after the re-check: ' + JSON.stringify({ action: it.action, manual: it.manual, summary: it.summary, stuck_count: it.stuck_count, reason: it.reason }));
-      check(!!upd(BREW) && !!cb(BREW) && /^Asks for the password of MacBook first\./.test(upd(BREW).title), 'after the re-check: still Update, and its title says it asks for the password');
-      check(txt('.ver', row(BREW)) === '2 packages' && !!row(BREW).querySelector('.badge.patch'), '2 packages, green');
-      check(/1 more could not be updated: openssl@3 \(Homebrew no longer offers it\)\. maccy needs the password of MacBook; Rivet asks for it\./.test(txt('.ew-hint', row(BREW))), 'the row says which and why');
+      log('after the re-check: ' + JSON.stringify({ action: it.action, manual: it.manual, summary: it.summary, stuck_count: it.stuck_count, reason: it.reason, detail: it.detail }));
+      qa('.ew-group.machine .foot').forEach(f => log('  foot: ' + f.textContent.replace(/\s+/g, ' ').trim()));
+      check(!!upd(BREW) && /^Asks for the password of MacBook, in a box\./.test(upd(BREW).title) && btnText(BREW) === 'Update…' && !!upd(BREW).querySelector('.ic-key'), 'after the re-check: still Update with the key, and its title says it asks for the password');
+      check(!/password/i.test(hint(BREW)), 'no sentence about passwords in the row (' + hint(BREW) + ')');
+      check(!st().ewRuns[APT] && !run(BREW), 'no run result is kept');
       row(BREW).click();
     });
     then(() => {
@@ -666,23 +669,25 @@
 
   if (SC === 'other-machines-tailscale') {
     const TS = 'machine:laptop:tailscale', BREW_ROW = 'machine:laptop:brew', grp = () => q('.ew-group[data-group="m:laptop"]');
-    const count = () => txt('.ew-sub-t', grp());
+    const nrows = () => grp().querySelectorAll('.mg-row').length, feet = () => qa('.foot').filter(f => grp().contains(f)).map(f => f.textContent.replace(/\s+/g, ' ').trim()).join(' | ');
     const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => { scrollTo(grp(), 70); shot(name + '-' + theme()); }, 8); toggleTheme(); };
     const recheck = (what, fn) => {
       let at = '';
       then(() => { at = (st().doc.elsewhere.items.find(i => i.id === 'machine:laptop:brew') || {}).checked_at; const b = q('[data-action="check-now"]'); check(!!b, 'there is a Check now'); if (b) b.click(); }, 5);
       until(() => { const b = st().doc.elsewhere.items.find(i => i.id === 'machine:laptop:brew'); return b && b.checked_at !== at && grp(); }, what, fn);
     };
+    let n0 = 0;
     then(() => {
       dumpRows();
       shapeChecks(st().doc);
+      log('feet: ' + feet());
       const r = row(TS), b = r.querySelectorAll('.ew-btn .btn');
-      check(b.length === 1 && b[0].textContent === 'Turn on', 'Tailscale has ONE button: Turn on');
-      check(r.querySelector('.ew-btn').offsetWidth === row(BREW_ROW).querySelector('.ew-btn').offsetWidth, 'its button column is as wide as Homebrew\'s: the tags line up');
-      check(!r.querySelector('.cb') && r.dataset.safe === '0' && !r.querySelector('.ew-copy') && !r.querySelector('.ew-manual'), 'no checkbox, not in the safe set, no Copy, no "Needs you"');
-      check(txt('.ew-hint', r) === 'Tailscale on MacBook is not set to update itself. Turn that on once and Rivet leaves it alone.', 'the row says why');
-      check(b[0].getBoundingClientRect().right <= r.getBoundingClientRect().right && b[0].scrollWidth <= b[0].clientWidth + 1, 'the button fits');
-      check(/^MacBook4$/.test(count()), 'MacBook counts 4');
+      check(b.length === 1 && b[0].textContent === 'Turn on' && !b[0].querySelector('.ic-key'), 'Tailscale has ONE button: Turn on');
+      check(r.querySelector('.ew-btn').offsetWidth === row(BREW_ROW).querySelector('.ew-btn').offsetWidth, 'its button is as wide as Homebrew\'s');
+      check(!r.querySelector('.cb') && r.dataset.safe === '0' && !r.querySelector('.ew-copy'), 'no checkbox, not in the safe set, no Copy');
+      check(txt('.ew-hint', r) === 'Automatic updates are off on this Mac.', 'the row says why in one short sentence (' + txt('.ew-hint', r) + ')');
+      check(txt('.ver', r) === '1.90.2 → 1.90.8' && !!r.querySelector('.lead .risk'), 'its versions, and a dot');
+      n0 = nrows();
       scrollTo(grp(), 70);
     }, 4);
     both('tailscale-off');
@@ -690,106 +695,110 @@
     then(() => {
       const ex = q(`.ew-expand[data-id="${TS}"]`);
       check(/changes this one setting on MacBook over ssh, then reads it back:/.test(ex.innerText) && /MacBook \$ defaults write io\.tailscale\.ipn\.macsys SUAutomaticallyUpdate -bool true/.test(ex.innerText), 'the details show the one command');
+      check(/Tailscale on MacBook is not set to update itself\. Turn that on once and Rivet leaves it alone\./.test(ex.innerText), 'and the whole reason');
       shot('tailscale-details-' + theme());
     }, 8);
     then(() => row(TS).click(), 3);
     then(() => row(TS).querySelector('.ew-turn-on').click(), 1);
     until(() => !row(TS), 'one click, no question: the row goes', () => {
       check(txt('.toast').includes('Tailscale now updates itself on MacBook.'), 'the toast: "' + txt('.toast') + '"');
-      check(/^MacBook3$/.test(count()) && !runOf(TS), 'MacBook counts 3, nothing is left behind');
+      check(nrows() === n0 - 1 && !st().ewRuns[TS], 'one row less, nothing is left behind');
       shot('tailscale-turned-on-' + theme());
     });
     then(() => {}, 8);
-    recheck('the next check is back', () => check(!row(TS) && /^MacBook3$/.test(count()), 'still behind, updates itself: no row, not counted'));
+    recheck('the next check is back', () => { log('feet: ' + feet()); check(!row(TS) && nrows() === n0 - 1, 'still behind, updates itself: no row'); });
     then(() => { scrollTo(grp(), 70); }, 3);
     both('tailscale-quiet');
     recheck('a check 15 days later is back', () => {
+      log('feet: ' + feet());
       const r = row(TS);
-      check(!!r && !!r.querySelector('.badge.minor') && r.querySelector('.badge').dataset.risk === 'yellow', 'behind for 15 days: the row is back, yellow');
-      check(txt('.ew-hint', r) === 'MacBook is set to update Tailscale by itself and has not for 15 days. Its menu there has the update.', 'and says so plainly');
-      check(!r.querySelector('.ew-btn .btn') && !r.querySelector('.cb') && txt('.ew-manual', r) === 'Needs you at MacBook', 'nothing Rivet could run: Needs you at MacBook');
-      check(/^MacBook4$/.test(count()), 'MacBook counts 4 again');
+      check(!!r && !!r.querySelector('.lead .risk.yellow'), 'behind for 15 days: the row is back, yellow');
+      check(txt('.ew-hint', r) === 'Set to update itself, but has not for 15 days.', 'and says so in one sentence (' + txt('.ew-hint', r || document) + ')');
+      check(!r.querySelector('.ew-btn .btn') && nrows() === n0, 'nothing Rivet could run: no button');
       scrollTo(grp(), 70);
     });
     both('tailscale-overdue');
   }
 
   if (SC === 'other-machines-remove') {
-    const BREW = 'machine:laptop:brew';
+    const BREW = 'machine:laptop:brew', grp = () => q('.ew-group[data-group="m:laptop"]');
     const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => shot(name + '-' + theme()), 8); toggleTheme(); };
-    const pkgBtn = (root) => root && root.querySelector('.ew-pkg-remove');
+    const rm = () => q(`.mg-remove[data-of="${BREW}"][data-pkg="cask:rar"]`), run = () => st().ewRuns[BREW];
+    const hint = (r) => txt('.ew-hint', r);
     until(() => row(BREW), 'the Homebrew row is there');
     then(() => {
       dumpRows();
       shapeChecks(st().doc);
-      check(txt('.ver', row(BREW)) === '2 to clean up' && txt('.badge', row(BREW)) === 'CLEAN UP' && !!row(BREW).querySelector('.badge.patch'), 'the row: 2 to clean up; CLEAN UP in green');
-      check(btnText(BREW) === 'Clean up' && txt('.ew-pkg-remove', row(BREW)) === 'Remove rar', 'its buttons: Clean up, and Remove rar');
-      check(getComputedStyle(pkgBtn(row(BREW))).borderTopColor !== 'rgba(0, 0, 0, 0)', 'Remove rar has a border, like a button');
-      check(!/needs you/i.test(row(BREW).innerText), 'nothing says "needs you": going there would not help');
-      check(row(BREW).dataset.safe === '0', 'not in the safe set');
-      scrollTo(row(BREW), 70);
+      // state 3 (r): leftovers are the Homebrew row's own verb; the package Homebrew dropped is ONE row of its own
+      check(txt('.ver', row(BREW)) === '2 to clean up' && btnText(BREW) === 'Clean up' && !!row(BREW).querySelector('.lead .risk.green'), 'Homebrew: 2 to clean up, green, its button is Clean up');
+      check(hint(row(BREW)) === '2 leftovers nothing uses.', 'its sentence (' + hint(row(BREW)) + ')');
+      check(!!rm() && txt('.name', rm()) === 'rar' && txt('.ew-btn .btn', rm()) === 'Remove rar' && txt('.mg-keep', rm()) === 'Keep it', 'rar is one row: Remove rar, and a quiet Keep it');
+      check(hint(rm()) === 'Homebrew no longer offers it. Once removed it cannot be installed again.', 'its sentence says what and that it cannot come back');
+      check(getComputedStyle(rm().querySelector('.mg-rm')).borderTopColor !== 'rgba(0, 0, 0, 0)' && getComputedStyle(rm().querySelector('.mg-keep')).borderTopStyle === 'none', 'Remove rar is a button with a border, Keep it is plain words');
+      check(!/needs you/i.test(row(BREW).innerText + rm().innerText), 'neither row says "needs you": going there would not help');
+      scrollTo(grp(), 70);
     }, 4);
     both('machines-remove-row');
     then(() => row(BREW).click(), 3);
     then(() => {
       const ex = q(`.ew-expand[data-id="${BREW}"]`), mem = [...ex.querySelectorAll('.ew-mem')];
       check(mem.map(m => txt('.n', m) + ':' + txt('.t', m)).join('|') === 'icu4c@76:leftover, nothing uses it|icu4c@77:leftover, nothing uses it|rar:Homebrew no longer offers this', 'the details name each for what it is');
-      check(mem.filter(pkgBtn).length === 0 && txt('.ew-pkg-remove', row(BREW)) === 'Remove rar', 'one Remove for rar: in the row, not again in the list');
+      check(mem.every(m => !m.querySelector('.ew-pkg-remove')) && qa('.ew-pkg-remove').length === 1, 'one Remove for rar: in its row, not again in the list');
       check(/brew uninstall --formula -- icu4c@76\n.*brew uninstall --formula -- icu4c@77/.test(txt('.notes', ex).replace(/\s*MacBook \$/g, '\nMacBook $')) || /icu4c@76[\s\S]*icu4c@77/.test(ex.querySelector('.notes').textContent), 'the exact commands are shown');
-      scrollTo(row(BREW), 70);
+      scrollTo(grp(), 70);
     }, 3);
     both('machines-remove-details');
     then(() => row(BREW).click(), 3);
     then(() => row(BREW).querySelector('[data-action="ew-update"]').click(), 1);
-    until(() => runOf(BREW) && !runOf(BREW).classList.contains('running'), 'Clean up ran on one click', () => {
-      const r = runOf(BREW);
-      log('clean up: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('ok') && /Removed 2 leftovers from MacBook: icu4c@76, icu4c@77\. Checked: 2 services still running, nothing missing\./.test(txt('.st', r)), 'both gone, and what was checked');
-      check(txt('.ver', row(BREW)) === '1 no longer offered' && txt('.badge', row(BREW)) === 'RETIRED' && txt('.ew-btn .btn', row(BREW)) === 'Remove rar', 'what is left: rar, RETIRED, its one button is Remove rar');
-      check(!row(BREW).querySelector('.cb'), 'and it cannot be ticked for Update now');
-      scrollTo(row(BREW), 70);
+    until(() => run() && run().phase === 'done', 'Clean up ran on one click', () => {
+      log('clean up: say=' + row(BREW).dataset.say + ' "' + hint(row(BREW)) + '"');
+      check(row(BREW).dataset.say === 'ok' && !!row(BREW).querySelector('.lead.ok svg') && /Removed 2 leftovers from MacBook: icu4c@76, icu4c@77\. Checked: 2 services still running, nothing missing\./.test(hint(row(BREW))), 'both gone, and what was checked: the row\'s own sentence, green, with a tick');
+      check(getComputedStyle(row(BREW).querySelector('.ew-hint')).color === getComputedStyle(row(BREW).querySelector('.lead.ok svg')).color, 'sentence and tick share the green');
+      check(!row(BREW).querySelector('.ew-btn .btn') && !grp().querySelector('[data-action="ew-dismiss"]'), 'no button left on it, nothing to dismiss');
+      check(!!rm() && txt('.ew-btn .btn', rm()) === 'Remove rar', 'what is left: the rar row');
+      scrollTo(grp(), 70);
     });
     both('machines-remove-cleaned');
-    then(() => runOf(BREW).querySelector('[data-action="ew-dismiss"]').click(), 3);
-    then(() => pkgBtn(row(BREW)).click(), 3);
+    then(() => rm().querySelector('.ew-pkg-remove').click(), 3);
     then(() => {
       const m = q('.ew-remove-modal');
-      check(!!m && !runOf(BREW), 'Remove asks first, nothing runs yet');
+      check(!!m && run().phase === 'done', 'Remove asks first (its one confirmation stays), nothing runs yet');
       log('confirm: ' + m.innerText.replace(/\n+/g, ' | '));
       check(/Remove rar from MacBook\?/.test(m.innerText) && /Homebrew no longer offers it: it does not pass the macOS Gatekeeper check/.test(m.innerText), 'what, where, and the reason Homebrew gives');
       check(/It cannot be installed again from Homebrew\./.test(m.innerText) && txt('.cmd', m) === 'MacBook $ brew uninstall --cask -- rar', 'it says it cannot come back, and the exact command');
     }, 3);
     both('machines-remove-confirm');
     then(() => q('.ew-remove-modal .confirm-actions [data-action="ew-remove-cancel"]').click(), 3);
-    then(() => { check(!q('.ew-remove-modal') && !runOf(BREW), 'Cancel: nothing ran'); pkgBtn(row(BREW)).click(); }, 3);
+    then(() => { check(!q('.ew-remove-modal') && run().kind !== 'remove', 'Cancel: nothing ran'); rm().querySelector('.ew-pkg-remove').click(); }, 3);
     then(() => q('[data-action="ew-remove-go"]').click(), 1);
     // 2026-12-27 h: removing it wants the Mac's password; Rivet's own box takes it (a wrong one first)
     const type = (text, press) => post({ cmd: 'qaPassword', text, press });
     const win = (name) => { then(() => post({ cmd: 'qaWindow', name: name + '-' + theme() }), 6); toggleTheme(); then(() => post({ cmd: 'qaWindow', name: name + '-' + theme() }), 6); toggleTheme(); };
-    until(() => runOf(BREW) && !runOf(BREW).classList.contains('running'), 'Remove stopped', () => {
-      const r = runOf(BREW);
-      log('remove: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('needs') && /Not removed: rar \(removing it asks for the Mac's password\)/.test(txt('.st', r)), 'it says that the Mac asks for its password');
-      check(txt('.ew-password', r) === 'Remove with the password of MacBook', 'one button: Remove with the password of MacBook');
-      scrollTo(row(BREW), 70);
+    until(() => run() && run().kind === 'remove' && run().phase === 'done', 'Remove stopped', () => {
+      log('remove: ' + JSON.stringify({ result: run().result, password: run().password, summary: run().summary }));
+      const b = rm() && rm().querySelector('.ew-btn .btn');
+      // state 2 (r): the same button, now with a key and "…"; no sentence about passwords
+      check(!!b && b.classList.contains('ew-password') && !!b.querySelector('.ic-key') && b.textContent === 'Remove rar…', 'the rar row\'s button now has a key: Remove rar…');
+      check(!/password/i.test(Array.from(grp().querySelectorAll('.ew-card.machine > :not(.mg-ask)')).map(e => e.innerText).join(' ')), 'no sentence about passwords in the group\'s rows (the routine question is not one)');
+      check(!row(BREW) || !row(BREW).querySelector('.ew-password'), 'and no second password button on the Homebrew row');
+      scrollTo(grp(), 70);
     });
     both('machines-remove-asks');
-    then(() => runOf(BREW).querySelector('.ew-password').click(), 8);
+    then(() => rm().querySelector('.ew-password').click(), 8);
     win('machines-remove-box');
     then(() => type('not-the-one', 'ok'), 30);
     win('machines-remove-wrong');
-    then(() => { check(runOf(BREW) && runOf(BREW).classList.contains('running'), 'a wrong one: nothing ran, the box takes one more'); type('qa-c4nary-pw', 'ok'); }, 3);
-    until(() => runOf(BREW) && !runOf(BREW).classList.contains('running'), 'Remove ran', () => {
-      const r = runOf(BREW);
-      log('remove: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('ok') && /Removed rar from MacBook\. Checked:/.test(txt('.st', r)), 'removed, and checked');
-      check(txt('.ver', row(BREW)) === 'rar removed' && txt('.badge', row(BREW)) === 'DONE' && !row(BREW).querySelector('.ew-btn .btn'), 'the row: rar removed, DONE, no button');
-      check(!/undefined|null|NaN/.test(row(BREW).innerText + r.innerText), 'no stray undefined / null');
-      scrollTo(row(BREW), 70);
+    then(() => { check(run() && run().phase === 'running', 'a wrong one: nothing ran, the box takes one more'); type('qa-c4nary-pw', 'ok'); }, 3);
+    until(() => run() && run().phase === 'done' && !rm(), 'Remove ran', () => {
+      log('remove: say=' + (row(BREW) || { dataset: {} }).dataset.say + ' "' + hint(row(BREW)) + '"');
+      check(!!row(BREW) && row(BREW).dataset.say === 'ok' && /Removed rar from MacBook\. Checked:/.test(hint(row(BREW))) && !!row(BREW).querySelector('.lead.ok'), 'removed, and checked: green with a tick');
+      check(!row(BREW).querySelector('.ew-btn .btn') && !rm(), 'no button, and the rar row is gone');
+      check(!/undefined|null|NaN/.test(grp().innerText), 'no stray undefined / null');
+      scrollTo(grp(), 70);
     });
     both('machines-remove-done');
     then(() => { const b = q('[data-action="check-now"]'); check(!!b, 'there is a Check now'); if (b) b.click(); }, 5);
-    until(() => !row(BREW), 'after the next check the row is gone: nothing left to do', () => check(!/c4nary|not-the-one/.test(document.documentElement.outerHTML + JSON.stringify([st().ewRuns, st().doc])), 'the page never saw the password'));
+    until(() => !row(BREW) && !run(), 'after the next check the result is gone by itself: nothing left to do', () => check(!/c4nary|not-the-one/.test(document.documentElement.outerHTML + JSON.stringify([st().ewRuns, st().doc])), 'the page never saw the password'));
   }
 
   if (SC === 'other-machines-fix') {
@@ -799,94 +808,191 @@
     const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => shot(name + '-' + theme()), 8); toggleTheme(); };
     const post = (m) => window.webkit.messageHandlers.rivet.postMessage(JSON.stringify(m));
     const item = () => st().doc && st().doc.elsewhere.items.find(i => i.id === BREW);
+    // the redesign (2026-12-27 r): the outcome is the row's own sentence, Fix it is the row's one button
     const fixBtn = (el) => el && el.querySelector('[data-action="ew-fix"]');
-    const ended = () => runOf(BREW) && !runOf(BREW).classList.contains('running');
+    const run = () => st().ewRuns[BREW], hint = () => txt('.ew-hint', row(BREW)), say = () => row(BREW).dataset.say;
+    const ended = () => run() && run().phase === 'done';
+    const grpL = () => q('.ew-group[data-group="m:laptop"]');
     then(() => { check(!fixBtn(row(BREW)), 'before the update: no Fix it'); row(BREW).querySelector('[data-action="ew-update"]').click(); }, 4);
     then(() => q(`.ew-machine-confirm[data-id="${BREW}"] [data-action="ew-go"]`).click(), 3);
     until(ended, 'the update ends', () => {
-      const r = runOf(BREW);
-      log('update: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('needs') && /Updated 9 packages on MacBook, then linked gh .*, but/.test(txt('.st', r)), 'updated, then linked, but: amber (2026-12-27 s: the update tried once itself)');
-      check(txt('[data-action="ew-fix"]', r) === 'Fix it' && !fixBtn(r).disabled, 'the outcome offers Fix it, without Claude Code');
-      check(!/Install Claude Code/.test(row(BREW).innerText + r.innerText), 'and no note about Claude Code');
-      r.querySelector('[data-action="ew-dismiss"]').click();
-    });
-    then(() => {
-      check(txt('.ew-fix', row(BREW)) === 'Fix it' && /^⚠Updated, .*but the Homebrew service postgresql@17/.test(txt('.ew-hint', row(BREW))), 'dismissed: the row says what is off and has Fix it');
+      log('update: say=' + say() + ' "' + hint() + '"');
+      check(say() === 'warn' && !!row(BREW).querySelector('.lead .risk.yellow') && /Updated 9 packages on MacBook, then linked gh .*, but/.test(hint()), 'updated, then linked, but (2026-12-27 s: the update tried once itself): the row says it, yellow dot, no green tick');
+      const b = row(BREW).querySelectorAll('.ew-btn .btn');
+      check(b.length === 1 && b[0].textContent === 'Fix it' && b[0].classList.contains('primary') && !b[0].disabled, 'the row\'s one button is Fix it, filled (it is the only action), without Claude Code');
+      check(!/Install Claude Code/.test(grpL().innerText), 'and no note about Claude Code');
+      check(!grpL().querySelector('[data-action="ew-dismiss"]') && !grpL().querySelector('.ew-run'), 'no banner, nothing to dismiss');
+      check(row(BREW).querySelectorAll('.ew-hint').length === 1, 'the sentence is there once');
+      check(Math.round(row(BREW).querySelector('.ew-btn').getBoundingClientRect().width) === 156, 'a long sentence does not squeeze the button column');
       scrollTo(row(BREW), 70);
-    }, 3);
+    });
     both('machines-fix-before');
     then(() => fixBtn(row(BREW)).click(), 1);
-    until(() => runOf(BREW) && runOf(BREW).classList.contains('running') && /Restarting postgresql@17 on MacBook/.test(txt('.st', runOf(BREW))), 'Fix it streams its steps', () => {
-      check(!fixBtn(row(BREW)) && !fixBtn(runOf(BREW)), 'no second Fix it while it runs');
+    until(() => run() && run().phase === 'running' && /Restarting postgresql@17 on MacBook/.test(hint()), 'Fix it says its steps in the row', () => {
+      check(!!row(BREW).querySelector('.lead .spin') && row(BREW).querySelector('.ew-btn .btn').disabled, 'a spinner, and the button is off while it runs');
       shot('machines-fix-running-' + theme());
     });
     until(ended, 'the first Fix it ends', () => {
-      const r = runOf(BREW);
-      log('fix 1: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('needs') && /^⚠ Not fixed: the Homebrew service postgresql@17 does not stay up after a restart \(it says error\); x265 on MacBook needs the password of MacBook/.test(txt('.st', r)), 'what is still wrong');
-      check(txt('[data-action="ew-password"]', r) === 'Fix it with the password of MacBook' && !fixBtn(r), 'one button: Fix it with the password');
+      log('fix 1: say=' + say() + ' "' + hint() + '"');
+      check(say() !== 'ok' && /Not fixed: the Homebrew service postgresql@17 does not stay up after a restart \(it says error\); x265 on MacBook needs the password of MacBook\./.test(hint()) && !/Done:/.test(hint()), 'what is still wrong, in the row (under it: ' + txt('.mg-did', grpL()) + ')');
+      const b = row(BREW).querySelectorAll('.ew-btn .btn');
+      check(b.length === 1 && b[0].classList.contains('ew-password') && b[0].textContent === 'Fix it…' && !!b[0].querySelector('.ic-key'), 'one button: Fix it with a key and "…"');
+      check(!q(`.r-log[data-id="${BREW}"]`), 'the output is not left under the row');
       scrollTo(row(BREW), 70);
     });
     both('machines-fix-not-fixed');
     // the next check builds the list again: what is still off stays, with its button
     let at = '';
-    then(() => { runOf(BREW).querySelector('[data-action="ew-dismiss"]').click(); at = item().checked_at; q('[data-action="check-now"]').click(); }, 5);
+    then(() => { at = item().checked_at; q('[data-action="check-now"]').click(); }, 5);
     until(() => item() && item().checked_at !== at && row(BREW), 'the next check is back', () => {
-      log('after the check: ' + txt('.ew-hint', row(BREW)));
-      check(/Updated, but the Homebrew service postgresql@17 is not running any more/.test(txt('.ew-hint', row(BREW))) && txt('.ew-fix', row(BREW)) === 'Fix it', 'the problem and its Fix it are still there');
+      log('after the check: ' + hint() + ' btn=' + btnText(BREW));
+      check(!run(), 'the run\'s result went with the check');
+      check(/Updated, but the Homebrew service postgresql@17 is not running any more/.test(hint()) && /^(Fix it|Try again)$/.test(txt('.ew-fix', row(BREW))), 'the problem and its button are still there');
       check(item().after_check.problems.length === 2, 'both open points');
       scrollTo(row(BREW), 70);
     });
     both('machines-fix-stays');
     then(() => fixBtn(row(BREW)).click(), 1);
-    until(ended, 'the second Fix it ends', () => {
-      const r = runOf(BREW);
-      log('fix 2: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('needs') && /^⚠ x265 on MacBook needs the password of MacBook\. Done: restarted postgresql@17\./.test(txt('.st', r)), 'only the password is missing');
-      check(txt('[data-action="ew-password"]', r) === 'Fix it with the password of MacBook' && !fixBtn(r), 'and one button for it');
+    until(() => ended() && run().kind === 'fix', 'the second Fix it ends', () => {
+      log('fix 2: say=' + say() + ' "' + hint() + '"');
+      check(say() !== 'ok' && /x265 on MacBook needs the password of MacBook\.?$/.test(hint()) && txt('.mg-did', grpL()) === 'What the run did: Restarted postgresql@17.', 'only the password is missing; what was done is under the row');
+      const b = row(BREW).querySelectorAll('.ew-btn .btn');
+      check(b.length === 1 && b[0].classList.contains('ew-password') && b[0].textContent === 'Fix it…', 'and one button for it, with the key');
       scrollTo(row(BREW), 70);
     });
     both('machines-fix-password');
-    then(() => runOf(BREW).querySelector('[data-action="ew-password"]').click(), 8);
+    then(() => row(BREW).querySelector('[data-action="ew-password"]').click(), 8);
     then(() => post({ cmd: 'qaWindow', name: 'machines-fix-password-box-' + theme() }), 8);
     then(() => post({ cmd: 'qaPassword', text: 'qa-c4nary-pw', press: 'ok' }), 12);
-    until(ended, 'the third Fix it ends', () => {
-      const r = runOf(BREW);
-      log('fix 3: [' + r.className + '] ' + txt('.st', r));
-      check(r.classList.contains('ok') && /^✓ Fixed: installed x265\./.test(txt('.st', r)), 'Fixed, in green');
-      check(!fixBtn(r) && !fixBtn(row(BREW)), 'the button is gone');
-      r.querySelector('[data-action="ew-dismiss"]').click();
-    });
-    then(() => {
-      check(!fixBtn(row(BREW)) && txt('.ew-hint', row(BREW)) === 'Fixed: installed x265' && !!row(BREW).querySelector('.badge.patch'), 'dismissed: UPDATED in green, one line about the fix, no button');
+    until(() => ended() && run().ok, 'the third Fix it ends', () => {
+      log('fix 3: say=' + say() + ' "' + hint() + '"');
+      check(say() === 'ok' && /^Fixed: installed x265\.?$/.test(hint()) && !!row(BREW).querySelector('.lead.ok svg'), 'Fixed: the row\'s own sentence, green, with a tick');
+      check(!row(BREW).querySelector('.ew-btn .btn'), 'the button is gone');
       check(!fixBtn(row(APT)), 'the Debian box has no Fix it');
-      check(!/undefined|null|NaN/.test(q('.ew-group[data-group="m:laptop"]').innerText), 'no stray undefined / null');
+      check(!/undefined|null|NaN/.test(grpL().innerText), 'no stray undefined / null');
       scrollTo(row(BREW), 70);
-    }, 3);
+    });
     both('machines-fix-after');
     then(() => row(BREW).click(), 3);
     then(() => {
       const a = q(`.ew-expand[data-id="${BREW}"] .ew-after`);
       log('details: ' + (a ? a.innerText.replace(/\n+/g, ' | ') : 'none'));
-      check(!!a && /Fix it did\s*linked gh .*moved-by-rivet.*; restarted postgresql@17; installed x265/i.test(a.innerText) && !/no rollback/.test(a.innerText), 'the details say what Fix it did');
+      check(!!a && /What the run did\s*linked gh .*moved-by-rivet.*; restarted postgresql@17; installed x265/i.test(a.innerText) && !/no rollback/.test(a.innerText), 'the details say what the run did');
     }, 3);
     then(() => shot('machines-fix-details-' + theme()), 8);
     // a problem an update left behind, through a Remove (2026-12-27 g + i): the page's words, on a changed row
     const open = { ok: false, checked: [], not_checked: [], notes: [], problems: ['the Homebrew service postgresql@17 is not running any more (it says error)'], fix: { restart: ['postgresql@17'], ran: ['postgresql@17'], missing: [] } };
     const as = (extra, want, what) => {
-      then(() => { Object.assign(item(), { status: 'updated', badge: null, summary: '', can_fix: 'steps', after_check: open, last_run: null }, extra); window.rivet.render(); }, 2);
-      then(() => { log(what + ': ' + txt('.ew-hint', row(BREW))); check(want.test(txt('.ew-hint', row(BREW))) && txt('.ew-fix', row(BREW)) === 'Fix it', what); }, 3);
+      then(() => { delete st().ewRuns[BREW]; Object.assign(item(), { status: 'updated', badge: null, summary: '', can_fix: 'steps', after_check: open, last_run: null }, extra); window.rivet.render(); }, 2);
+      then(() => { log(what + ': ' + txt('.ew-hint', row(BREW))); check(want.test(txt('.ew-hint', row(BREW))) && txt('.ew-fix', row(BREW)) === 'Fix it' && row(BREW).querySelectorAll('.ew-btn .btn').length === 1, what); }, 3);
     };
     then(() => row(BREW).click(), 3);
-    as({ badge: 'done', summary: 'rar removed' }, /^⚠Removed, but the Homebrew service postgresql@17 is not running/, 'after a Remove');
+    as({ badge: 'done', summary: 'rar removed' }, /^Removed, but the Homebrew service postgresql@17 is not running/, 'after a Remove');
     then(() => scrollTo(row(BREW), 70), 3);
     both('machines-fix-removed');
-    as({ badge: 'done', summary: 'nothing removed' }, /^⚠Not removed, and the Homebrew service postgresql@17/, 'nothing removed');
+    as({ badge: 'done', summary: 'nothing removed' }, /^Not removed, and the Homebrew service postgresql@17/, 'nothing removed');
     as({ status: 'ok', badge: 'retired', risk: 'green', summary: '1 no longer offered', last_run: { result: 'failed', note: 'nothing was removed from MacBook', package: 'cask:rar' } },
       /nothing was removed from MacBook\. Since the last update: the Homebrew service postgresql@17 is not running/, 'a Remove that failed names both');
     then(() => scrollTo(row(BREW), 70), 3);
     both('machines-fix-remove-failed');
+  }
+
+  if (SC === 'other-machines-page') {
+    // 2026-12-27 r: what only the redesigned page shows, against the REAL bridge and backend (the fixtures of
+    // other-machines-routine: fake_ssh.py, the real rivet-apply --machine-routine / --machine-keep / --routine).
+    // Every answer is a click on the page; qa-e2e.sh reads in the log what the bridge then ran.
+    const grp = (id) => q(`.ew-group[data-group="m:${id}"]`), BREW = 'machine:laptop:brew';
+    const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => shot(name + '-' + theme()), 8); toggleTheme(); };
+    const mach = (id) => st().doc.elsewhere.machines.find(m => m.id === id), item = (d, id) => d.elsewhere.items.find(i => i.id === id);
+    const ask = (id) => grp(id).querySelector('.mg-ask'), more = (id) => grp(id).querySelector('.mg-more'), panel = (id) => grp(id).querySelector('.mg-x');
+    const rm = () => q(`.mg-remove[data-of="${BREW}"]`), foot = (id, kind) => txt('.foot.' + kind + ' p', grp(id));
+    const kv = (id) => [...panel(id).querySelectorAll('.mg-xr')].map(r => txt('.k', r) + ' = ' + txt('.v', r));
+    until(() => row(BREW) && grp('nas'), 'the list is up');
+    then(() => {
+      dumpRows();
+      shapeChecks(st().doc);
+      log('routine: ' + st().doc.elsewhere.machines.map(m => m.id + '=' + m.routine + (m.apply ? '' : ' (no apply)')).join(' '));
+      // the one consent: the first thing in the card of a machine that has something Rivet could do and no answer
+      const a = ask('laptop');
+      check(!!a && a === grp('laptop').querySelector('.ew-card').firstElementChild, 'MacBook has not been asked: the question is the first thing in its card');
+      check(/^Let Rivet do the routine things on MacBook by itself\?/.test(txt('.q', a)) && /Green updates, leftovers nothing uses.*It still asks before anything yellow, anything that cannot be undone, and any password\./.test(txt('.why', a)), 'it asks plainly, and says what stays a question');
+      check([...a.querySelectorAll('button')].map(b => b.textContent).join('|') === 'Keep asking me|Yes, do it' && a.querySelector('.btn.primary').textContent === 'Yes, do it', 'two answers: a quiet "Keep asking me" and the button "Yes, do it"');
+      check(mach('pi').routine === 'ask' && !ask('pi'), 'the Pi has nothing Rivet could do: it is not asked (its answer is still open)');
+      check(mach('backup-vault').routine === 'off' && !ask('backup-vault') && !more('backup-vault'), 'a machine Rivet may not update: no question, and no "What changed" to answer in');
+      check(!more('laptop'), 'no "What changed" before there is an answer or a record');
+      check(!!rm() && txt('.mg-keep', rm()) === 'Keep it' && txt('.ew-btn .btn', rm()) === 'Remove rar', 'the app Homebrew dropped: Remove rar, and Keep it');
+      scrollTo(grp('laptop'), 70);
+    }, 4);
+    both('page-rest');
+    then(() => { ask('laptop').querySelector('.btn.primary').click();        // the page redraws in the click; the bridge answers a moment later
+      check(st().mgRoutine === 'laptop' && [...ask('laptop').querySelectorAll('button')].every(b => b.disabled), 'Yes, do it: both answers wait for the reply'); }, 1);
+    until(() => mach('laptop').routine === 'on', 'the bridge stored the yes and pushed the state', () => {
+      check(!ask('laptop') && !!more('laptop') && !st().mgRoutine, 'answered: the question is gone for good, "What changed" is there instead');
+      check(!mach('laptop').working && !!row(BREW), 'the yes itself starts nothing');
+      more('laptop').click();
+    });
+    then(() => {
+      log('what changed: ' + kv('laptop').join(' | '));
+      check(kv('laptop').length === 2 && /Rivet has changed nothing on MacBook today\./.test(kv('laptop')[0]) && txt('.mg-xsw button', panel('laptop')) === 'Ask me first', 'nothing done yet: it says so, with the way back');
+      more('laptop').click();
+      q('[data-action="check-now"]').click();           // the check starts the routine run, as rivet-routine.service does
+    }, 3);
+    // while Rivet works on that machine by itself
+    until(() => mach('laptop').working && grp('laptop').querySelector('.mg-work'), 'after the check Rivet works there by itself', () => {
+      const w = grp('laptop').querySelector('.mg-work');
+      log('working: ' + JSON.stringify(mach('laptop').working) + ' -> "' + txt('p', w) + '"');
+      check(/ done\.$|\.$/.test(txt('p', w)) && !!w.querySelector('.spin') && !/undefined|null|NaN/.test(txt('p', w)), 'one line with a spinner');
+      check([...grp('laptop').querySelectorAll('.ew-btn .btn, .mg-keep')].every(b => b.disabled) && /Rivet is working on MacBook/.test(row(BREW).querySelector('.ew-btn .btn').title), 'its buttons wait, and say why');
+      scrollTo(grp('laptop'), 70);
+      shot('page-working-' + theme());
+    });
+    until(() => !mach('laptop').working && mach('laptop').changed.length && !grp('laptop').querySelector('.mg-work'), 'the run ends', () => {
+      check(!row(BREW).querySelector('.ew-btn .btn').disabled, 'done: the line is gone, the buttons are back');
+      more('laptop').click();
+    });
+    then(() => {
+      log('what changed: ' + kv('laptop').join(' | '));
+      const k = kv('laptop');
+      check(k.length === 7 && /^Updated today \d\d:\d\d = 6 packages: gh 2\.74\.0 → 2\.83\.1, /.test(k[0]) && k[1] === 'Fixed = restarted postgresql@17' && /^Checked after = /.test(k[2]), 'the record: what was updated (with the time, once), fixed, checked after');
+      check(/^Left for you = ffmpeg 7\.1\.1_3 → 9\.1_1: a new major version/.test(k[3]) && /^Left for you = aom, x265: wait with ffmpeg/.test(k[4]) && /^Left for you = rar: Homebrew no longer offers it/.test(k[5]), 'and the three things left for you, each with why');
+      check(/Rivet does the routine things on MacBook by itself\./.test(k[6]), 'the last line is the answer, with the way back');
+      log('row: ' + txt('.ver', row(BREW)) + ' "' + txt('.ew-hint', row(BREW)) + '" btn=' + btnText(BREW));
+      check(btnText(BREW) === 'Update' && !!row(BREW).querySelector('.lead .risk.yellow'), 'what is left is a row with its button: the major jump');
+      check(!!rm(), 'and rar still asks');
+      scrollTo(grp('laptop'), 70);
+    }, 3);
+    both('page-after');
+    then(() => more('laptop').click(), 3);
+    // Keep it: remembered, the question stops
+    then(() => { rm().querySelector('.mg-keep').click();
+      check(st().mgKeeping === 'laptop|cask:rar' && txt('.ew-hint', rm()) === 'Keeping it…' && [...rm().querySelectorAll('button')].every(b => b.disabled), 'Keep it: the row waits for the reply'); }, 1);
+    until(() => (item(st().doc, BREW).members.find(p => p.name === 'rar') || {}).kept, 'the bridge stored it and pushed the state', () => {
+      check(!rm() && !q('.ew-remove-modal') && !st().mgKeeping, 'kept: the row is gone, nothing was asked');
+      check(/^Left alone: (.*; )?rar [\d.]+ \(kept\)[.;]/.test(foot('laptop', 'alone')), 'and it is named in the quiet line (' + foot('laptop', 'alone') + ')');
+      check(btnText(BREW) === 'Update' && txt('.ew-hint', row(BREW)).indexOf('rar') < 0, 'the Homebrew row is as it was, without rar in its sentence (' + txt('.ew-hint', row(BREW)) + ')');
+      scrollTo(grp('laptop'), 70);
+    });
+    both('page-kept');
+    // the way back, in "What changed"
+    then(() => more('laptop').click(), 3);
+    then(() => panel('laptop').querySelector('.mg-xsw button').click(), 1);
+    until(() => mach('laptop').routine === 'off', 'the answer is taken back through the bridge', () => {
+      const k = kv('laptop');
+      check(/Rivet asks before every routine thing on MacBook\./.test(k[k.length - 1]) && txt('.mg-xsw button', panel('laptop')) === 'Do them by itself' && !ask('laptop'), 'it says so, offers the other way, and does not ask again');
+      check(k.length === 7, 'what was done is still told');
+      scrollTo(grp('laptop'), 70);
+    });
+    both('page-changed');
+    then(() => more('laptop').click(), 3);
+    // a Homebrew row that holds only kept packages is not a row and counts nowhere (the state machines_keep.close writes)
+    then(() => push(d => { const b = item(d, BREW); Object.assign(b, { status: 'kept', action: null, count: 0, summary: '1 left alone', reason: '' }); delete b.detail; b.members = b.members.filter(p => p.kept); nothingPending(d); }), 3);
+    then(() => {
+      log('strip: "' + txt('.st-line') + '"');
+      check(!row(BREW) && /^Left alone: (.*; )?rar [\d.]+ \(kept\)[.;]/.test(foot('laptop', 'alone')), 'only kept packages: no Homebrew row, the quiet line stays');
+      const stale = st().doc.elsewhere.items.filter(i => i.status === 'ok' && i.source !== 'machine' && (st().settings.show_containers || i.source !== 'podman')).length + qa('.mg-row[data-status="ok"]').length;
+      check(new RegExp(stale + ' other updates').test(txt('.st-line')), 'the strip does not count it (' + stale + ')');
+      check(!/undefined|null|NaN/.test(grp('laptop').innerText + grp('nas').innerText), 'no stray undefined / null');
+    }, 4);
   }
 
   if (SC === 'other-machines') {
@@ -895,34 +1001,30 @@
     const body = () => {
       dumpRows();
       shapeChecks(st().doc);
-      qa('.ew-group.machine').forEach(g => log('  machine: ' + txt('.ew-sub-t', g) + ' | ' + txt('.ew-mnote', g)));
-      // the Mac
-      check(/^MacBook4$/.test(txt('.ew-sub-t', grp('laptop'))), 'MacBook: 4 things waiting');
-      check(/^macOS 27\.2\.1 · macOS installs its own updates overnight$/.test(txt('.ew-mnote', grp('laptop'))), 'MacBook status line: its system and who updates it');
-      // Tailscale (2026-12-27 c): nothing to run or copy; the Mac app updates from its own menu
-      check(txt('.ver', row(TS)) === '1.90.2 → 1.90.8' && txt('.badge', row(TS)) === 'PATCH' && !!row(TS).querySelector('.badge.patch'), 'Tailscale: a patch, green');
-      check(/The Mac app has no update command\. At MacBook: the Tailscale icon in the menu bar, Settings, turn on Automatically install updates/.test(txt('.ew-hint', row(TS))), 'Tailscale says where to click at the Mac');
-      check(!row(TS).querySelector('.ew-btn .btn') && !row(TS).querySelector('.ew-copy') && txt('.ew-manual', row(TS)) === 'Needs you at MacBook', 'Tailscale has no button: "Needs you at MacBook"');
+      qa('.ew-group.machine').forEach(g => { log('  machine: ' + txt('.ew-sub-t', g) + ' | ' + txt('.os', g)); qa('.foot').filter(f => g.contains(f)).forEach(f => log('     foot: ' + f.textContent.replace(/\s+/g, ' ').trim())); });
+      const foot = (id, kind) => txt('.foot.' + kind + ' p', grp(id));
+      const rowsOf = (id) => [...grp(id).querySelectorAll('.mg-row')];
+      // the Mac (the redesign, 2026-12-27 r): ONE row, the rest is two quiet lines
+      check(txt('.ew-sub-t', grp('laptop')) === 'MacBook' && txt('.os', grp('laptop')) === 'macOS 27.2.1', 'MacBook: its name, then what it runs');
+      check(rowsOf('laptop').length === 1 && rowsOf('laptop')[0] === row(BREW), 'MacBook has one row: Homebrew');
+      check(txt('.name', row(BREW)) === 'Homebrew' && txt('.ver', row(BREW)) === '9 packages', 'Homebrew is ONE row: "9 packages"');
+      check(txt('.ew-hint', row(BREW)) === 'ffmpeg jumps from 7 to 9. The other 8 are routine.', 'its one sentence: the major jump, then the rest (' + txt('.ew-hint', row(BREW)) + ')');
+      check(!!row(BREW).querySelector('.lead .risk.yellow') && btnText(BREW) === 'Copy the command', 'a yellow dot, and its one button copies the command (read-only machine)');
+      // what wants nothing from here is not a row
+      check(!row(TS) && !row(MACOS) && !row(CLT), 'Tailscale, macOS and the Command Line Tools are not rows');
+      check(/^Looks after itself: macOS installs its own updates overnight\. Waiting for that: macOS 27\.3\.1 \(installing it restarts the Mac\)\.$/.test(foot('laptop', 'self')), 'Looks after itself: macOS (' + foot('laptop', 'self') + ')');
+      check(/^Left alone: Tailscale 1\.90\.8 \(automatic updates are off, turn them on at MacBook\); Command Line Tools for Xcode 27\.3 \(no restart, needs you at MacBook\)\.$/.test(foot('laptop', 'alone')), 'Left alone: Tailscale and the Command Line Tools, each with why (' + foot('laptop', 'alone') + ')');
       check(!/update --yes/.test(document.body.innerHTML), 'the command that does not exist on macOS is nowhere on the page');
-      check(txt('.ver', row(MACOS)) === '27.2.1 → 27.3.1' && txt('.badge', row(MACOS)) === 'RESTART' && row(MACOS).querySelector('.badge.minor'), 'macOS: RESTART, yellow');
-      check(txt('.ew-manual', row(MACOS)) === 'Needs you at MacBook' && !row(MACOS).querySelector('.ew-btn .btn'), 'macOS has no button: "Needs you at MacBook"');
-      check(txt('.ver', row(CLT)) === '27.3' && row(CLT).querySelector('.badge.patch') && /No restart/.test(txt('.ew-hint', row(CLT))), 'Command Line Tools: green, no restart');
-      check(txt('.name', row(BREW)) === 'Homebrew' && txt('.ver', row(BREW)) === '9 packages' && txt('.badge', row(BREW)) === 'UPDATES', 'Homebrew is ONE row: "9 packages"');
-      check(/1 major jump among the ones you installed \(ffmpeg 7 → 9\)\. 9 behind: 4 you installed, 4 dependencies, 1 app\./.test(txt('.ew-hint', row(BREW))), 'Homebrew reason: the major jump, then the split');
-      const order = [...grp('laptop').querySelectorAll('.ew-row')].map(r => (r.querySelector('.badge') || {}).dataset.risk);
-      check(order.join(',') === 'yellow,yellow,green,green', 'MacBook rows in risk order (' + order + ')');
-      // the Pi looks after itself
-      check(/^Pi0$/.test(txt('.ew-sub-t', grp('pi'))) && txt('.ew-mempty', grp('pi')) === 'Nothing waiting.' && !grp('pi').querySelector('.ew-row'), 'Pi: no rows, "Nothing waiting."');
-      check(/^Debian 13 · Patches itself nightly \(Debian, Debian security, Raspberry Pi\), last run today \d\d:\d\d; restarts itself at 04:30 when an update asks$/.test(txt('.ew-mnote', grp('pi'))), 'Pi status line: patches itself, last run, restart rule');
-      // the NAS is off: grey row first, what it had an hour ago stays, marked
-      const nas = [...grp('nas').querySelectorAll('.ew-row')];
-      check(nas.length === 2 && txt('.badge', nas[0]) === 'UNREACHABLE' && nas[0].querySelector('.badge.grey'), 'NAS: a grey UNREACHABLE row first');
-      check(/did not answer over ssh \(connect to host nas port 22: No route to host\).*Last reached today/.test(txt('.ew-hint', nas[0])), 'the unreachable row says what ssh said and when it last answered');
-      check(/^2 packagesas of \d\d:\d\d$/.test(txt('.ver', nas[1])) && !!nas[1].querySelector('.ew-asof'), 'its apt row from an hour ago stays, marked "as of"');
-      check(/^Debian 13 · Not reachable \(asleep or off the network\), last reached today/.test(txt('.ew-mnote', grp('nas'))), 'NAS status line says it is not reachable');
-      // a refused key is a failure, with the fix
-      const bk = grp('backup-vault').querySelector('.ew-row');
-      check(txt('.badge', bk) === 'CHECK FAILED' && txt('.ew-hint', bk) === 'Cannot log in. Run ssh-copy-id backup@vault once in a terminal on this PC.' && bk.querySelector('.ew-hint').scrollWidth <= bk.querySelector('.ew-hint').clientWidth && grp('backup-vault').querySelector('.ew-mnote.bad'), 'Backup box: CHECK FAILED with the command that fixes it, not cut off');
+      // the Pi looks after itself: one line
+      check(txt('.ew-sub-t', grp('pi')) === 'Pi' && !rowsOf('pi').length && grp('pi').querySelectorAll('.foot').length === 1, 'Pi: no rows, one line');
+      check(/^Looks after itself: patches itself nightly \(Debian, Debian security, Raspberry Pi\), last run today \d\d:\d\d; restarts itself at 04:30 when an update asks\. Nothing waiting\.$/.test(foot('pi', 'self')), 'Pi: patches itself, last run, restart rule, nothing waiting');
+      // the NAS is off: one line with what it had an hour ago
+      check(!rowsOf('nas').length && txt('.os', grp('nas')) === 'Debian 13, not reachable', 'NAS: no rows, the header says not reachable');
+      check(/^Not reachable \(asleep or off the network\), last reached today \d\d:\d\d\. Waiting there \(\d\d:\d\d\): apt: 2 packages\.$/.test(foot('nas', 'asleep')), 'NAS: one line, what waited there and as of when (' + foot('nas', 'asleep') + ')');
+      // a refused key is a failure, with the cure on the button
+      const bk = grp('backup-vault').querySelector('.mg-row');
+      check(txt('.name', bk) === 'Cannot log in' && txt('.ew-hint', bk) === 'Run ssh-copy-id backup@vault once in a terminal on this PC.' && !!bk.querySelector('.lead .risk.red') && txt('.os', grp('backup-vault')) === 'not checked', 'Backup box: red, "Cannot log in", the cure in one sentence');
+      check(txt('.ew-btn .btn', bk) === 'Copy the command' && bk.querySelector('.ew-btn .btn').dataset.text === 'ssh-copy-id backup@vault', 'its button copies exactly the command');
       // the rest of Rivet does not count machines as system updates
       check(st().doc.summary.total === (st().doc.groups || []).filter(g => g.id !== 'held').reduce((n, g) => n + g.items.length, 0), 'summary.total is still dnf + Flatpak + firmware only');
       check(!/elsewhere|undefined|null|NaN/.test(grp('laptop').innerText + grp('pi').innerText + grp('nas').innerText), 'no stray undefined / null in the machine groups');
@@ -937,6 +1039,7 @@
       const mem = [...ex.querySelectorAll('.ew-mem')];
       check(mem.length === 9 && txt('.n', mem[0]) === 'ffmpeg' && mem[0].classList.contains('lead') && /you installed it/.test(txt('.t', mem[0])), 'its details list the 9 packages, the ones you installed first');
       check(/app/.test(mem.map(m => txt('.t', m)).join(' ')) && mem.filter(m => !m.classList.contains('lead')).length === 4, '4 dependencies are listed, quieter; the app is tagged');
+      check(mem.every(m => m.querySelector('.n').getBoundingClientRect().width > 10 && m.getBoundingClientRect().width > 300), 'every package line is whole: its name can be read');
       check(/Rivet only reads this machine: updating it from here is switched off/.test(ex.innerText) && /ssh laptop \/opt\/homebrew\/bin\/brew upgrade/.test(ex.innerText), 'WHAT TO DO: read-only for now, with the command to run yourself');
       check(txt('.ew-mach .lbl', ex) === 'Why', 'the details say why');
       check(/^4 machines checked \d\d:\d\d$/.test(txt('.meta span', ex)), 'the footer: ' + txt('.meta span', ex));
@@ -963,7 +1066,9 @@
     then(() => { push(nothingPending); if (lister()) lister().scrollTop = 0; }, 3);
     then(() => {
       log('strip: "' + txt('.st-line') + '"');
-      const stale = st().doc.elsewhere.items.filter(i => i.status === 'ok' && (st().settings.show_containers || i.source !== 'podman')).length;
+      // only what is a row counts: of the machines that is Homebrew (the quiet lines want nothing)
+      const stale = st().doc.elsewhere.items.filter(i => i.status === 'ok' && i.source !== 'machine' && (st().settings.show_containers || i.source !== 'podman')).length + qa('.mg-row[data-status="ok"]').length;
+      check(qa('.mg-row[data-status="ok"]').length === 1, 'one machine row wants something');
       check(new RegExp(stale + ' other updates').test(txt('.st-line')), 'the strip counts machine rows among the other updates (' + stale + ')');
       check(!!grp('pi'), 'the machine groups are on the nothing-pending screen too');
       shot('machines-strip-' + theme());
