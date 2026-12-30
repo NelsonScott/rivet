@@ -2164,7 +2164,7 @@ class Bridge:
             log("otherUpdateMany refused: busy")
             for rid in ids:
                 self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False)
-            self._push_batch({"ids": ids, "ran": [], "refused": ids, "stopped": False})
+            self._push_batch({"ids": ids, "ran": [], "refused": ids, "ticked": ticked, "stopped": False})
             return
         self._run_begin([], ids, ticked)
 
@@ -2343,7 +2343,7 @@ class Bridge:
             def every(key):
                 return [rid for x in run["lanes"] for rid in x[key]]
             self._push_batch({"ids": run["ids"], "ran": every("ran"), "refused": every("refused"), "skipped": every("skipped"),
-                              "held": every("held"), "stopped": bool(run["stop"] and every("queue")),
+                              "held": every("held"), "ticked": run["ticked"], "stopped": bool(run["stop"] and every("queue")),
                               "lanes": [self._lane_view(run, x) for x in run["lanes"]]})
         self._flush_pending_state()
         if run["refresh"]:

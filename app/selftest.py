@@ -1260,7 +1260,7 @@ def run():
     out.clear()
     os.environ["FAKE_RELEASE_REFUSE"] = "1"
     b._do_release_reboot(True, 45)
-    wait_for(lambda: any(m.get("type") == "error" for m in out), 4000)
+    wait_for(lambda: any(m.get("type") == "error" and m["msg"].startswith("Not restarted") for m in out), 4000)
     del os.environ["FAKE_RELEASE_REFUSE"]
     check(any(m.get("type") == "error" and m["msg"] == "Not restarted: the permission prompt was dismissed, so nothing ran" for m in out),
           "a refused restart comes back as its cause (%s)" % [m.get("msg") for m in out])
@@ -1268,6 +1268,7 @@ def run():
     b.handle(json.dumps({"cmd": "restart", "release": 46}))
     check(any(m.get("type") == "error" and "Fedora 46 was not downloaded" in m["msg"] for m in out),
           "a different version than the run downloaded is refused")
+    wait_for(lambda: b._procs == [], 4000)
     check(not b.applying and b._procs == [], "nothing left running")
     del os.environ["RIVET_APPLY_CMD"]
 

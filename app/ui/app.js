@@ -56,12 +56,12 @@
     ewBulkAsk: null,            // {group, ids}: the "Update the safe ones" confirmation on screen
     ewRemoveAsk: null,          // the row id whose Remove confirmation is on screen (otherRemove)
     ewRemovePkg: null,          // and, on another machine, the package it is about ("cask:rar")
-    ewBatch: null,              // {group, ids, done, stopping}: a bulk run in progress (otherUpdateMany)
+    run: null,                  // 2026-12-30: the run as the bridge reports it, see onRun; the page only shows it
+    starting: false,            // Update now was clicked and the bridge has not answered yet
+    ewBatch: null,              // {ticked, ids, done, stopping, lanes}: the Other-software rows of a run in progress
     ewHaRestart: null,          // {phase, msg}: rivet-apply --ha-restart running (after an integration install)
     ewRestartAsk: null,         // the row id whose "Restart Home Assistant?" confirm is open
     ewTicked: new Set(),        // Other-software row ids ticked for Update now (2026-11-10): only a direct click ticks one
-    ewPwThen: null,             // Update now waits for the passwords the ticked rows need (machinePassword): what starts then
-    ewTickedRun: null,          // the ids of a ticked run (otherUpdateMany ticked) until its batch event
     localAsk: null,             // 2026-12-29: {id, name, text, label}: a local action waits for Continue / Not now
     mgChanged: new Set(),       // 2026-12-27 r: machine ids whose "What changed" is open
     mgKeeping: null,            // "<machine>|<package>": Keep it was clicked, the fresh state has not come yet
@@ -113,7 +113,7 @@
       else if (msg.type === 'held') onHeld(msg.event);
       else if (msg.type === 'doctor') onDoctor(msg.mode, msg.event);
       else if (msg.type === 'other') onOther(msg.event);
-      else if (msg.type === 'password') onPasswordAsked();
+      else if (msg.type === 'run') onRun(msg);
       else if (msg.type === 'local') onLocalAsk(msg.ask);
       else if (msg.type === 'caps') { state.caps = Object.assign({}, state.caps, msg.caps || {}); render(); }
       else if (msg.type === 'health') onHealth(msg);
@@ -133,6 +133,11 @@
     // "Update now" pre-sets the applying view before the app answers. If the answer is a
     // refusal (the bridge is busy: "Not now: another operation is still running"), there is
     // nothing to show on that screen: back to the list, with the message.
+    if (state.starting || runOn()) {           // nothing started, or something else went wrong while a run goes on
+      const presets = state.starting && state.view === 'applying' && state.apply && !state.apply.started;
+      state.starting = false;
+      if (!presets) { toast(msg, false, 7000); return; }
+    }
     if (state.view === 'applying' && state.apply && !state.apply.started) {
       const held = (state.apply.then || []).length;       // ticked Other rows wait for a system run that never started
       state.apply = null;
@@ -343,7 +348,6 @@
         else if (s.state === 'pending' && !a.failed) { s.state = 'skip'; s.detail = 'nothing to do'; }
       });
       if (ev.summary) pushLog(a, ev.summary, a.failed || a.warned ? 'warn' : 'ok');
-      if ((a.then || []).length) ewThenAfter(a);
       state.view = 'done';
       render();
       return;
@@ -376,9 +380,74 @@
   // most every 100 ms. Every other render (a click, the verdict) is immediate and cancels the timer.
   let _progressAt = 0, _progressTimer = null;
   function renderProgress() {
+    if (_quiet) return;
     const now = Date.now();
     if (now - _progressAt >= 100) { _progressAt = now; render(); return; }
     if (!_progressTimer) _progressTimer = setTimeout(() => { _progressTimer = null; _progressAt = Date.now(); render(); }, 100);
+  }
+
+  /* ---- the run (2026-12-30, CONTRACT.md "Side by side") ----
+     The bridge owns it: what runs where, what comes after, when it is over. {"type":"run"} says so on every
+     change; the events of the system update and of the rows come as before. With `replay` (this page was
+     loaded while it ran, or after) the message has the whole story, read here as if it had just happened. */
+  function runOn() { return !!state.run && state.run.phase === 'running'; }
+  function runAsks() { return !!state.run && state.run.phase === 'asking'; }
+  function onRun(msg) {
+    const run = msg.run || null, rp = msg.replay || null, old = state.run;
+    state.run = run;
+    if (!run) { state.ewBatch = null; render(); return; }       // it never started: the error that follows says why
+    state.starting = false;
+    if (run.phase === 'asking') { render(); return; }
+    if (rp || !old || old.id !== run.id || old.phase === 'asking') beginRun(run, rp);
+    const a = state.apply && state.apply.runId === run.id ? state.apply : null, over = run.phase === 'over';
+    const was = state.ewBatch ? state.ewBatch.done : [];
+    state.ewBatch = over || !run.ids.length ? null
+      : { ticked: run.ticked, ids: run.ids, stopping: run.stop, lanes: run.lanes, done: run.ids.filter(id => was.includes(id) || run.lanes.some(l => l.done.includes(id))) };
+    if (a) {
+      a.held = [].concat(...run.lanes.map(l => l.held));
+      a.thenState = !run.ids.length ? null : !over ? 'running' : a.held.length === run.ids.length ? 'held' : 'done';
+    }
+    if (rp) readReplay(run, rp, a);
+    if (over && !run.items.length) {        // only rows: they say it themselves, there is no result screen to leave
+      send({ cmd: 'runSeen', id: run.id }); state.run = null;
+    }
+    render();
+  }
+  function beginRun(run, rp) {
+    run.ids.forEach(id => { delete state.ewRuns[id]; });
+    state.ewHaRestart = null;
+    if (!run.items.length) return;
+    if (rp || !state.apply || state.apply.runId || state.apply.started) state.apply = newApply(run.items);
+    const a = state.apply;
+    a.runId = run.id; a.then = run.ids.slice(); a.thenRows = {}; a.lanes = null;
+    for (const id of run.ids) { const it = ((rp && rp.rows) || []).find(i => i.id === id) || ewItemById(id); if (it) a.thenRows[id] = it; }
+    state.view = 'applying';
+  }
+  function readReplay(run, rp, a) {
+    _quiet = true;
+    try {
+      if (run.ticked) for (const l of run.lanes) for (const id of l.ids) if (!l.ran.includes(id) || l.now === id) state.ewTicked.add(id);
+      for (const ev of rp.system || []) onProgress(ev);
+      if (a) a.log = (rp.log || []).map(line => ({ line: String(line), cls: '' }));
+      for (const ev of rp.other || []) onOther(ev);
+    } finally { _quiet = false; }
+  }
+  // it was looked at: a page loaded later starts on the list
+  function runSeen() { if (state.run && state.run.phase === 'over') { send({ cmd: 'runSeen', id: state.run.id }); state.run = null; } }
+  // The status line: what runs right now, in words
+  function andList(xs) { return xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1]; }
+  function placeName(l) {
+    if (l.kind === 'pc' || l.kind === 'local') return 'this PC';
+    if (l.kind === 'ha') return l.label;
+    return /^[A-Z0-9]/.test(l.label) && !/['’]s?\s|^(The|My)\s/.test(l.label) ? 'the ' + l.label : l.label;
+  }
+  function runWords() {
+    const run = state.run;
+    if (runAsks()) return 'Waiting for a password';
+    if (!runOn()) return '';
+    if (state.localAsk) return 'Waiting for you';
+    const now = [...new Set(run.lanes.filter(l => l.now && !l.over).map(placeName))];
+    return now.length ? 'Updating ' + andList(now) : 'Finishing…';
   }
 
   function pushLog(a, line, cls) {
@@ -610,6 +679,7 @@
   applyLook();
 
   function toast(msg, spin, ms) {
+    if (_quiet) return;
     if (state.toastTimer) clearTimeout(state.toastTimer);
     state.toast = { msg, spin: !!spin };
     if (ms) state.toastTimer = setTimeout(() => { state.toast = null; render(); }, ms);
@@ -646,7 +716,9 @@
   // Scroll containers whose position survives a re-render (innerHTML replaces them).
   const SCROLLERS = ['#list', '.hero.result', '.empty-held', '.applying', '.loading', '.modal-b'];
 
+  let _quiet = false;            // a replay is being read: one paint at its end
   function render() {
+    if (_quiet) return;
     if (_progressTimer) { clearTimeout(_progressTimer); _progressTimer = null; }
     try {
       renderAll();
@@ -723,7 +795,7 @@
   }
   // Why Restart Rivet has to wait, as far as the page knows (the bridge checks again)
   function restartWait() {
-    if (state.ewPwThen) return 'a password was asked for and its update has not run yet';
+    if (runAsks()) return 'a password was asked for and its update has not run yet';
     if (checkBusy() || ewBusy()) return 'an update is running';
     if (state.healthRun && state.healthRun.phase === 'running') return 'a fix is running';
     if (state.checking) return 'a check is running';
@@ -811,7 +883,7 @@
   function renderHeader() {
     const nOther = ewTickedIds().length;          // 2026-11-10: ticked Other-software rows run after the system ones
     const n = state.selected.size + nOther;
-    const nowTitle = nOther ? ` title="${state.selected.size ? `${plural(state.selected.size, 'system update')}, then ` : ''}${plural(nOther, 'Other software update')} (one after another)"` : '';
+    const nowTitle = nOther ? ` title="${state.selected.size ? `${plural(state.selected.size, 'system update')} and ` : ''}${plural(nOther, 'Other software update')}. Other machines and Home Assistant run at the same time as this PC"` : '';
     const h = host();
     const os = h.os || 'Fedora';
     let sub;
@@ -831,11 +903,13 @@
         : state.staleCheck ? `${os} · checked ${hhmm(state.doc && state.doc.checked_at)} · the last check did not finish`
         : `${os} · checked ${hhmm(state.doc && state.doc.checked_at)}`;
     }
-    el.name.textContent = state.view === 'applying' ? 'Updating…' : 'Rivet';
+    const words = runWords();                    // 2026-12-30: while a run goes on, what it is doing, whatever is on screen
+    if (words && /^(updates|empty|done)$/.test(state.view)) sub = words;
+    el.name.textContent = state.view === 'applying' || (state.view === 'done' && runOn()) ? 'Updating…' : 'Rivet';
     // Other software's pointer lives here, not as a summary chip: the summary row is full at 1280 px
     // 2026-11-10: a visible way to re-check, right where the time of the last check is shown
     // (the menu entry and the R key were the only ones). Hidden while a check is running.
-    const recheck = state.view === 'updates' && !state.checking
+    const recheck = state.view === 'updates' && !state.checking && !words
       ? ` <button class="recheck" data-action="check-now" title="Check for updates now (R)" aria-label="Check for updates now"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.2"/><path d="M20 4v7h-7"/></svg></button>` : '';
     el.sub.innerHTML = esc(sub) + recheck + (state.view === 'updates' ? ewPointer() : '');
 
@@ -862,7 +936,8 @@
     if (!a) return '';
     const done = a.steps.filter(s => s.state === 'done' || s.state === 'skip').length;
     const cur = a.steps.find(s => s.state === 'active');
-    return `Step ${Math.min(done + 1, a.steps.length)} of ${a.steps.length}${cur ? ' · ' + cur.label.toLowerCase() : ''}`;
+    const step = `Step ${Math.min(done + 1, a.steps.length)} of ${a.steps.length}${cur ? ' · ' + cur.label.toLowerCase() : ''}`;
+    return runOn() && state.run.lanes.length > 1 ? `${runWords()} · ${step[0].toLowerCase()}${step.slice(1)}` : step;
   }
 
   /* ---- Updates list ---- */
@@ -966,7 +1041,7 @@
   function ewStale() { return ewItems().filter(i => i.status === 'ok' && (!ewMachine(i) || (!i.as_of && (mgIsRow(i) || mgRemovables(i).length > 0)))).length; }
   function ewRunning() { return Object.values(state.ewRuns).find(r => r.phase === 'running') || null; }
   // one row streaming, a bulk run between two rows, or Home Assistant restarting: no other Update now
-  function ewBusy() { return !!(ewRunning() || state.ewBatch || state.ewHaRestart); }
+  function ewBusy() { return !!(ewRunning() || state.ewBatch || state.ewHaRestart || runOn() || runAsks()); }
   const EW_FAILED = ['failed', 'fix_failed'];      // update failures; a failed Remove keeps its HA link
   // a row whose last run failed (and is not running now) can ask Claude to fix it (otherFix)
   // 2026-12-27 b: `partial` (another machine: some packages went in, the rest need you there) reads the same way
@@ -1081,7 +1156,8 @@
   }
   function ewTickTitle(it) {
     if (state.ewTicked.has(it.id)) return 'Leave it out of Update now';
-    const when = ewCore(it) ? 'runs last and restarts Home Assistant: automations pause for a few minutes' : 'after the system updates';
+    const when = ewCore(it) ? 'runs last and restarts Home Assistant: automations pause for a few minutes'
+      : ewLocal(it) ? 'after everything else' : ewMachine(it) || it.source === 'ha' ? 'at the same time as the system updates' : 'after the system updates';
     return `Include in Update now (${when}): ${ewPasswordTitle(it)}${ewDoes(it, true)}`;
   }
   function ewCheckbox(it) {
@@ -1119,35 +1195,44 @@
   function ewSystem(it) { return !!it && it.source === 'ha' && it.action === 'ha_install' && /^(os|supervisor|firmware)$/.test(it.kind || ''); }
   function ewItemById(id) { return ewItems().find(i => i.id === id) || null; }
   function ewTickedIds() { return [...state.ewTicked].filter(id => ewTickable(ewItemById(id))); }
-  // the ticked rows through otherUpdateMany (no confirmation: ticking was it); rows stream as in a bulk run.
-  // Other machines go after every local row, Home Assistant core last: it restarts Home Assistant (the bridge orders it the same way).
-  function ewCoreLast(ids) {
-    const rank = (id) => { const it = ewItemById(id); return ewLocal(it) ? 6 : ewCore(it) ? 4 : ewSystem(it) ? { firmware: 2, supervisor: 3, os: 5 }[it.kind] : it && ewMachine(it) ? 1 : 0; };
-    return ids.map((id, i) => [id, i]).sort((a, b) => (rank(a[0]) - rank(b[0])) || (a[1] - b[1])).map(p => p[0]);
+  // ---- where a row of the run stands (2026-12-30): places work side by side, inside one place it is one
+  // after the other. The bridge calls a place a lane; the word is never on screen.
+  function ewLaneOf(id) { return ((state.ewBatch || {}).lanes || []).find(l => l.ids.includes(id)) || null; }
+  function ewWaitText(id) {
+    const b = state.ewBatch, l = ewLaneOf(id);
+    if (!b || !b.ids.includes(id) || state.ewRuns[id]) return '';
+    if (!l) return `Waiting its turn (${b.ids.indexOf(id) + 1} of ${b.ids.length})`;
+    if (l.held.includes(id)) return 'Not run: the system update failed. It is still ticked.';
+    if (b.stopping) return 'Not started: the run stops before this one';
+    if (l.kind === 'local' && b.lanes.some(x => x !== l && !x.over)) return 'Waits until everything else is done';
+    if (l.now === '_system') return 'Waiting for the system updates';
+    return `Waiting its turn (${l.ids.indexOf(id) + 1} of ${l.ids.length})`;
   }
-  function ewStartTicked(ids) {
-    ids = ewCoreLast(ids);
-    ids.forEach(id => { delete state.ewRuns[id]; });
-    state.ewBatch = { group: null, ticked: true, ids: ids.slice(), done: [], stopping: false };
-    state.ewTickedRun = ids.slice();
-    send({ cmd: 'otherUpdateMany', ids, ticked: true });
+  // the group on screen a place's progress belongs to: the one of the row it is at
+  function ewLaneGroup(l) {
+    const at = l.ids.includes(l.now) ? l.now : l.ids.find(x => !state.ewBatch.done.includes(x)) || l.ids[l.ids.length - 1], it = ewItemById(at);
+    return it ? ewGroupOf(it) : null;
   }
-  // Update now's system run reached its verdict: a good one starts the ticked rows, a failed one keeps them
-  function ewThenAfter(a) {
-    const ids = ewCoreLast(a.then.filter(id => ewTickable(ewItemById(id))));
-    a.thenRows = {};
-    a.then.forEach(id => { const it = ewItemById(id); if (it) a.thenRows[id] = it; });
-    if (a.failed) { a.thenState = 'held'; return; }
-    a.then = ids;
-    if (!ids.length) { a.thenState = 'gone'; return; }
-    a.thenState = 'running';
-    ewStartTicked(ids);
+  function ewLaneBusy(l) { return !l.over && !!l.now && l.now !== '_system' && l.ids.length > 0; }
+  // "Updating 2 of 3" beside a group's name. Stop is for the whole run, so there is one: on the first group that works
+  function ewBatchRun(gid) {
+    const b = state.ewBatch;
+    if (!b) return '';
+    const busy = b.lanes.filter(ewLaneBusy).map(l => ({ l, g: ewLaneGroup(l) }));
+    const order = ewGroups().map(g => g.id), mine = busy.find(x => x.g === gid);
+    if (!mine) return '';
+    const first = busy.map(x => x.g).sort((x, y) => order.indexOf(x) - order.indexOf(y))[0];
+    return ewLaneRun(mine.l, first === gid);
   }
-  // a ticked run spans groups: its "Updating i of N" sits on the group of the row that runs now
-  function ewBatchGroup(b) { const id = b.ids.find(x => !b.done.includes(x)) || b.ids[b.ids.length - 1]; const it = ewItemById(id); return it ? ewGroupOf(it) : null; }
-  function ewBatchRun(b) {
-    const i = Math.min(b.done.length + 1, b.ids.length);
-    return `<span class="ew-bulk-run"><span class="spin"></span><span>Updating ${i} of ${b.ids.length}${b.stopping ? ', stopping after this one' : ''}</span>${b.stopping ? '' : `<button class="btn small ghost" data-action="ew-bulk-stop">Stop after this one</button>`}</span>`;
+  function ewLaneRun(l, stop) {
+    const b = state.ewBatch, i = Math.min(l.ids.filter(id => b.done.includes(id)).length + 1, l.ids.length);
+    return `<span class="ew-bulk-run"><span class="spin"></span><span>Updating ${i} of ${l.ids.length}${b.stopping ? ', stopping after this one' : ''}</span>${stop ? ewStopButton() : ''}</span>`;
+  }
+  function ewStopButton() {
+    const b = state.ewBatch;
+    if (!b || b.stopping) return '';
+    const several = b.lanes.filter(l => l.now && !l.over).length > 1;
+    return `<button class="btn small ghost" data-action="ew-bulk-stop"${several ? ' title="Everything that runs now is finished; nothing after it starts"' : ''}>Stop after ${several ? 'these' : 'this one'}</button>`;
   }
   // Remove uninstalls it (otherRemove): only an add-on the backend marked `unused: true`, with its
   // Supervisor slug. The same rule as elsewhere_apply.remove_refusal (CONTRACT.md "Remove").
@@ -1426,7 +1511,7 @@
     const open = state.ewOpen.has(it.id);
     const run = state.ewRuns[it.id];
     const hint = open ? null : ewHint(it);        // open: the details say it in full
-    const queued = state.ewBatch && state.ewBatch.ids.includes(it.id) && !run;
+    const queued = ewWaitText(it.id);
     const cb = ticks ? ewCheckbox(it) : '';
     let html = `<div class="row ew-row ${open ? 'open' : ''}" data-action="ew-expand" data-id="${esc(it.id)}" data-status="${esc(it.status)}" data-severity="${esc(it.severity)}" data-act="${esc(it.action || '')}" data-safe="${ewSafe(it) ? 1 : 0}" role="button" aria-expanded="${open}">
       ${cb}${grp === 'pc' ? `<span class="src mono">${esc(EW_SRC[it.source] || it.source)}</span>` : ''}
@@ -1436,7 +1521,7 @@
     if (state.ewConfirm === it.id) html += renderEwConfirm(it);
     if (state.ewRestartAsk === it.id) html += renderEwRestartConfirm(it);
     if (run) html += renderEwRun(it, run);
-    else if (queued) html += `<div class="ew-run queued" data-id="${esc(it.id)}"><div class="st">Waiting its turn (${state.ewBatch.ids.indexOf(it.id) + 1} of ${state.ewBatch.ids.length})</div></div>`;
+    else if (queued) html += `<div class="ew-run queued" data-id="${esc(it.id)}"><div class="st">${esc(queued)}</div></div>`;
     if (open) html += renderEwDetails(it);
     return html;
   }
@@ -1606,8 +1691,8 @@
   function mgIsRow(it) { return !!mgRun(it) || !!mgKind(it) || mgNews(it); }
   // [class, sentence]: '' plain, ok = green with a tick, warn = the dot goes yellow, bad = red
   function mgSay(it) {
-    const r = mgRun(it), lr = it.last_run || {}, b = state.ewBatch;
-    if (!state.ewRuns[it.id] && b && b.ids.includes(it.id)) return ['', `Waiting its turn (${b.ids.indexOf(it.id) + 1} of ${b.ids.length})`];
+    const r = mgRun(it), lr = it.last_run || {}, waits = ewWaitText(it.id);
+    if (waits) return ['', waits];
     if (r && r.phase === 'running') return ['', (r.msg || 'Working…') + (r.pct && r.pct < 100 && !/%/.test(r.msg || '') ? ` ${r.pct}%` : '')];
     if (r && r.phase === 'done') {
       if (/^(refused|skipped|restarting)$/.test(r.result || '')) return ['', r.summary || ''];
@@ -1761,7 +1846,7 @@
       <span class="act"><button class="mg-quiet" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="0"${wait}>Keep asking me</button><button class="btn small primary" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="1"${wait}>Yes, do it</button></span></div>`;
   }
   function mgGroup(g, rows, q) {
-    const m = g.machine || {}, s = mgSplit(rows), label = m.label || g.title, ticks = mgTicks(), b = state.ewBatch;
+    const m = g.machine || {}, s = mgSplit(rows), label = m.label || g.title, ticks = mgTicks();
     const away = s.asleep && s.asleep.restarting === true, atLogin = rows.some(it => mgHost(it) && it.login === true);
     const head = away || atLogin ? [m.os, away ? 'restarting' : 'at its login screen'].filter(Boolean).join(', ')
       : m.status === 'failed' ? 'not checked' : m.status === 'unreachable' ? [m.os, 'not reachable'].filter(Boolean).join(', ') : (m.os || '');
@@ -1795,7 +1880,7 @@
     } else if (!q && !body) body += mgFoot(svgBar, m.status === 'ok' ? `${note ? esc(note) + '. ' : ''}Nothing waiting.` : 'Nothing to show.', 'empty ew-mempty');
     return `<div class="ew-group machine" data-group="${esc(g.id)}"${g.machine ? ` data-status="${esc(m.status || '')}" data-routine="${esc(m.routine || '')}"` : ''}>
         <div class="ew-sub"><span class="ew-sub-t">${esc(g.title)}</span>${head ? `<span class="os" title="${esc(m.error || head)}">${esc(head)}</span>` : ''}${
-          hasChanged ? `<button class="mg-quiet mg-more${xOpen ? ' open' : ''}" data-action="mg-changed" data-machine="${esc(m.id)}" aria-expanded="${xOpen}">What changed${svgChev}</button>` : ''}${b && b.ticked && ewBatchGroup(b) === g.id ? ewBatchRun(b) : ''}</div>
+          hasChanged ? `<button class="mg-quiet mg-more${xOpen ? ' open' : ''}" data-action="mg-changed" data-machine="${esc(m.id)}" aria-expanded="${xOpen}">What changed${svgChev}</button>` : ''}${ewBatchRun(g.id)}</div>
         <div class="card ew-card machine${ticks ? ' ticks' : ''}" data-label="${esc(label)}">${body}</div></div>`;
   }
 
@@ -1809,8 +1894,8 @@
     if (g.id === 'ha' && state.ewHaRestart) {
       return `<span class="ew-bulk-run ew-ha-restart"><span class="spin"></span><span>${esc(state.ewHaRestart.msg || 'Restarting Home Assistant…')}</span></span>`;
     }
-    const b = state.ewBatch;
-    if (b && (b.ticked ? ewBatchGroup(b) === g.id : b.group === g.id)) return ewBatchRun(b);
+    const going = ewBatchRun(g.id);
+    if (going) return going;
     const safe = rows.filter(ewSafe);
     if (safe.length < 2) return '';      // one safe row already has its own Update button
     return `<button class="btn small ew-bulk" data-action="ew-bulk" data-group="${esc(g.id)}"${ewBusy() ? ' disabled title="Another update is running"'
@@ -1879,12 +1964,14 @@
   function onOther(ev) {
     if (!ev) return;
     if (ev.step === 'batch') {          // the bridge's queue is empty: the bulk run is over
-      const b = state.ewBatch, info = ev.batch || {}, tb = state.ewTickedRun;
-      state.ewBatch = null; state.ewTickedRun = null;
-      if (state.apply && state.apply.thenState === 'running') state.apply.thenState = 'done';
-      if (b && info.stopped) toast(`Stopped. ${b.ids.length - (info.ran || []).length} not started.`, false, 4000);
-      else if (tb && state.view !== 'done') {     // the result screen says it per row; the list gets one line
-        toast(`Other software: ${ewTally(tb).join(', ') || 'nothing ran'}.`, false, 5000);
+      const info = ev.batch || {}, n = (info.ids || []).length - (info.ran || []).length;
+      if (!state.run) state.ewBatch = null;
+      if (info.stopped) toast(`Stopped. ${n} not started.`, false, 4000);
+      else if (info.ticked && state.view !== 'done') {     // the result screen says it per row; the list gets one line
+        const ls = (info.lanes || []).filter(l => l.ids.length);
+        const places = new Set(ls.map(l => l.kind === 'local' ? 'pc' : l.id)).size;   // your own scripts run on this PC
+        toast(places > 1 ? ls.map(l => `${l.kind === 'local' ? 'Your scripts' : l.label}: ${ewTally(l.ids).join(', ')}`).join(' · ') + '.'
+          : `Other software: ${ewTally(info.ids || []).join(', ') || 'nothing ran'}.`, false, places > 1 ? 9000 : 5000);
       }
       render();
       return;
@@ -1918,10 +2005,10 @@
       const a = state.apply;
       if (o.item && a && a.thenRows && a.thenRows[id]) a.thenRows[id] = o.item;     // the result screen's copy of the row
       const b = state.ewBatch;
+      if (_quiet && r.result !== 'refused' && r.result !== 'skipped') state.ewTicked.delete(id);
       if (b && b.ids.includes(id)) {
         if (b.ticked && r.result !== 'refused' && r.result !== 'skipped') state.ewTicked.delete(id);   // it ran: done with its tick
         if (!b.done.includes(id)) b.done.push(id);
-        if (b.done.length >= b.ids.length) state.ewBatch = null;     // belt and braces: no batch event needed
       } else if (o.result === 'refused' && ev.synthetic) toast(r.summary, false, 6000);
     } else {
       r.phase = 'running';
@@ -1929,6 +2016,8 @@
       if (ev.pct != null) r.pct = ev.pct;
       const line = ev.log || (ev.status === 'fail' || ev.status === 'ok' ? ev.msg : null);
       if (line) { r.lines.push(String(line)); if (r.lines.length > 200) r.lines.splice(0, r.lines.length - 200); }
+      renderProgress();            // 2026-12-30: several rows stream at once
+      return;
     }
     render();
   }
@@ -1937,7 +2026,7 @@
   function onHaRestart(ev) {
     if (ev.step !== 'done') {
       state.ewHaRestart = { phase: 'running', msg: ev.msg || (state.ewHaRestart || {}).msg || 'Restarting Home Assistant…' };
-      render();
+      renderProgress();
       return;
     }
     state.ewHaRestart = null;
@@ -1954,14 +2043,6 @@
     if (!items.length || !ok) toast(ev.summary || (ok ? 'Home Assistant restarted.' : 'Home Assistant was not restarted.'), false, 6000);
     render();
   }
-  // Update now with a ticked row that needs a machine's password (2026-12-27 h): the bridge asks up front,
-  // then the run starts. Skipping there leaves out only the packages that need it.
-  function ewAskFirst(ids, go) {
-    if (!ids.some(id => ewPassword(ewItemById(id)))) { go(); return; }
-    state.ewPwThen = go;
-    send({ cmd: 'machinePassword', ids });
-  }
-  function onPasswordAsked() { const go = state.ewPwThen; state.ewPwThen = null; if (go) { go(); render(); } }
   function ewStartFix(it) {
     state.ewRuns[it.id] = { id: it.id, kind: 'fix', phase: 'running', lines: [], msg: ewMachine(it) ? `Looking at ${it.machine_label || 'the other machine'}…` : 'Claude is looking into it…', pct: null };
     send({ cmd: 'otherFix', id: it.id });
@@ -2319,6 +2400,7 @@
       <div class="applying"><div class="center">
         <div class="steps">${rows}</div>
         <div class="applying-note">${note}</div>
+        ${renderThen(a)}
       </div></div>
       <div class="drawer ${a.drawer ? '' : 'closed'}">
         <div class="drawer-h" data-action="toggle-drawer"><span class="tri">▼</span><span class="t">Details</span><span class="s">${esc(tools)}</span><kbd>Esc closes</kbd></div>
@@ -2413,21 +2495,22 @@
     // "Fix it" = ask Claude (read-only) what happened and what to do; it proposes a fix
     // that runs only on a second click. Check again merely re-runs the collector.
     // 2026-11-10: while the ticked Other-software rows run, nothing here may restart or leave the screen
-    const hold = a.thenState === 'running';
+    // 2026-12-30: and not while another machine or Home Assistant still works
+    const hold = runOn();
     const held = hold ? ' disabled title="Wait: Other software is still updating"' : '';
     const fixBtn = (cls) => noClaude() ? noClaudeNote() : `<button class="btn ${cls}" data-action="fix-it"${held || ' title="Ask Claude to look into it and propose a fix"'}>Fix it</button>`;
     const restartBtns = `<button class="btn primary" data-action="restart-now" ${rel ? `data-release="${esc(rel.version)}"` : ''} ${kmodBad ? 'disabled title="Blocked: the NVIDIA module was not verified"' : hold ? held : rel ? `title="Restart into the Fedora ${esc(rel.version)} installer"` : ''}>Restart now</button><button class="btn" data-action="restart-later"${held}>Later</button>`;
     const actions = failed && rel
-      ? `${restartBtns}<button class="btn" data-action="back-to-list">Back to updates</button>${fixBtn('')}`
+      ? `${restartBtns}<button class="btn" data-action="back-to-list"${held}>Back to updates</button>${fixBtn('')}`
       : failed
-      ? `<button class="btn" data-action="back-to-list">Back to updates</button><button class="btn" data-action="check-now">Check again</button>${fixBtn('primary')}`
+      ? `<button class="btn" data-action="back-to-list"${held}>Back to updates</button><button class="btn" data-action="check-now"${held}>Check again</button>${fixBtn('primary')}`
       : kmodBad ? `${restartBtns}${fixBtn('primary')}`
       : reboot ? restartBtns + (warned ? fixBtn('') : '')
       : `<button class="btn primary" data-action="restart-later"${held}>Done</button>${warned ? fixBtn('') : ''}`;
     const tone = failed || kmodBad ? 'bad' : warned ? 'warn' : '';
     const title = failed ? (someLanded ? 'Some updates failed' : 'Update failed')
       : kmodBad ? 'Applied — do not reboot yet'
-      : warned ? 'Updated, with a warning' : rel ? `Ready for Fedora ${esc(rel.version)}` : 'All done';
+      : warned ? 'Updated, with a warning' : rel ? `Ready for Fedora ${esc(rel.version)}` : hold ? 'System updates are done' : 'All done';
     return `<div class="hero result ${tone}"><div class="inner">
       <div class="ring ${tone}">${failed ? '!' : kmodBad ? '⚠' : warned ? '!' : '✓'}</div>
       <h1>${title}</h1>
@@ -2441,32 +2524,30 @@
     </div></div>`;
   }
 
-  // The Other-software rows ticked for Update now, on the result screen (2026-11-10): the same rows
-  // as in the list, streaming one after another (the bulk run's "Updating i of N" and Stop), then
-  // each one's outcome. After a failed system run: one line saying they did not run.
+  // The Other-software rows ticked for Update now, under the system update's steps and on its result screen:
+  // the same rows as in the list, a card per place that works by itself (2026-12-30), each with its own
+  // "Updating 1 of 3", then what each came to. Rows of this PC that did not run because the system update
+  // failed are one line.
   function renderThen(a) {
-    const ids = a.then || [];
-    if (!ids.length || !a.thenState || a.thenState === 'gone') return '';
-    if (a.thenState === 'held') {
-      const n = ids.filter(id => state.ewTicked.has(id)).length || ids.length;
-      return `<div class="then-held">${esc(`The ${plural(n, 'ticked Other software update')} did not run because the system update failed. ${n === 1 ? 'It is' : 'They are'} still ticked.`)}</div>`;
-    }
-    const rows = ids.map(id => (a.thenRows || {})[id] || ewItemById(id)).filter(Boolean);
-    // in the order they run: this PC and Home Assistant, a card per other machine, then Home Assistant core
-    const cards = [];
-    for (const it of rows) {
-      const where = ewMachine(it) ? it.machine_label || it.machine || 'Other machine' : null, last = cards[cards.length - 1];
-      if (last && last.machine === where) last.rows.push(it); else cards.push({ machine: where, rows: [it] });
-    }
-    const b = state.ewBatch && state.ewBatch.ticked ? state.ewBatch : null;
-    const head = b ? ewBatchRun(b) : a.thenState === 'running' ? `<span class="ew-bulk-run"><span class="spin"></span><span>${esc((state.ewHaRestart && state.ewHaRestart.msg) || 'Finishing…')}</span></span>`
-      : `<span class="then-sum">${esc(ewTally(ids).join(' · '))}</span>`;
+    const run = state.run && state.run.id === a.runId ? state.run : null, ids = a.then || [];
+    if (!ids.length || !a.thenState || !(run || a.lanes)) return '';
+    const lanes = a.lanes = run ? run.lanes : a.lanes, b = state.ewBatch, held = a.held || [];
+    const heldLine = held.length ? `<div class="then-held">${esc(`The ${plural(held.length, 'ticked Other software update')} ${held.length === ids.length ? '' : 'of this PC '}did not run because the system update failed. ${held.length === 1 ? 'It is' : 'They are'} still ticked.`)}</div>` : '';
+    const cards = lanes.map(l => ({ l, rows: l.ids.filter(id => !held.includes(id)).map(id => (a.thenRows || {})[id] || ewItemById(id)).filter(Boolean) })).filter(c => c.rows.length);
+    if (!cards.length) return heldLine;
+    const many = cards.length > 1, n = cards.reduce((x, c) => x + c.rows.length, 0), going = a.thenState === 'running';
+    const restarts = (l) => l.kind === 'ha' && state.ewHaRestart ? `<span class="ew-bulk-run"><span class="spin"></span><span>${esc(state.ewHaRestart.msg || 'Restarting Home Assistant…')}</span></span>` : '';
+    const state1 = (l) => going && b ? restarts(l) || (ewLaneBusy(l) ? ewLaneRun(l, !many) : l.over ? sum(l.ids) : '') : sum(l.ids);
+    const sum = (xs) => `<span class="then-sum">${esc(ewTally(xs.filter(id => !held.includes(id))).join(' · '))}</span>`;
+    const title = (l) => l.kind === 'local' ? 'Your own scripts' : l.label;
+    const head = !many ? state1(cards[0].l) : going ? `<span class="ew-bulk-run">${b && b.stopping ? 'Stopping' : ewStopButton()}</span>` : sum(ids);
     return `<div class="ew-then">
-      <div class="ew-sub"><span class="ew-sub-t">Other software<span class="n">${rows.length}</span></span>${head}</div>
-      ${cards.map(c => c.machine ? `<div class="ew-group machine"><div class="ew-sub"><span class="ew-sub-t">${esc(c.machine)}</span></div><div class="card ew-card machine">${c.rows.map(it => mgRow(it, false)).join('')}</div></div>`
-        : `<div class="card ew-card pc">${c.rows.map(it => renderEwRow(it, 'pc', false)).join('')}</div>`).join('')}
-      ${a.thenState === 'running' ? '<p class="then-note">The buttons below wait until these finish.</p>' : ''}
-    </div>`;
+      <div class="ew-sub"><span class="ew-sub-t">Other software<span class="n">${n}</span></span>${head}</div>
+      ${cards.map(({ l, rows }) => { const m = l.kind === 'machine';
+        return `<div class="ew-group${m ? ' machine' : ''}" data-place="${esc(l.id)}">${many || m ? `<div class="ew-sub"><span class="ew-sub-t">${esc(title(l))}</span>${many ? state1(l) : ''}</div>` : ''}
+        <div class="card ew-card ${m ? 'machine' : 'pc'}">${rows.map(it => m ? mgRow(it, false) : renderEwRow(it, 'pc', false)).join('')}</div></div>`; }).join('')}
+      ${going && state.view === 'done' ? '<p class="then-note">The buttons below wait until these finish.</p>' : ''}
+    </div>${heldLine}`;
   }
 
   /* ---- Fix it (rivet-doctor) ---- */
@@ -2798,20 +2879,15 @@
       if (!ids.length && !other.length) return;
       // One run at a time: a second click (double-click, or a click that lands before the
       // first progress event) is ignored until a terminal event arrives.
-      if (state.view === 'applying' || (state.apply && !state.apply.result) || state.ewPwThen) return;
-      if (other.length && ewBusy()) { toast('Other software is still updating. Try again when it finishes.', false, 5000); return; }
+      if (state.view === 'applying' || (state.apply && !state.apply.result) || state.starting || runAsks()) return;
+      if (runOn() || (other.length && ewBusy())) { toast('Other software is still updating. Try again when it finishes.', false, 5000); return; }
       if (t && t.disabled !== undefined) t.disabled = true;
-      ewAskFirst(other, () => {
-        if (!ids.length) {                         // only Other rows: no system run, they stream in their rows
-          ewStartTicked(other);
-          actions['scroll-elsewhere']();
-          return;
-        }
-        state.apply = newApply(ids);
-        state.apply.then = other;
-        state.view = 'applying';
-        send({ cmd: 'apply', items: ids });
-      });
+      // One message, and the run is the bridge's (2026-12-30): it asks for the passwords, starts everything and
+      // answers with {"type":"run"}. The system update's screen is up at once unless a password comes first.
+      state.starting = true;
+      if (!ids.length) { send({ cmd: 'otherUpdateMany', ids: other, ticked: true }); actions['scroll-elsewhere'](); return; }
+      if (!other.some(id => ewPassword(ewItemById(id)))) { state.apply = newApply(ids); state.apply.then = other; state.view = 'applying'; }
+      send({ cmd: 'apply', items: ids, then: other });
     },
     'ew-tick': (t) => {
       const it = ewItemById(t.dataset.id);
@@ -2828,6 +2904,8 @@
     },
     'restart-later': () => { if (!checkBusy()) requestCheck(false); },
     'back-to-list': () => {
+      if (state.view === 'done' && runOn()) return;
+      runSeen();
       // the bridge holds state pushes back while the doctor view is up; tell it we left
       if (state.view === 'doctor' || state.doctor) send({ cmd: 'leaveDoctor' });
       state.apply = null; state.doctor = null; state.view = state.doc && state.doc.summary && state.doc.summary.total ? 'updates' : 'empty';
@@ -2893,7 +2971,6 @@
       state.modal = null; state.ewBulkAsk = null;
       if (ewBusy()) return;
       ids.forEach(id => { delete state.ewRuns[id]; });
-      state.ewBatch = { group: a.group, ids: ids.slice(), done: [], stopping: false };
       send({ cmd: 'otherUpdateMany', ids });
     },
     'ew-bulk-stop': () => { if (state.ewBatch && !state.ewBatch.stopping) { state.ewBatch.stopping = true; send({ cmd: 'otherStop' }); } },
@@ -2994,13 +3071,14 @@
   // would rebuild a blank step list: refuse while anything is mid-flight.
   function checkBusy() {
     return state.view === 'applying' || (state.view === 'held' && heldBusy()) || (state.view === 'doctor' && doctorBusy())
-      || (state.view === 'done' && !!state.apply && state.apply.thenState === 'running');   // ticked Other rows after Update now
+      || (state.view === 'done' && runOn());   // another machine or Home Assistant still works
   }
   // Every path that asks the app for a fresh check goes through here, so the UI knows
   // the check is its own (see checkingIsStale). keepList: the list on screen is still
   // current (a re-check from the list), so it stays up with a progress bar; after an
   // apply or a trial it is not, and the skeleton shows until the collector reports.
   function requestCheck(keepList) {
+    runSeen();
     state.apply = null; state.doctor = null; state.held = null;
     state.checkStartedAt = Date.now(); state.checkingSince = Date.now();
     state.checkingKey = String((state.doc && state.doc.generated_at) || '');   // the app's stub reuses this stamp
@@ -3125,7 +3203,7 @@
     receive({ type: 'state', state: clone(mockDoc) });
   }
 
-  function mockProgress(ids) {
+  function mockProgress(ids, then) {
     clearMockTimers();
     const items = ids.map(byId).filter(Boolean);
     const steps = planSteps(ids);
@@ -3175,6 +3253,7 @@
       kmod_verified: steps.includes('akmod') ? true : null,
       summary: `Applied ${ids.length} updates (${fmtBytes(total)}).`,
     });
+    if (then) later(t + 20, then);
   }
 
   // Held-back trial without a backend. ?heldfail=1 makes the watcher see the game die.
@@ -3280,19 +3359,27 @@
     if (then) later(t + 300, then);
   }
 
-  // "Update the safe ones" without a backend: mockOther per row, one after another
-  function mockOtherMany(ids) {
-    const queue = ids.slice(), ran = [];
-    mockBatch = { stop: false };
-    const next = () => {
-      if (mockBatch.stop || !queue.length) {
-        receive({ type: 'other', event: { step: 'batch', status: 'done', batch: { ids, ran, refused: [], stopped: !!(mockBatch.stop && queue.length) } } });
-        mockBatch = null; return;
-      }
-      const id = queue.shift(); ran.push(id);
-      mockOther(id, next);
+  // A run without a backend (2026-12-30): places side by side, mockOther per row, like Bridge._run_begin
+  function mockRun(items, ids, ticked) {
+    const lanes = [], place = (id) => { const it = ewItemById(id) || {}; return !ticked ? 'pc' : ewLocal(it) ? 'local' : ewMachine(it) ? 'm:' + it.machine : it.source === 'ha' ? 'ha' : 'pc'; };
+    const lane = (id, it) => { let l = lanes.find(x => x.id === id); if (!l) { l = { id, kind: /^m:/.test(id) ? 'machine' : id, label: id === 'ha' ? 'Home Assistant' : id === 'pc' || id === 'local' ? 'This PC' : (it && it.machine_label) || id.slice(2), ids: [], now: null, over: false, ran: [], refused: [], skipped: [], held: [], left: [], done: [] }; lanes.push(l); } return l; };
+    if (items.length) lane('pc').now = '_system';
+    ids.forEach(id => lane(place(id), ewItemById(id)).ids.push(id));
+    const run = mockBatch = { id: Date.now(), phase: 'running', ticked, items, ids, stop: false, restart: null, lanes };
+    const say = () => receive({ type: 'run', run: clone(run) });
+    const next = (l) => {
+      l.done = l.ran.slice(); l.now = run.stop ? null : l.ids[l.ran.length] || null;
+      if (l.now) { const id = l.now; l.ran.push(id); say(); mockOther(id, () => next(l)); return; }
+      l.over = true; l.left = l.ids.slice(l.ran.length);
+      const local = lanes.find(x => x.kind === 'local' && !x.over);
+      if (lanes.every(x => x.over || x === local)) { if (local) { next(local); return; } run.phase = 'over'; mockBatch = null; }
+      say();
+      if (run.phase === 'over' && ids.length) receive({ type: 'other', event: { step: 'batch', status: 'done', batch: { ids, ticked, lanes, ran: [].concat(...lanes.map(x => x.ran)), refused: [], stopped: run.stop && lanes.some(x => x.left.length) } } });
     };
-    next();
+    say();
+    if (items.length) mockProgress(items, () => next(lanes[0]));
+    lanes.forEach(l => { if (!l.now && l.kind !== 'local') next(l); });
+    if (lanes.length === 1 && lanes[0].kind === 'local') next(lanes[0]);
   }
   let mockBatch = null;
   // Remove without a backend: a short canned uninstall, then the row goes (nothing reaches HA)
@@ -3336,7 +3423,7 @@
           receive({ type: 'state', state: d });
         });
         break;
-      case 'apply': mockProgress(msg.items || []); break;
+      case 'apply': mockRun(msg.items || [], (msg.then || []).filter(id => ewTickable(ewItemById(id))), true); break;
       case 'fixIt': mockDoctor('diagnose'); break;
       case 'runFix': mockDoctor('run'); break;
       case 'tryHeld': mockHeld('try', msg.ref); break;
@@ -3348,8 +3435,7 @@
       case 'openUrl': window.open(msg.url, '_blank', 'noopener'); break;
       case 'otherUpdate': mockOther(msg.id); break;
       // like the bridge: the safe set, or for rows ticked for Update now (2026-11-10) any row-updatable one
-      case 'otherUpdateMany': mockOtherMany((msg.ids || []).filter(id => (msg.ticked ? ewTickable : ewSafe)(ewItemById(id) || {}))); break;
-      case 'machinePassword': later(50, () => receive({ type: 'password', ids: msg.ids })); break;
+      case 'otherUpdateMany': mockRun([], (msg.ids || []).filter(id => (msg.ticked ? ewTickable : ewSafe)(ewItemById(id) || {})), msg.ticked === true); break;
       case 'otherStop': if (mockBatch) mockBatch.stop = true; break;
       case 'otherRemove': mockRemove(msg.id); break;
       // 2026-12-27 r/s: the two answers the redesign sends; like the bridge, a fresh state is the reply
