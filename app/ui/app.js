@@ -1399,7 +1399,7 @@
     return `<div class="ew-confirm ew-machine-confirm ew-restart-update-confirm" data-id="${esc(it.id)}">
       <p><b>Install ${esc(it.name)} ${esc(it.latest || '')} on ${esc(where)} and restart it?</b></p>
       <p class="warn">Save your work there first. ${esc(where)} restarts by itself when the update is ready, and closes what is open.</p>
-      <p>Getting it ready takes half an hour or more${it.size_bytes ? ` (${fmtBytes(it.size_bytes)})` : ''}; ${esc(where)} stays usable. Then it is away for about 10 minutes. Leave it plugged in, with the lid open.</p>
+      <p>Getting it ready takes half an hour or more${it.size_bytes ? ` (${fmtBytes(it.size_bytes)})` : ''}; ${esc(where)} stays usable. Then it is away for about 10 minutes. Leave it plugged in and awake: lid open, or closed with a display attached.</p>
       <p>It may then wait at its login screen. Until you log in there, what runs under your login stays off, and Rivet may not reach it.</p>
       <div class="cmd mono" title="${esc(ewDoes(it, true))}">${esc(ewDoes(it))}</div>
       <div class="btns"><button class="btn small" data-action="ew-cancel">Cancel</button>
