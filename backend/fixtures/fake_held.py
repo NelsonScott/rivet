@@ -112,8 +112,16 @@ os.execvp(a[0], a)
 '''
 FAKE_PGREP = r'''#!/usr/bin/env python3
 import json, os, sys, time
-w = json.load(open(os.environ["FAKE_WORLD"]))
-t = time.time() - w.get("t0", 0)
+P = os.environ["FAKE_WORLD"]
+w = json.load(open(P))
+if not w.get("t0"):
+    # The world's clock starts at the first look, not when the test started rivet-apply (2026-12-30): on a
+    # busy box that start took over a second, and a game that lived from 0.2 to 0.4 s was gone before anything looked.
+    w["t0"] = time.time()
+    with open(P + ".tmp-pgrep", "w") as fh:
+        json.dump(w, fh)
+    os.replace(P + ".tmp-pgrep", P)
+t = time.time() - w["t0"]
 sys.exit(0 if any(s <= t < e for s, e in w.get("procs", {}).get(sys.argv[-1], [])) else 1)
 '''
 FAKE_JOURNALCTL = r'''#!/usr/bin/env python3
@@ -232,7 +240,7 @@ class World:
         return self.state()
 
     def apply(self, *args):
-        self.set(t0=time.time())
+        self.set(t0=0)                          # set by the first look (FAKE_PGREP)
         cp = subprocess.run([sys.executable, str(BACKEND / "rivet_apply.py"), *args],
                             env=self.env, capture_output=True, text=True, timeout=60)
         evs = [json.loads(l) for l in cp.stdout.splitlines() if l.strip()]

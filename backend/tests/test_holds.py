@@ -183,9 +183,14 @@ class TrialTest(unittest.TestCase):
     def test_two_quick_exits_or_a_gamescope_coredump_count_as_failure(self):
         w = self.start()
         w.apply("--try-held", REF)
-        w.set(procs={"Game.exe": [[0.2, 0.4], [0.8, 1.0]]})
-        rc, _evs, done = w.apply("--verify-held", REF, "--timeout", "5")
-        self.assertEqual(done["held"]["result"], "rolled_back")
+        # 2026-12-30: each life and each pause is a whole second, and "quick" is 3 s. With lives of 0.2 s this
+        # failed on a busy box (load 40 on 4 cores): one look took longer than a life, so a life was never seen.
+        doc = w.holds()
+        doc["holds"][REF]["verify"].update(quick_exit_seconds=3.0, alive_seconds=8.0)
+        w.save_holds(doc)
+        w.set(procs={"Game.exe": [[0.5, 1.5], [2.5, 3.5]]})
+        rc, _evs, done = w.apply("--verify-held", REF, "--timeout", "20")
+        self.assertEqual(done["held"]["result"], "rolled_back", done)
         self.assertIn("twice", done["cause"])
 
         w2 = self.start()
