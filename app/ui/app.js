@@ -1208,7 +1208,7 @@
     if (l.held.includes(id)) return 'Not run: the system update failed. It is still ticked.';
     if (b.stopping) return 'Not started: the run stops before this one';
     if (l.kind === 'local' && b.lanes.some(x => x !== l && !x.over)) return 'Waits until everything else is done';
-    if (l.now === '_system') return 'Waiting for the system updates';
+    if (l.now === '_system' || l.waits) return 'Waiting for the system updates';
     return `Waiting its turn (${l.ids.indexOf(id) + 1} of ${l.ids.length})`;
   }
   // the group on screen a place's progress belongs to: the one of the row it is at
@@ -1583,6 +1583,8 @@
     // HA / extension lines say where the thing runs; an AI line says what it is usually for
     const lbl = (it.ai || []).includes('used_by') ? 'Used for' : (!it.used_by || /^(ha|gnome-ext)$/.test(it.source)) ? 'Where' : 'Used by';
     let about = '';
+    const lane = ewWaitText(it.id) ? ewLaneOf(it.id) : null;
+    if (lane && lane.waits) about += `<p class="ew-waits">${esc(lane.waits)}</p>`;
     if (it.what) about += `<p class="ew-what">${esc(it.what)}${aiTag(it, 'what')}</p>`;
     if (used) about += `<p class="ew-used"><span class="lbl">${lbl}</span>${esc(used)}${aiTag(it, 'used_by')}</p>`;
     if (it.warning && it.status === 'ok') about += `<p class="ew-warn">${esc(it.warning)}</p>`;

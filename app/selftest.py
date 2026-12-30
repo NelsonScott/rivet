@@ -448,6 +448,41 @@ def never_stuck():
     b._run_begin([], [npm["id"], npm2["id"]], False)
     wait_for(lambda: batch(got), 4000)
     check(b._run is None and not b.busy and len(done(got, npm["id"]) + done(got, npm2["id"])) == 2, "one that hits every row: each says so, and it still ends")
+    # "the system update pulls the ground away": tailscale is in it, so the other places wait for its end
+    quiet(b)
+    ids = [npm["id"], npm2["id"], mac["id"], addon["id"]]
+    for fail in ("", "system"):
+        b, got = begin()
+        os.environ["LANES_FAIL"] = fail
+        open(os.path.join(hold, "system"), "w").close()
+        go(b, cmd="apply", items=["dnf:nano", "dnf:tailscale"], then=ids)
+        wait_for(lambda: "system" in started(), 4000)
+        wait_for(lambda: False, 400)
+        alone = started() == ["system"]
+        view = {x["id"]: x["waits"] for x in [m["run"] for m in got if m.get("type") == "run"][-1]["lanes"]}
+        got.clear()
+        go(b, cmd="runState")
+        again = {x["id"]: x["waits"] for x in got[0]["run"]["lanes"]}
+        os.unlink(os.path.join(hold, "system"))
+        wait_for(lambda: batch(got), 6000)
+        when = {ln.split(" ")[2] + " " + ln.split(" ")[1]: float(ln.split(" ")[0]) for ln in open(say).read().splitlines()}
+        check(alone and all(when[i + " start"] >= when["system end"] for i in (mac["id"], addon["id"])),
+              "tailscale in the system update%s: the Mac and Home Assistant start when it is over, not before" % (", which fails" if fail else ""))
+        check(when[mac["id"] + " start"] < when[addon["id"] + " end"] and when[addon["id"] + " start"] < when[mac["id"] + " end"], "and then side by side")
+        check(view == again and view["pc"] is None and "tailscale" in view["m:laptop"] and view["ha"] == view["m:laptop"],
+              "the page is told why, a page loaded later too")
+        check((npm["id"] in started()) == (not fail) and sorted(batch(got)["held"]) == (sorted([npm["id"], npm2["id"]]) if fail else []),
+              "this PC's rows: as on any day")
+        quiet(b)
+    os.environ["LANES_FAIL"] = ""
+    b, got = begin()
+    open(os.path.join(hold, "system"), "w").close()
+    go(b, cmd="apply", items=["dnf:nano", "dnf:tailscale"], then=ids)
+    wait_for(lambda: "system" in started(), 4000)
+    go(b, cmd="otherStop")
+    os.unlink(os.path.join(hold, "system"))
+    wait_for(lambda: batch(got), 6000)
+    check(started() == ["system"] and b._run is None, "Stop while they wait: they never start, and the run ends")
     # @@MORE@@
     for k, v in keep.items():
         os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)

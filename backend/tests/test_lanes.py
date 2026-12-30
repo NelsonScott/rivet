@@ -65,6 +65,61 @@ class ThePlan(unittest.TestCase):
                          {"pc": ["npm:copy", "npm:gone"], "m:laptop": ["machine:laptop:su-macos", "machine:laptop:tailscale"],
                           "m:nas": ["machine:nas:old"], "m:lost": ["machine:lost:apt"], "ha": ["ha:update.gone"]})
 
+    def waits(self, *names, system=True):
+        ids = ["npm:a", "machine:laptop:brew", "machine:nas:apt", "ha:update.addon", "npm:script"]
+        p = plan(ids, system=system, packages=lanes.package_names(["dnf:" + n for n in names]))
+        self.assertEqual((p["pc"]["waits"], p["local"]["waits"]), (None, None))
+        got = {p[k]["waits"] for k in ("m:laptop", "m:nas", "ha")}
+        self.assertEqual(len(got), 1, "all of them or none")
+        return got.pop()
+
+    def test_an_ordinary_day_is_side_by_side(self):
+        """Near misses too: only what is named waits."""
+        self.assertIsNone(self.waits("kernel", "firefox", "tailscale-gnome", "python3-requests", "python3-devel", "openssl",
+                                     "systemdgenie", "nftables-devel", "libssh", "mesa-libGL", "gnome-shell", "networkmanager"))
+        self.assertIsNone(self.waits("glibc", system=False))
+        self.assertIsNone(self.waits())
+
+    def test_other_kinds_of_item_never_count(self):
+        self.assertEqual(lanes.package_names(["flatpak:tailscale", "fwupd:systemd", "release:45", "dnf:nano"]), ["nano"])
+        self.assertEqual(lanes.package_names(["dnf:x"], [{"items": [{"id": "dnf:x", "name": "tailscale"}]}, None]), ["tailscale"])
+
+    def test_a_package_that_comes_along_counts(self):
+        """openssl alone is ticked; openssl-libs is the same build, so dnf brings it."""
+        r = lambda n, to: {"id": "dnf:" + n, "name": n, "to": to}
+        groups = [{"items": [r("openssl", "3.5.2-1"), r("openssl-libs", "3.5.2-1"), r("tailscale", "1.90-1"), r("nano", "9-1")]}]
+        self.assertEqual(lanes.package_names(["dnf:openssl"], groups), ["openssl", "openssl-libs"])
+        self.assertEqual(lanes.package_names(["dnf:nano"], groups), ["nano"])
+
+    def test_the_sentence_is_plain(self):
+        self.assertEqual(self.waits("firefox", "tailscale"), "This starts when the system updates are over: they replace tailscale, "
+                         "which restarts the connection other machines can be reached over.")
+
+
+def _family(pattern, names):
+    def test(self):
+        for name in names:
+            self.assertIn("replace %s, which " % name, self.waits("kernel", name) or "")
+    test.__doc__ = "%s: machines and Home Assistant wait for the system update" % pattern
+    return test
+
+
+FAMILIES = {"tailscale": ["tailscale"], "NetworkManager*": ["NetworkManager", "NetworkManager-wifi", "NetworkManager-libnm"],
+            "wpa_supplicant": ["wpa_supplicant"], "firewalld*": ["firewalld", "firewalld-filesystem"], "nftables": ["nftables"],
+            "iptables*": ["iptables-nft", "iptables-libs"], "systemd": ["systemd"], "systemd-*": ["systemd-resolved", "systemd-networkd", "systemd-libs"],
+            "openssh*": ["openssh", "openssh-clients"], "python3": ["python3"], "python3-libs": ["python3-libs"], "glibc*": ["glibc", "glibc-common"],
+            "openssl-libs": ["openssl-libs"], "avahi*": ["avahi", "avahi-libs"], "nss-mdns": ["nss-mdns"], "rivet-updater": ["rivet-updater"]}
+for _p, _n in FAMILIES.items():
+    setattr(ThePlan, "test_waits_for_" + "".join(c if c.isalnum() else "_" for c in _p) + ("any" if _p.endswith("*") else ""), _family(_p, _n))
+
+
+class TheList(unittest.TestCase):
+    def test_every_family_has_its_test_and_its_words(self):
+        self.assertEqual({p for p, _ in lanes.SHAKES}, set(FAMILIES))
+        self.assertTrue(all(w and not w.endswith(".") for _, w in lanes.SHAKES))
+
+
+class ThePlanGoesOn(unittest.TestCase):
     def test_only_the_system_update(self):
         self.assertEqual([(ln["id"], ln["queue"], ln["ids"]) for ln in lanes.plan({}, [], system=True)], [("pc", [lanes.SYSTEM], [])])
 

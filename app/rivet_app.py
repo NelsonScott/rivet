@@ -2221,7 +2221,7 @@ class Bridge:
                                             "Not part of a bulk update: %s needs its own click (or is gone).")
                                       % ((run["rows"].get(rid) or {}).get("name") or rid), result="refused", clear=False, at=(run, lane))
         for lane in run["lanes"]:
-            if lane["kind"] != "local" and not lane["now"]:
+            if lane["kind"] != "local" and not lane["now"] and not lane["waits"]:
                 self._lane_next(run, lane)
         self._run_check(run)
 
@@ -2235,7 +2235,7 @@ class Bridge:
         rows = self._rows()
         run["rows"] = {rid: rows.get(rid) for rid in run["ids"]}
         run["lanes"] = LANES.plan(rows, run["ids"], system=bool(run["items"]), one=not run["ticked"],
-                                  allowed=self.other_tickable if run["ticked"] else self.other_safe)
+                                  packages=LANES.package_names(run["items"], (self.load_state() or {}).get("groups")), allowed=self.other_tickable if run["ticked"] else self.other_safe)
         for lane in run["lanes"]:
             lane.update(now=None, over=False, ran=[], skipped=[], held=[], restart=False, restarted=False, ha_down=None)
         run["phase"] = "running"
@@ -2248,7 +2248,7 @@ class Bridge:
         if run["ids"]:
             log("other update many%s: %d to run, %d refused" % (
                 " (ticked)" if run["ticked"] else "", sum(len(x["queue"]) for x in run["lanes"]), sum(len(x["refused"]) for x in run["lanes"])))
-            log("run %d: %s" % (run["id"], " | ".join("%s: %s" % (x["id"], ", ".join(
+            log("run %d: %s" % (run["id"], " | ".join("%s%s: %s" % (x["id"], " (after the system update)" if x["waits"] else "", ", ".join(
                 (["the system update"] if x["now"] else []) + x["queue"]) or "nothing") for x in run["lanes"])))
         return True
 
@@ -2376,7 +2376,12 @@ class Bridge:
             for lane in run["lanes"]:
                 if lane is pc or lane["kind"] == "local":
                     lane["held"], lane["queue"] = lane["queue"], []
-        self._lane_next(run, pc)
+        # a day the system update had to be over first (LANES.SHAKES): now they start, failed or not
+        after = [lane for lane in run["lanes"] if lane["waits"]]
+        for lane in after:
+            lane["waits"] = None
+        for lane in [pc] + after:
+            self._lane_next(run, lane)
 
     def _lane_over(self, run, lane):
         lane["over"] = True
@@ -2423,7 +2428,7 @@ class Bridge:
 
     # ---- what the page is told about it
     def _lane_view(self, run, x):
-        return {"id": x["id"], "kind": x["kind"], "label": x["label"], "ids": x["ids"], "now": x["now"], "over": x["over"],
+        return {"id": x["id"], "kind": x["kind"], "label": x["label"], "ids": x["ids"], "now": x["now"], "over": x["over"], "waits": x["waits"],
                 "ran": x["ran"], "refused": x["refused"], "skipped": x["skipped"], "held": x["held"],
                 "left": x["queue"] if x["over"] else [],
                 "done": [rid for rid in x["ids"] if (run["events"].get(rid) or {}).get("done")]}
