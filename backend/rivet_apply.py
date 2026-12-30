@@ -970,14 +970,32 @@ def run_flatpak(cmd: list[str], em: Emitter) -> int:
     return stream_cmd(cmd, em, "flatpak")
 
 
-def flatpak_scope(it: dict) -> str:
-    scope = it.get("scope") or it.get("_scope")
-    if scope in ("user", "system"):
-        return f"--{scope}"
-    # older state.json: no scope recorded, so ask flatpak itself
-    probe = subprocess.run(["flatpak", "info", "--user", it["ref"]],
-                           capture_output=True, text=True)
-    return "--user" if probe.returncode == 0 else "--system"
+def flatpak_commit(scope: str, ref: str) -> str | None:
+    """The commit of `ref` installed in one installation ("--user" | "--system"); None when it
+    is not installed there or cannot be read. A seam like run_flatpak."""
+    try:
+        cp = subprocess.run(["flatpak", "info", "--show-commit", scope, ref],
+                            capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = cp.stdout.strip()
+    return out if cp.returncode == 0 and out else None
+
+
+def flatpak_scopes(it: dict) -> list[str]:
+    """The installation(s) to update this ref in, as flatpak flags.
+
+    A ref can be installed twice (user and system). The collector says which copy the update
+    is for (`scope`, or `scopes` when both have one). An older state.json says nothing: then
+    every copy that is installed is asked, because asking a current copy costs nothing and
+    asking only the wrong one updated nothing (2026-12-29)."""
+    named = [s for s in (it.get("scopes") or []) if s in ("user", "system")]
+    one = it.get("scope") or it.get("_scope")
+    if not named and one in ("user", "system"):
+        named = [one]
+    if not named:
+        named = [s for s in ("user", "system") if flatpak_commit(f"--{s}", it["ref"])] or ["system"]
+    return [f"--{s}" for s in named]
 
 
 def new_nvidia_version(dnf_items: list[dict], verify: dict | None) -> str | None:
@@ -1043,19 +1061,32 @@ def apply_flatpak(em: Emitter, items: list[dict], res: dict | None = None) -> di
             em.emit("flatpak", "skip", None,
                     f"{it['display_name']} skipped — blocked by {it['blocked_by']}.", None)
             continue
-        scope = flatpak_scope(it)
         install = it.get("op") == "install"
         verb = "Installing" if install else "Updating"
         em.emit("flatpak", "start", 0, f"{verb} {it['display_name']}…", it["ref"])
-        if install:
-            # a related ref Flatpak wants but does not have: `update <ref>` would fail
-            cmd = ["flatpak", "install", "-y", "--noninteractive", scope,
-                   it.get("origin") or "flathub", it["ref"]]
-        else:
-            cmd = ["flatpak", "update", "-y", "--noninteractive", scope, it["ref"]]
         tap = _ErrTap(em)
-        rc = run_flatpak(cmd, tap)
-        if rc == 0:
+        rc, moved = 0, install
+        for scope in flatpak_scopes(it):
+            if install:
+                # a related ref Flatpak wants but does not have: `update <ref>` would fail
+                cmd = ["flatpak", "install", "-y", "--noninteractive", scope,
+                       it.get("origin") or "flathub", it["ref"]]
+            else:
+                cmd = ["flatpak", "update", "-y", "--noninteractive", scope, it["ref"]]
+            was = None if install else flatpak_commit(scope, it["ref"])
+            rc = run_flatpak(cmd, tap)
+            if rc != 0:
+                break
+            now = None if install else flatpak_commit(scope, it["ref"])
+            # no commit to compare: believe the exit code, as before
+            moved = moved or was is None or now is None or was != now
+        if rc == 0 and not moved:
+            # exit 0 and "Nothing to update.": the same commit as before is not an update
+            # (2026-12-29: it was reported as "updated" and the row stayed listed)
+            res.setdefault("unchanged", []).append(it["display_name"])
+            em.emit("flatpak", "skip", 100,
+                    f"Nothing changed for {it['display_name']}: Flatpak found nothing to update.", None)
+        elif rc == 0:
             res["ok"] += 1
             em.emit("flatpak", "ok", 100,
                     f"{it['display_name']} {'installed' if install else 'updated'}.", None)
@@ -1423,6 +1454,11 @@ def run_real(em: Emitter, plan_ids: list[str], *, resolve_only: bool,
         summary = "Applied " + ", ".join(parts) + "."
         if warnings:
             summary += " " + " ".join(warnings)
+    same = (results.get("flatpak") or {}).get("unchanged") or []
+    if same and not resolve_only:
+        summary += (" Nothing changed for " + ", ".join(same[:4])
+                    + (f" and {len(same) - 4} more" if len(same) > 4 else "")
+                    + ": Flatpak found nothing to update.")
     if release_res and release_res["downloaded"] and status != "fail":
         summary += f" Restart to install Fedora {release_res['version']}."
     elif reboot and status != "warn":

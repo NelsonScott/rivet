@@ -375,6 +375,58 @@ class NvidiaFlatpakRuntimeTest(unittest.TestCase):
              "app/md.obsidian.Obsidian/x86_64/stable"]])
         self.assertEqual((rc, done["status"], done["results"]["flatpak"]["ok"]), (0, "ok", 2))
 
+    # -- 2026-12-29: both GNOME runtimes were installed twice (user and system). The update was
+    # for the system copy, rivet-apply updated the user copy ("Nothing to update."), said
+    # "updated", and the rows stayed listed.
+    GNOME = "runtime/org.gnome.Platform/x86_64/50"
+
+    def twice(self, **item):
+        state = {"groups": [{"id": "flatpak", "items": [
+            {"id": "flatpak:" + self.GNOME, "source": "flatpak", "name": "org.gnome.Platform",
+             "display_name": "GNOME Application Platform version 50", "ref": self.GNOME,
+             "blocked_by": None, **item}]}]}
+        w = FakeWorld()
+        w.flatpak_commits = {("--user", self.GNOME): "c82961", ("--system", self.GNOME): "4337a3"}
+        w.flatpak_newer = {("--system", self.GNOME): "c82961"}
+        return w, state
+
+    def test_the_update_goes_to_the_installation_the_collector_named(self):
+        w, state = self.twice(scope="system")
+        rc, evs, done = run(w, ["flatpak:" + self.GNOME], state=state)
+        self.assertEqual(w.flatpak_cmds, [["flatpak", "update", "-y", "--noninteractive", "--system", self.GNOME]])
+        self.assertEqual(w.flatpak_commits[("--system", self.GNOME)], "c82961")
+        self.assertEqual((done["status"], done["results"]["flatpak"]["ok"]), ("ok", 1))
+        self.assertNotIn("Nothing changed", done["summary"])
+
+    def test_an_update_in_both_installations_runs_in_both(self):
+        w, state = self.twice(scope="user", scopes=["user", "system"])
+        w.flatpak_commits[("--user", self.GNOME)] = "4337a3"
+        w.flatpak_newer[("--user", self.GNOME)] = "c82961"
+        rc, evs, done = run(w, ["flatpak:" + self.GNOME], state=state)
+        self.assertEqual([c[4] for c in w.flatpak_cmds], ["--user", "--system"])
+        self.assertEqual(set(w.flatpak_commits.values()), {"c82961"})
+        self.assertEqual(done["results"]["flatpak"]["ok"], 1)
+
+    def test_an_old_state_without_the_installation_asks_every_copy(self):
+        w, state = self.twice()
+        rc, evs, done = run(w, ["flatpak:" + self.GNOME], state=state)
+        self.assertEqual([c[4] for c in w.flatpak_cmds], ["--user", "--system"])
+        self.assertEqual(w.flatpak_commits[("--system", self.GNOME)], "c82961")
+        self.assertEqual((done["status"], done["results"]["flatpak"]["ok"]), ("ok", 1))
+
+    def test_nothing_to_update_is_not_called_updated(self):
+        """Exit 0 with the same commit as before: the row says so, and it does not count."""
+        w, state = self.twice(scope="user")            # the wrong copy: it has nothing newer
+        rc, evs, done = run(w, ["flatpak:" + self.GNOME], state=state)
+        fp = done["results"]["flatpak"]
+        self.assertEqual((fp["ok"], fp["failed"], fp["unchanged"]),
+                         (0, 0, ["GNOME Application Platform version 50"]))
+        self.assertEqual([e["status"] for e in evs if e["step"] == "flatpak" and e["status"] in ("ok", "skip")], ["skip"])
+        self.assertFalse([e for e in evs if "updated." in (e.get("msg") or "")])
+        self.assertIn("Nothing changed for GNOME Application Platform version 50: Flatpak found nothing to update.",
+                      done["summary"])
+        self.assertEqual(done["status"], "ok")
+
     def test_version_helpers(self):
         import flatpak_nvidia as N
         self.assertEqual(N.version_of("3:615.71.09-3.fc44"), "615.71.09")

@@ -333,6 +333,9 @@ def collect_flatpak() -> list[dict]:
                     "advisory": None,
                     "notes_excerpt": "",
                     "notes_url": None,
+                    # which installation has the update: a ref can be installed in both, and
+                    # rivet-apply must not guess (2026-12-29, _one_row_per_ref)
+                    "scope": scope,
                     "_scope": scope,
                     "_origin": origin,
                     **({"build": build} if build else {}),
@@ -352,11 +355,35 @@ def collect_flatpak() -> list[dict]:
                 ref, scope, hold, display_name=inst.get("name") or "", available=None,
                 installed=inst.get("version") or inst.get("commit", "")[:12] or "(installed)"))
             held_refs.add(ref)
+    items = _one_row_per_ref(items)
     all_masks = [m for ms in masks_by_scope.values() for m in ms]
     items += [i for i in _flatpak_installs({i["ref"] for i in items})
               if not _is_masked(i["ref"], all_masks)]
     items.sort(key=lambda i: (i["source"], i["display_name"].lower()))
     return items
+
+
+def _one_row_per_ref(items: list[dict]) -> list[dict]:
+    """A ref installed in both installations (user and system) with an update in each was two
+    rows with one id. Now it is one row: `scopes` names both, the sizes are added.
+
+    2026-12-29: both GNOME runtimes were installed twice. Nothing in state.json said which
+    copy an update was for, rivet-apply asked `flatpak info --user`, updated the copy that
+    was already current ("Nothing to update."), called that "updated", and the rows stayed
+    listed. Held rows are left alone: a pin belongs to one installation."""
+    out: list[dict] = []
+    first: dict[str, dict] = {}
+    for it in items:
+        seen = first.get(it["id"])
+        if seen is None or it.get("held") or seen.get("held"):
+            first.setdefault(it["id"], it)
+            out.append(it)
+            continue
+        scopes = seen.setdefault("scopes", [seen["_scope"]])
+        if it["_scope"] not in scopes:
+            scopes.append(it["_scope"])
+            seen["size_bytes"] = int(seen.get("size_bytes") or 0) + int(it.get("size_bytes") or 0)
+    return out
 
 
 def _flatpak_dryrun() -> list[dict]:

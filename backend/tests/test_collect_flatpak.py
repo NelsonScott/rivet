@@ -148,6 +148,24 @@ class CollectFlatpakTest(unittest.TestCase):
         state, _ = collect(world, [])
         self.assertEqual(fp_items(state), [])
 
+    # -- 2026-12-29: a ref installed in both installations
+    LINE = "runtime/org.gnome.Platform/x86_64/50\tflathub\t421.3 MB\tGNOME Application Platform version 50\t\tc82961acd1b2"
+    BOTH = {"user": ["org.gnome.Platform/x86_64/50"], "system": ["org.gnome.Platform/x86_64/50"]}
+
+    def test_an_update_row_says_which_installation_it_is_for(self):
+        state, _ = collect({"installed": self.BOTH, "updates": {"system": [self.LINE]}, "flathub": []}, [])
+        (row,) = fp_items(state)
+        self.assertEqual((row["ref"], row["scope"]), ("runtime/org.gnome.Platform/x86_64/50", "system"))
+        self.assertNotIn("scopes", row)
+
+    def test_the_same_ref_in_both_installations_is_one_row(self):
+        state, _ = collect({"installed": self.BOTH, "flathub": [],
+                            "updates": {"user": [self.LINE], "system": [self.LINE]}}, [])
+        (row,) = fp_items(state)
+        self.assertEqual((row["scope"], row["scopes"]), ("user", ["user", "system"]))
+        self.assertEqual(row["size_bytes"], 2 * 421_300_000)
+        self.assertEqual(state["summary"]["total"], 1)
+
     def test_gl_only_installation_does_not_get_gl32(self):
         world = {"installed": {"user": [OLD[0]]}, "flathub": [GL, GL32],
                  "rpm": {"akmod-nvidia": "615.71.09"}}

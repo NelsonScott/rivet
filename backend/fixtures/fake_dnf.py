@@ -112,6 +112,10 @@ class FakeWorld:
         self.flathub_has = True
         self.flatpak_rc = 0
         self.flatpak_cmds: list[list[str]] = []
+        # ("--user" | "--system", ref) -> the commit installed there; flatpak_newer = what an
+        # update of that copy would bring. Empty = unknown, and the exit code decides.
+        self.flatpak_commits: dict[tuple[str, str], str] = {}
+        self.flatpak_newer: dict[tuple[str, str], str] = {}
         # akmods side (2026-10-04): a private cache dir stands in for
         # /var/cache/akmods/nvidia. `akmod_build_polls` = None: kmod-nvidia-<kver> counts
         # as installed at once (the old default). N: it lands on the N-th
@@ -147,12 +151,21 @@ class FakeWorld:
         mod.nv_missing = lambda version: [dict(g) for g in self.flatpak_missing]
         mod.nv_remote_has = lambda scope, ref: self.flathub_has
         mod.run_flatpak = self._run_flatpak
+        mod.flatpak_commit = self._flatpak_commit           # never the real flatpak
         mod.AKMOD_CACHE = self.akmod_cache                 # never the real cache dir
         os.environ["RIVET_AKMOD_CACHE"] = str(self.akmod_cache)   # the fake binaries' view
 
     def _run_flatpak(self, cmd, em):
         self.flatpak_cmds.append(list(cmd))
+        if self.flatpak_rc == 0 and cmd[1] == "update":
+            # an update lands in the copy it was asked for, when that copy has one
+            key = (cmd[-2], cmd[-1])
+            if key in self.flatpak_newer:
+                self.flatpak_commits[key] = self.flatpak_newer.pop(key)
         return self.flatpak_rc
+
+    def _flatpak_commit(self, scope, ref):
+        return self.flatpak_commits.get((scope, ref))
 
     # -- akmods
     def kmod_marker(self, kver) -> Path:

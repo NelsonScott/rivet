@@ -1,5 +1,15 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-29 b: a Flatpak ref that is installed twice.** Every Flatpak row now carries `scope`
+> ("user" | "system": the installation its update is for), not only the install rows. A ref with an update in
+> both installations is ONE row with `scopes: ["user", "system"]` and the sizes added (it was two rows with one
+> id). rivet-apply updates exactly those installations; for a state.json without `scope` it asks every copy that
+> is installed. An update that exits 0 and leaves the installed commit where it was is not "updated": event
+> `flatpak` / `skip` ("Nothing changed for <name>: Flatpak found nothing to update."), the name in
+> `results.flatpak.unchanged`, not counted in `ok`, and said in the summary. Why: both GNOME runtimes were
+> installed in both places, the update was for the system copy, rivet-apply asked `flatpak info --user`, updated
+> the copy that was already current, said "updated", and the rows stayed listed.
+>
 > **Changed 2026-12-29: a tick is the consent.** A click on the checkbox of an Other-software row ticks it, a
 > second click unticks it; no row opens a panel for it any more (Home Assistant core and yellow machine rows
 > did). What the row will do is in the checkbox's title and the row's details. The row's own button keeps its
