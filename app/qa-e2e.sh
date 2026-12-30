@@ -363,7 +363,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   esac
   if [ "$SC" = big ] || [ "$SC" = big-stop ]; then
     # 2026-12-30: 300 updates and 60 rows on three machines (qa/big_state.py), all ticked; big-stop: Stop after these
-    DRIVER=$HERE/qa/driver-big.js; LIMIT=90; APPLY_SC=big; ENVX="FAKE_APPLY_SLOW=0.4 QA_LANES_SYS=1.5"
+    DRIVER=$HERE/qa/driver-big.js; LIMIT=90; APPLY_SC=big; ENVX="FAKE_APPLY_SLOW=1.5 QA_LANES_SYS=0.5"
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=big \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
@@ -447,7 +447,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   if [ "$SC" = window ] || [ "$SC" = window-result ]; then
     # 2026-12-30: the window is resized, maximised, closed and opened in every phase (window: list, running; window-result: result, checking)
     DRIVER=$HERE/qa/driver-window.js; LIMIT=75; APPLY_SC=flood
-    ENVX="FAKE_APPLY_SLOW=4 QA_FLOOD_LINES=${QA_FLOOD_LINES:-12000} QA_FLOOD_BATCH=${QA_FLOOD_BATCH:-500} QA_FLOOD_MAX_S=90 QA_COLLECT_S=25"
+    ENVX="FAKE_APPLY_SLOW=4 QA_FLOOD_LINES=${QA_FLOOD_LINES:-12000} QA_FLOOD_BATCH=${QA_FLOOD_BATCH:-500} QA_FLOOD_MAX_S=240 QA_COLLECT_S=240"
     mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json"
   fi
   if [ "$SC" = window-fix ]; then
@@ -462,7 +462,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   fi
   if [ "$SC" = flood ]; then
     # 2026-12-30: 12,000 lines of output as fast as they come, and real clicks meanwhile
-    DRIVER=$HERE/qa/driver-flood.js; LIMIT=60; ENVX="FAKE_APPLY_SLOW=4"
+    DRIVER=$HERE/qa/driver-flood.js; LIMIT=60; ENVX="FAKE_APPLY_SLOW=4 QA_FLOOD_MAX_S=200"
     mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json"
   fi
   APPDIR=${QA_APPDIR:-$HERE}        # QA_APPDIR=<another checkout>/app: these checks on that version of the app
@@ -509,7 +509,8 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   if [ "$SC" != steam ] && python3 -c "import json,os,sys; p=sys.argv[1]; sys.exit(os.path.exists(p) and json.load(open(p)).get('flags',{}).get('steam_running') is False)" \
       "$QAHOME/.local/state/rivet/state.json" 2>/dev/null; then touch "$FAKE_STEAM_DIR/steam-running"; fi
   ANSWERS=$OUT/hands-$SC.log; LIB=/dev/null
-  case " $WINDOW_SCENARIOS " in *" $SC "*) LIB=$HERE/qa/driver-lib.js; ENVX="$ENVX RIVET_QA_UNIQUE=1" ;; esac
+  case " $WINDOW_SCENARIOS " in *" $SC "*) LIB=$HERE/qa/driver-lib.js; ENVX="$ENVX RIVET_QA_UNIQUE=1"
+    LIMIT=$((LIMIT * 4)) ;; esac          # they adapt to a busy PC (QA.pace) and say DONE or FAILED themselves: this is only for one that hangs
   { echo "const SCENARIO = \"$SC\", QA_ANSWERS = \"$ANSWERS\";"; cat "$LIB"; [ -n "${QA_CUT:-}" ] && echo "const QA_CUT = $QA_CUT;"; cat "$DRIVER"; } > "$OUT/driver-$SC.js"
   [ -n "${QA_WORKER:-}" ] && launch_turn
   env $ENVX HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" WAYLAND_DISPLAY="$WD" GDK_BACKEND=wayland \

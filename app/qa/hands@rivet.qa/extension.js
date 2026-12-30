@@ -104,6 +104,7 @@ export default class extends Extension {
         try {
             first = await pick();
             invocation.return_value(new GLib.Variant('(s)', [first]));       // the caller presses now
+            if (ms <= 0) return;                 // only asked for the colour: nothing to report later
             for (;;) {
                 now = await pick();
                 const t = (GLib.get_monotonic_time() - t0) / 1000;

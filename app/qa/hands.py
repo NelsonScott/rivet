@@ -16,6 +16,7 @@ The mouse and the window live in the nested shell only (qa/hands@rivet.qa over i
   stop | cont                           SIGSTOP / SIGCONT to the page's process
   colour right bottom [want]            the colour of the screen that far from the window's lower right corner; with
                                         `want` it waits up to 3 s for it (`ms`: how long that took)
+  crowd                                 how busy the PC is, see crowd()
   mem                                   PSS in MB of the app and of the page's process
   snap name                             PNG of the whole nested screen
   seq steps: [...]                      these, one after the other (for what the page cannot ask for: it is stopped)
@@ -100,6 +101,27 @@ def watched(since):
     return {"changed": False}
 
 
+def still(x, y):
+    """Waits until that point of the screen has had one colour for 0.2 s (at most 4 s)."""
+    was, since, end = None, time.time(), time.time() + 4
+    while time.time() < end:
+        now = call("Watch", "(ddi)", x, y, 0)
+        if now != was:
+            was, since = now, time.time()
+        elif time.time() - since > .2:
+            return
+        time.sleep(.03)
+
+
+def crowd():
+    """How much longer a piece of work takes on the clock than on the processor, right now: 1.0 = nobody in the way.
+    About 0.4 s of work, so that a pause of a CPU quota (100 ms each) is in it. Knows nothing of the page."""
+    t0, c0 = time.perf_counter(), time.process_time()
+    while time.process_time() - c0 < .4:
+        sum(range(2000))
+    return round((time.perf_counter() - t0) / (time.process_time() - c0), 2)
+
+
 def do(c):
     what = c["do"]
     if what == "click":
@@ -108,8 +130,10 @@ def do(c):
             return {"error": "no window"}
         top = f["y"] + f["h"] - c["ih"]
         call("Pointer", "(dd)", f["x"] + c["x"], top + c["y"])
-        time.sleep(.15)                                   # the hover settles, so that it is not what `watch` sees
+        time.sleep(.15)
         since = None
+        if c.get("watch"):                                # the hover settles, so that it is not what `watch` sees
+            still(f["x"] + c["watch"][0], top + c["watch"][1])
         if c.get("watch"):
             since = os.path.getsize(SHELL_LOG)
             call("Watch", "(ddi)", f["x"] + c["watch"][0], top + c["watch"][1], 5000)
@@ -121,7 +145,8 @@ def do(c):
         out = {"pressed": round(wall * 1000), "released": round(wall * 1000 + (up - at) / 1000)}
         if since is not None:
             w = watched(since)
-            out["glass"] = round((w["at"] - up) / 1000) if w.get("changed") else None
+            # before the button was up it was not this click
+            out["glass"] = round((w["at"] - up) / 1000) if w.get("changed") and w["at"] >= up else None
         return out
     if what == "wheel":
         f = frame()
@@ -164,6 +189,8 @@ def do(c):
             if not c.get("want") or got == c["want"] or time.time() - t0 > 3:
                 return {"colour": got, "frame": f, "ms": round((time.time() - t0) * 1000)}
             time.sleep(.03)
+    if what == "crowd":
+        return {"crowd": crowd()}
     if what == "mem":
         return {"app": pss(app_py()), "page": sum(pss(p) for p in web())}
     if what == "snap":

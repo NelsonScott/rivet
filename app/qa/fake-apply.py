@@ -317,7 +317,7 @@ if "--other-update" in sys.argv:
              "other": {"id": rid, "result": "refused", "item": None}})
         sys.exit(2)
     ha = it["source"] == "ha"
-    _slow = float(os.environ.get("FAKE_APPLY_SLOW") or 1)     # 2026-12-27 r: e2e newer needs a run long enough to queue a restart behind
+    _slow = 0.1 if os.path.exists(os.path.join(sd, "big-go")) else float(os.environ.get("FAKE_APPLY_SLOW") or 1)     # 2026-12-27 r: e2e newer needs a run long enough to queue a restart behind
     out({"step": "other", "status": "start", "pct": 0, "msg": "Updating %s\u2026" % it["name"],
          "log": ("POST /api/services/update/install {\"entity_id\": \"%s\"}" % it.get("entity_id")) if ha
          else "$ " + (it.get("command") or "")})
@@ -326,6 +326,18 @@ if "--other-update" in sys.argv:
                  if "nginx" in rid else ["changed 1 package in 1s", "1 package is looking for funding"]):
         time.sleep(0.4 * _slow)
         out({"step": "other", "status": "progress", "msg": line[:200], "log": line})
+    if os.environ.get("RIVET_FAKE_SCENARIO") == "big":
+        # the ninth row waits for the page's script (big-more), the 26th too (big-go), printing meanwhile: on a busy PC the
+        # run would otherwise be over before the script has looked at it
+        with open(os.path.join(sd, "big-rows"), "a") as fh:
+            fh.write("x")
+            fh.flush()
+            nth = os.fstat(fh.fileno()).st_size
+        waits = [] if nth <= 8 else ["big-more", "big-go"] if nth <= 25 else ["big-go"]
+        end = time.time() + 240
+        while waits and time.time() < end and not any(os.path.exists(os.path.join(sd, w)) for w in waits):
+            out({"step": "other", "status": "progress", "msg": "Still working", "log": "Still working"})
+            time.sleep(0.5)
     time.sleep(0.4 * _slow)
     if os.environ.get("RIVET_FAKE_SCENARIO") == "abuse" and ha:
         # 2026-11-01 abuse pass: Home Assistant goes away after the first HA row of a run
@@ -501,6 +513,10 @@ def simple():
         ]
     for e in evs:
         print(json.dumps(e) if isinstance(e, dict) else e, flush=True)
+        end = time.time() + 240          # e2e big: the system update is not over before the page's script has looked at it
+        while scenario == "big" and isinstance(e, dict) and e.get("pct") == 45 and time.time() < end \
+                and not os.path.exists(os.path.join(os.environ["RIVET_STATE_DIR"], "big-go")):
+            time.sleep(0.2)
         time.sleep(float(os.environ.get("QA_LANES_SYS", "1.2")) if scenario in ("lanes", "big") else 0.15)
     return 3 if scenario == "crash" else 1 if scenario == "kmodfail" else 0
 

@@ -22,6 +22,7 @@
   let face = [];
   const home = (snap) => { const s = st(); root.getAttributeNames().forEach(k => root.removeAttribute(k)); face.forEach(([k, v]) => root.setAttribute(k, v)); if (s.toastTimer) clearTimeout(s.toastTimer); for (const k of Object.keys(s)) if (!(k in snap)) delete s[k]; Object.assign(s, structuredClone(snap)); if (document.activeElement) document.activeElement.blur(); window.rivet.render(); };
   const settle = () => new Promise(r => setTimeout(r, 12));
+  // a press that opens nothing new needs no second visit
   const press = async (e) => {
     if (e.tagName === 'SELECT') { e.selectedIndex = (e.selectedIndex + 1) % e.options.length; e.dispatchEvent(new Event('change', { bubbles: true })); return; }
     if (e.tagName === 'INPUT') { e.focus(); e.value = 'ker'; e.dispatchEvent(new Event('input', { bubbles: true })); return; }
@@ -34,7 +35,7 @@
     // a way: the presses that lead to a view. Each view is one press further than the one it was found in.
     const ways = [[]];
     const go = async (way) => { home(quiet); await settle(); for (const s of way) { const e = all().find(x => sig(x) === s); if (!e) return false; await press(e); await settle(); } return true; };
-    while (ways.length && Date.now() - t0 < 90000) {
+    while (ways.length && Date.now() - t0 < 300000) {      // 45 s on a quiet PC; the cap is only against a sweep without an end
       const way = ways.shift();
       if (!await go(way)) continue;
       if (screen !== 'list' && st().view === 'updates') continue;            // the list has its own turn
@@ -52,15 +53,18 @@
         n++; sent = []; errors = []; away = [];
         const was = look(), free = chosen(e);
         await press(e); await settle();
-        if (look() === was && !sent.length) { await sleep(60); if (look() === was && !sent.length && !free) dead.push(what); }
+        for (let k = 0; k < 20 && !free && look() === was && !sent.length; k++) await sleep(75);
+        if (look() === was && !sent.length && !free) dead.push(what);
         if (errors.length) bad.push(what + ': ' + errors[0]);
         if (away.length) bad.push(what + ': would leave the page for ' + away[0]);
-        if (way.length < 3) ways.push([...way, s]);
+        if (way.length < 3 && all().some(x => !known.has(sig(x)))) ways.push([...way, s]);
       }
     }
     home(quiet); await settle();
     const say = (xs, good, ill) => check(!xs.length, `${where}: ${xs.length ? xs.length + ' ' + ill + ': ' + xs.slice(0, 12).join(' || ') : good}`);
-    check(!ways.length, `${where}: ${n} buttons and links pressed in ${((Date.now() - t0) / 1000).toFixed(1)} s` + (ways.length ? `, NOT finished: ${ways.length} views left` : ''));
+    const took = `${n} buttons and links pressed in ${((Date.now() - t0) / 1000).toFixed(1)} s`;
+    if (ways.length) check(false, `${where}: TIME RAN OUT, this says nothing about a button: ${took}, ${ways.length} views not looked at`);
+    else log(`ok: ${where}: ${took}`);
     say(dead, 'every one did something', 'did nothing and said nothing');
     say(grey, 'every grey one says why', 'grey without a word');
     say([...cut], 'nothing cut off or covered', 'cut off or covered');
