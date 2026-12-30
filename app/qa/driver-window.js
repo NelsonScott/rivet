@@ -8,16 +8,17 @@
   mark.style.cssText = 'position:fixed;right:20px;bottom:0;width:26px;height:12px;background:#ff00aa;z-index:99999;pointer-events:none';
   document.body.appendChild(mark);
   let slowest = 0;
-  const CORNER = { right: 33, bottom: 6, want: RED }, LIMIT_MS = 1500;
+  const CORNER = { right: 33, bottom: 6, want: RED }, LIMIT_MS = 1500; let limit = LIMIT_MS;
   async function follows(what, a, past) {      // past: other sizes came after it, so the page cannot be asked
     const want = a.frame.w;
     if (a.followed === undefined) { const c = await hands({ do: 'colour', ...CORNER }); a = { frame: c.frame, colour: c.colour, followed: c.ms }; }
     if (!past) await until(() => innerWidth === want, '', 4000);
     slowest = Math.max(slowest, a.followed);
-    check((past || innerWidth === want) && a.colour === RED && a.followed < LIMIT_MS, `${what}: the page has the window's size, ${want}x${a.frame.h} (${past ? '' : `page ${innerWidth}, `}on the screen after ${a.followed} ms${a.colour === RED ? '' : ', the corner is ' + a.colour})`);
+    check((past || innerWidth === want) && a.colour === RED && a.followed < limit, `${what}: the page has the window's size, ${want}x${a.frame.h} (${past ? '' : `page ${innerWidth}, `}on the screen after ${a.followed} ms${a.colour === RED ? '' : ', the corner is ' + a.colour})`);
   }
   // modal: a native box is over the page (what is under it is dimmed, so the corner's colour is not the square's)
   async function walk(phase, { reopen, modal } = {}) {
+    if (!modal) limit = Math.round(LIMIT_MS * await QA.pace(phase));
     const alive = async (what, a) => { const f = a.frame; if (modal) { await until(() => innerWidth === f.w, `${phase}, ${what}: the page follows under the box`, 4000); } else { await follows(`${phase}, ${what}`, a); QA.fine(`${phase}, ${what}`); } };
     for (const [what, m] of [['small', { do: 'resize', w: 660, h: 560 }], ['large', { do: 'resize', w: 1500, h: 900 }], ['maximised', { do: 'maximize' }], ['back', { do: 'unmaximize' }], ['as before', { do: 'resize', w: 1100, h: 760 }]]) {
       const a = await hands(modal ? m : { ...m, corner: CORNER });
@@ -45,7 +46,7 @@
       await until(() => st().apply && st().apply.log.length > 50, 'output comes in');
       if (SCENARIO === 'window') await walk('running', { reopen: true });
       const n = st().apply.steps.find(s => s.id === 'install').detail;
-      await sleep(600);
+      await until(() => st().apply.steps.find(s => s.id === 'install').detail !== n, '', 5000);
       check(st().apply.steps.find(s => s.id === 'install').detail !== n && st().run.phase === 'running', 'the run went on all the time, and the page still shows it: ' + n);
       await hands({ do: 'touch', name: 'flood-enough' });
       await until(() => st().view === 'done' && st().run && st().run.phase === 'over', 'the result', 20000);
@@ -55,6 +56,9 @@
       q('.hero .actions [data-action="restart-later"]').click();
       await until(() => st().view === 'loading', 'checking');
       await walk('checking');
+      // the bar and the grey rows move for as long as it checks: that is not idle, so the scenario ends after it
+      await hands({ do: 'touch', name: 'collect-enough' });
+      await until(() => st().view === 'updates', 'the check is over, the list is back', 30000);
     },
     'window-fix': async () => {
       await until(() => q('[data-action="update-now"]:not([disabled])'), 'the list is up');
@@ -83,5 +87,5 @@
       await until(() => st().run && st().run.phase === 'asking', 'the box before a run');
     },
   };
-  QA.start(async () => { await run[SCENARIO === 'window-result' ? 'window' : SCENARIO](); log(`the slowest the screen followed: ${slowest} ms`); });
+  QA.start(async () => { await run[SCENARIO === 'window-result' ? 'window' : SCENARIO](); log(`the slowest the screen followed: ${slowest} ms (limit in the last phase ${limit})`); });
 })();

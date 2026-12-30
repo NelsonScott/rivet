@@ -317,7 +317,7 @@ if "--other-update" in sys.argv:
              "other": {"id": rid, "result": "refused", "item": None}})
         sys.exit(2)
     ha = it["source"] == "ha"
-    _slow = float(os.environ.get("FAKE_APPLY_SLOW") or 1)     # 2026-12-27 r: e2e newer needs a run long enough to queue a restart behind
+    _slow = 0.1 if os.path.exists(os.path.join(sd, "big-go")) else float(os.environ.get("FAKE_APPLY_SLOW") or 1)     # 2026-12-27 r: e2e newer needs a run long enough to queue a restart behind
     out({"step": "other", "status": "start", "pct": 0, "msg": "Updating %s\u2026" % it["name"],
          "log": ("POST /api/services/update/install {\"entity_id\": \"%s\"}" % it.get("entity_id")) if ha
          else "$ " + (it.get("command") or "")})
@@ -501,6 +501,10 @@ def simple():
         ]
     for e in evs:
         print(json.dumps(e) if isinstance(e, dict) else e, flush=True)
+        end = time.time() + 240          # e2e big: the system update is not over before the page's script has looked at it
+        while scenario == "big" and isinstance(e, dict) and e.get("pct") == 45 and time.time() < end \
+                and not os.path.exists(os.path.join(os.environ["RIVET_STATE_DIR"], "big-go")):
+            time.sleep(0.2)
         time.sleep(float(os.environ.get("QA_LANES_SYS", "1.2")) if scenario in ("lanes", "big") else 0.15)
     return 3 if scenario == "crash" else 1 if scenario == "kmodfail" else 0
 

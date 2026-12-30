@@ -7,10 +7,9 @@
   const title = (id) => { const t = tick(id).title; return (/\((.*?)\):/.exec(t) || [])[1] || t; };
   const light = (c) => { const n = parseInt(c.slice(1, 7), 16); return ((n >> 16) + (n >> 8 & 255) + (n & 255)) / 3; };
   async function header(what) {
-    await sleep(350);
     const dark = theme() === 'dark', bad = [], bs = qa('.btn.icon').filter(QA.seen).map(b => b.getBoundingClientRect());
     const at = bs.map(r => [innerWidth - r.left - 6, innerHeight - r.top - r.height / 2]).concat([[4, innerHeight + 23], [150, innerHeight + 23]]);    // and the window's own bar
-    for (const [right, bottom] of at) { const c = await hands({ do: 'colour', right, bottom }); if (dark ? light(c.colour) > 110 : light(c.colour) < 200) bad.push(c.colour); }
+    for (const [right, bottom] of at) { let c, ok = false; for (let i = 0; i < 25 && !ok; i++) { c = await hands({ do: 'colour', right, bottom }); ok = dark ? light(c.colour) <= 110 : light(c.colour) >= 200; if (!ok) await sleep(150); } if (!ok) bad.push(c.colour); }
     check(bs.length >= 2 && !bad.length, `${what}: ${bs.length} header buttons and the title bar are ${theme()} on the screen` + (bad.length ? ', not ' + bad.join(' ') : ''));
   }
   QA.start(async () => {
@@ -31,14 +30,14 @@
     window.rivet.receive({ type: 'progress', event: { step: 'download', status: 'progress', pct: 42, msg: 'Downloading packages… 42%' } });
     check(dl().state === 'active' && /42%/.test(dl().detail), 'the download is at 42 %');
     await until(() => dl().state === 'done', 'the next step has begun', 15000);
-    await sleep(1200);
+    await QA.settled(() => txt('.steps'));
     check(!/42/.test(txt('.steps') || txt('main')), 'a finished Download does not read 42 %: "' + dl().detail + '"');
-    for (let i = 0; i < 4; i++) { await press('#theme-btn'); await header('switched while it runs, ' + (i + 1)); }
+    for (let i = 0; i < 4; i++) { const was = theme(); await press('#theme-btn'); await until(() => theme() !== was, ''); await header('switched while it runs, ' + (i + 1)); }
     await shot('small-running');
     await until(() => st().ewRuns[BREW] && st().ewRuns[SAMBA], 'the rows run', 30000);
     const waiting = 'Not yet: Other software is still updating. Restart when it finishes.';
     while (!(st().run && st().run.phase === 'over')) { window.rivet.receive({ type: 'error', msg: waiting }); await sleep(300); }
-    await sleep(150);
+    await QA.settled(() => txt('.toast'), 200);
     check(!/still updating/.test(txt('.toast') || ''), 'all is over: nothing says that something is still updating' + (q('.toast') ? ': ' + txt('.toast') : ''));
     check(st().view === 'done' && txt('main h1') === 'All done', 'the title: ' + txt('main h1'));
     await shot('small-result');

@@ -27,7 +27,9 @@ RIVET_FAKE_SCENARIO=lanes (2026-12-30): machines-apply and haos in one state.jso
 """
 import json, os, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
-time.sleep(float(os.environ.get("QA_COLLECT_S") or 1.5))
+_end = time.time() + float(os.environ.get("QA_COLLECT_S") or 1.5)      # e2e window-result: long, until its script has seen enough
+while time.time() < _end and not os.path.exists(os.path.join(os.environ.get("RIVET_STATE_DIR") or "/nonexistent", "collect-enough")):
+    time.sleep(min(0.1, max(0, _end - time.time())))
 doc = json.load(open(os.path.join(here, "..", "ui", "sample-state.json")))
 doc["status"] = "ok"
 p = os.path.join(os.environ.get("RIVET_STATE_DIR") or os.path.expanduser("~/.local/state/rivet"), "state.json")

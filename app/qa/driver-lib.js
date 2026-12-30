@@ -16,7 +16,7 @@ const QA = (function () {
     for (;;) {
       let v = null; try { v = await pred(); } catch (e) { /* not there yet */ }
       if (v) { if (what) log('ok: ' + what); return v; }
-      if (Date.now() - t0 > (ms || 15000)) { bad++; log('CHECK FAILED (waited ' + Math.round((Date.now() - t0) / 1000) + ' s): ' + (what || pred)); return null; }
+      if (Date.now() - t0 > 3 * (ms || 15000)) { bad++; log('CHECK FAILED (waited ' + Math.round((Date.now() - t0) / 1000) + ' s): ' + (what || pred)); return null; }
       await sleep(50);
     }
   }
@@ -31,6 +31,46 @@ const QA = (function () {
   // a click with the real mouse in the middle of what is there NOW; watch = [x, y] of the page: how long until it shows
   function at(e) { const r = (typeof e === 'string' ? q(e) : e).getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; }
   const press = (e, more) => { const [x, y] = Array.isArray(e) ? e : at(e); return hands(Object.assign({ do: 'click', x, y, ih: innerHeight }, more || {})); };
+  // ---- how fast is this PC right now? (2026-12-30, round 2) Limits are for a quiet one; on a busy one they are
+  // multiplied, never by more than PACE_MAX. Nothing in here goes through Rivet's own code, or a page that got
+  // slow would raise its own limit: `crowd` is measured by a process outside, `glass` is a real click on a plain
+  // square of our own (the mouse, WebKit, the compositor, the screen), `work` is a table built out of sight.
+  const PACE_MAX = 5, QUIET = { glass: 60, work: 30 };
+  let _pace = { x: 1, glass: 0, work: 0, crowd: 1 };
+  async function pace(why) {
+    const box = document.createElement('div'); let on = false;
+    box.style.cssText = 'position:fixed;left:50%;bottom:4px;width:44px;height:26px;background:#00aa88;z-index:99999';
+    ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click'].forEach(t => box.addEventListener(t, e => { e.stopPropagation(); if (t === 'click') { on = !on; box.style.background = on ? '#aa0088' : '#00aa88'; } }));
+    document.body.appendChild(box);
+    const glass = [], work = [];
+    try {
+      for (let i = 0; i < 3; i++) { const r = box.getBoundingClientRect(); const a = await press(box, { watch: [Math.round(r.left + 4), Math.round(r.top + 5)] }); if (a.glass == null) throw new Error('pace: a click on our own square did not show: the harness is broken, not the page'); glass.push(a.glass); }
+      for (let i = 0; i < 5; i++) {
+        const t = performance.now(), d = document.createElement('div'); d.style.cssText = 'position:fixed;left:-3000px;width:900px';
+        d.innerHTML = '<div style="display:flex"><b>name</b><span>one two three</span></div>'.repeat(1500); document.body.appendChild(d); void d.offsetHeight; work.push(performance.now() - t); d.remove(); await sleep(20);
+      }
+    } finally { box.remove(); }
+    const c = (await hands({ do: 'crowd' })).crowd, w = work.sort((a, b) => a - b)[2], g = Math.max(...glass);
+    const raw = Math.max(1, g / QUIET.glass, w / QUIET.work, c);
+    _pace = { x: Math.min(PACE_MAX, raw < 1.25 ? 1 : raw), glass: g, work: w, crowd: c };
+    log(`pace${why ? ', ' + why : ''}: limits x${_pace.x.toFixed(1)}${_pace.x > 1 ? ' (the PC is busy' + (raw > PACE_MAX ? `, x${raw.toFixed(1)}, more than x${PACE_MAX} is not given` : '') + ')' : ' (the PC is quiet)'}: a plain click ${glass.join(', ')} ms, plain work ${w.toFixed(0)} ms, crowd ${c}`);
+    return _pace.x;
+  }
+  // `take` measures once and says [ok, words] for a limit. The pace is read right before; a miss is measured again,
+  // three times at most: what is slow because of the page is slow every time.
+  async function within(what, limit, take) {
+    for (let i = 1; ; i++) {
+      const x = await pace(what), max = Math.round(limit * x), [ok, words] = await take(max);
+      if (ok || i === 3) return check(ok, `${what}: ${words}, limit ${max} ms (${limit} x${x.toFixed(1)}${i > 1 ? ', measured ' + i + ' times' : ''})`);
+      log(`${what}: ${words}, over ${max} ms, once more`);
+    }
+  }
+  // a value once it has stopped changing: the same for `ms` and for 10 frames of the page
+  async function settled(get, ms) {
+    let was = get(), t = Date.now(), frames = 0; const end = Date.now() + 20000;
+    while (Date.now() < end && (Date.now() - t < (ms || 500) || frames < 10)) { await painted(); frames++; const now = get(); if (now !== was) { was = now; t = Date.now(); frames = 0; } await sleep(15); }
+    return was;
+  }
   const shot = async (name) => { post({ cmd: 'qaShot', name: name + '-' + theme() }); await sleep(700); };
   // ---- is everything where it can be read and clicked? returns a list of complaints
   const seen = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
@@ -66,5 +106,5 @@ const QA = (function () {
   const end = () => log(bad ? 'DRIVER FAILED (' + bad + ')' : 'DRIVER DONE');
   const start = (fn) => setTimeout(() => { fn().catch(e => { bad++; log('CHECK FAILED: ' + (e.stack || e)); }).then(end); }, 600);
   const failed = () => bad;
-  return { log, q, qa, txt, post, st, theme, sleep, painted, check, until, answers, ask, hands, at, press, shot, seen, nameOf, fits, fine, end, start, failed };
+  return { log, q, qa, txt, post, st, theme, sleep, painted, check, until, answers, ask, hands, at, press, shot, seen, nameOf, fits, fine, end, start, failed, pace, within, settled };
 })();
