@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 764 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 811 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -140,8 +140,8 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
 - Home Assistant OS, the supervisor, device firmware (2026-12-29, `backend/ha_system.py`): Install in HA and a
   checkbox wherever the entity has the INSTALL feature (without it: Open). No question, not even for a major; the
   row's `reason` says what it costs. Judged only by the entity's `installed_version` read back once Home Assistant
-  is RUNNING. End of a batch: firmware, supervisor, core, OS (`Bridge.HA_LAST`, page `ewCoreLast`: keep both the
-  same). The supervisor's entity can lag 5 min behind, so do not shorten its wait. NOT proven on a real Home
+  is RUNNING. End of a batch: firmware, supervisor, core, OS (`lanes.HA_LAST`, the only
+  copy). The supervisor's entity can lag 5 min behind, so do not shorten its wait. NOT proven on a real Home
   Assistant. QA: `FakeHA(story, kind="os")`, `test_ha_system`, selftest "HA core", e2e `other-haos`.
 - A newer Fedora (`backend/release.py`) is one unticked dnf row; rivet-apply only
   downloads it, last; `--release-reboot` is the one command that restarts the machine.
@@ -169,8 +169,8 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   dpkg consistent, no newly failed unit): a problem makes the row "Updated, but
   ..." in yellow and nothing is repaired or rolled back. `"hold_when_unwell": true` refuses while
   health.json lists a check or the last state.json is an error. Machine rows with Update can be ticked for
-  Update now (2026-12-29, gone for two days in r): after the local rows, before HA core, `--confirmed` for a yellow
-  one because the tick was the consent; `machinePassword` asks once per machine before anything runs. Never in the safe set.
+  Update now (2026-12-29, gone for two days in r): side by side with the rest, `--confirmed` for a yellow
+  one because the tick was the consent; the bridge asks each machine's password once before anything runs. Never in the safe set.
   QA: `fake_ssh.py` stories (`FAKE_SSH_BREW` / `_APT` / `_AFTER`), selftest "other machines",
   e2e `other-machines-apply`.
 - Tailscale on a Mac (2026-12-27 f, `backend/machines_tailscale.py`): no row while the app updates
@@ -268,4 +268,13 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   (`_local_ask`), never by the tick; only Continue becomes `--confirmed`. Local rows run last in a batch. The scripts
   themselves are private and never go in this repo.
   QA: `backend/fixtures/local-action.sh` (one story per run), selftest "local actions", e2e `other-local`.
+- Side by side (2026-12-30, `backend/lanes.py` = the plan, the run engine in `Bridge`, CONTRACT.md top): Update now runs
+  one lane for this PC, one per machine, one for Home Assistant, then the owner's scripts; one `rivet-apply` process at
+  a time in each. The bridge owns the run and the page only paints `run` messages, so never drive a next step from
+  the page, and never keep something only the page knows. A new kind of row gets its lane in `lanes.lane_of`; anything
+  that must wait for everything asks `Bridge.busy`. Anything two processes may write goes inside `common.state_lock()`
+  (not re-entrant). A failed system update holds this PC's rows and the scripts, not the other machines. "lane" is never
+  shown. NOT proven on real machines: a dnf run that updates ssh, NetworkManager or Python while another lane works.
+  QA: `test_lanes` (three writers at once), selftest `side_by_side`, e2e `other-lanes` (`qa/lanes-times.py` prints
+  both times; `kill -9` on the page half way).
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

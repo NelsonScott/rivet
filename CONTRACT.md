@@ -1,5 +1,39 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-30: side by side (`backend/lanes.py`, the run engine in `app/rivet_app.py`).** Why: a ticked
+> Update now did everything one after the other, although this PC, a Mac and Home Assistant do not touch each
+> other; and the page drove what came after the system update, so when it froze (Dec 29) the ticked rows never ran
+> and Restart now never showed.
+> - *Decision*: several `rivet-apply` processes started by the bridge, one at a time per place, not one that fans
+>   out. rivet-apply keeps one job, one output and one exit code, and nothing about its command line changed.
+> - *The lanes* (our word, never on the page): `pc` (the system update, then this PC's rows), `m:<machine>` one
+>   each, `ha` (its rows, the one restart for integrations, then `lanes.HA_LAST`: firmware, supervisor, core, OS),
+>   `local` (the owner's scripts, one at a time, each with its `before` question, when every other lane is over).
+>   Lanes run side by side; inside one, strictly in order. "Update the safe ones" stays one queue in the old order.
+> - *Start*: `apply {items, then: [ids]}` is the whole run; `then` = the ticked Other rows. Only rows ticked:
+>   `otherUpdateMany {ids, ticked: true}` as before. The bridge asks each machine's password first, one box at a
+>   time, before any process starts. No new question.
+> - *The run*: message `{"type": "run", "run": {id, phase: asking | running | over, ticked, items, ids, stop,
+>   restart: none | restart | release | blocked, started_at, lanes: [{id, kind: pc | machine | ha | local, label,
+>   ids, now, over, ran, refused, skipped, held, left, done}]}}` at every change. `now` is a row id, `_system` or
+>   `ha:_restart`. `runState {}` (and `ready`) sends it again with `replay: {system, log, other, rows}`, enough to
+>   paint a run from nothing. It is kept after the end until `runSeen {}`; `run: null` = there is none.
+> - *Events*: a row event of a run carries `lane` beside `event`. The `batch` event also carries `lanes`, `held`
+>   and `ticked`.
+> - *One lane failing* does not stop the others. A failed system update holds the rest of `pc` and `local`
+>   (`held`, still ticked); machines and Home Assistant go on (until today it held everything). `otherStop` ends
+>   every lane after its current row.
+> - *Restart*: Restart now, Restart Rivet (`restart_blocker`, `_restart_tick`) and the check afterwards wait for
+>   all lanes; the bridge refuses an early `restart` ("Not yet: ..."), whatever the page shows.
+> - *A page that dies* is loaded again (3 times a minute at most); a page that does not answer is started again when
+>   Rivet is opened again. A closed window comes back when a question waits. The run notices none of it.
+> - *Files*: with more than one lane, the `rivet-apply` processes of machines and Home Assistant get `RIVET_LANE` and write
+>   `apply-<lane>.log`; `apply.log` stays this PC's. Every patch of a shared file is read, changed and written
+>   inside `common.state_lock()`. All of a run's processes hold run_lock shared, so the routine stays out.
+> - It supersedes every "local rows, then machine rows, then core" and "nothing runs when the system update failed"
+>   below. `machinePassword` still works; the page no longer sends it.
+> QA: `test_lanes`, selftest `side_by_side`, e2e `other-lanes` (prints both times; the page is killed half way).
+>
 > **Changed 2026-12-29 b: a Flatpak ref that is installed twice.** Every Flatpak row now carries `scope`
 > ("user" | "system": the installation its update is for), not only the install rows. A ref with an update in
 > both installations is ONE row with `scopes: ["user", "system"]` and the sizes added (it was two rows with one
@@ -1215,7 +1249,7 @@ exit 2, nothing sent.
   itself not back = the same with `unreachable: true`, so a batch skips its remaining HA rows.
 - **One at a time.** It holds `ha-core-update.lock`, whose line now ends with what runs (`<pid> <time>
   <name>`); the refusal of other HA actions names it. Fix it on a failed run reads only (`state`, `logs`).
-- **Batch order** (`Bridge.HA_LAST`, page `ewCoreLast`): everything else, the one HA restart for
+- **Batch order** (`lanes.HA_LAST`, inside Home Assistant's lane): its other rows, the one HA restart for
   integrations, firmware, supervisor, core, OS.
 
 **Other machines** (2026-12-27, `backend/machines.py`; read-only). Why: the owner's laptop ran an
@@ -1550,8 +1584,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       `otherPassword {id}`: the same rivet-apply command again, plus `--password-stdin`. A write
       script that goes through `machines_apply.remote()` needs nothing else: `remote` checks the
       password and wraps the script when one is held.
-    - *Ticked for Update now.* `machinePassword {ids}` asks first, once per machine, before anything
-      starts, and ends with `{"type": "password", "ids"}`; then the run begins. **Skip** (or a
+    - *Ticked for Update now.* The bridge asks first, once per machine, before anything starts
+      (2026-12-30: part of the run, phase `asking`; `machinePassword {ids}` is the older way). **Skip** (or a
       password that was wrong twice) leaves out only the packages that need it; a row with nothing
       else ends `skipped` and stays ticked. Never part of "Update the safe ones".
     - Tailscale's "Turn on" (`turn_on`) never asks: it writes the user's own
@@ -2062,7 +2096,7 @@ nothing was changed.
 
 The UI is proto/a adapted. JS calls Python with
 `window.webkit.messageHandlers.rivet.postMessage(JSON.stringify({cmd, ...}))`; commands:
-`ready`, `refresh`, `apply {items:[ids]}`, `quitSteam`, `restart`, `openUrl {url}`, `setSetting {key,value}`,
+`ready`, `refresh`, `apply {items:[ids], then:[ids]}`, `runState {}`, `runSeen {}` (2026-12-30, see the top), `quitSteam`, `restart`, `openUrl {url}`, `setSetting {key,value}`,
 `copyText {text}` (2026-10-31: puts one line, <= 500 chars, on the GTK clipboard; Other software's Copy),
 `otherUpdate {id}` (2026-10-31 b: one `rivet-apply --other-update ID`; refused with a synthetic
 `done` while anything else runs; sets `applying` while it runs; events reach the UI as
@@ -2102,7 +2136,7 @@ what happened, reboot verdict, actions, fix card with the exact commands, risk a
 evidence under Show details), then **Run the fix** → streamed → Fixed / The fix did not work.
 Python pushes to JS by evaluating `window.rivet.receive(<json>)` with messages:
 `{"type":"state", "state": <state.json>}`, `{"type":"progress", "event": <apply event>}`,
-`{"type":"settings", "settings": {...}}`, `{"type":"error", "msg"}`.
+`{"type":"settings", "settings": {...}}`, `{"type":"error", "msg"}`, `{"type":"run", "run", "replay"?}` (2026-12-30).
 `quitSteam` (amended 2026-11-10): `flatpak kill com.valvesoftware.Steam`, then the Steam-only
 re-check with `--wait-gone 5` (see "Steam-only re-check"); no collector run, no `checking` state,
 so the UI stays on the list. Its result reaches the page as a normal `state` push (when state.json
