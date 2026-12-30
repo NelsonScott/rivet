@@ -24,7 +24,7 @@
 
   // a page that was loaded in the middle of a run gets it within the first second
   setTimeout(() => {
-    if (st().run) second(); else first();
+    if (SCENARIO === 'other-lanes-after') after(); else if (st().run) second(); else first();
     const timer = setInterval(() => {
       if (Date.now() - t0 > 70000) { clearInterval(timer); log('DRIVER TIMEOUT at: ' + ((steps[0] || [])[2] || 'a step')); return; }
       if (wait-- > 0) return;
@@ -37,6 +37,32 @@
       wait = s[1];
     }, 100);
   }, 600);
+
+  // 2026-12-30 b: tailscale is in the system update: the others wait, their card and its details say so
+  function after() {
+    const ids = [BREW, SAMBA], why = 'This starts when the system updates are over: they replace tailscale, which restarts the connection other machines can be reached over.';
+    until(() => q(`.ew-row[data-id="${BREW}"]`) && q('.row > .cb[data-id="dnf:tailscale"], .row[data-id="dnf:tailscale"] .cb'), 'the list is up');
+    then(() => {
+      st().selected.clear();
+      q('.row > .cb[data-id="dnf:tailscale"], .row[data-id="dnf:tailscale"] .cb').click();
+      ids.forEach(id => q(`.ew-row[data-id="${id}"] .cb[data-action="ew-tick"]`).click());
+    });
+    then(() => { check(st().selected.size === 1 && st().ewTicked.size === 2, 'tailscale, the Mac and Home Assistant are ticked'); q('[data-action="update-now"]').click(); });
+    until(() => st().run && st().run.phase === 'running' && q('.ew-then'), 'the system update runs');
+    then(() => {}, 12);
+    then(() => {
+      words();
+      check(!st().ewRuns[BREW] && !st().ewRuns[SAMBA] && ids.every(id => said(id) === 'Waiting for the system updates'), 'both rows wait for the system updates');
+      check(/^Updating this PC( ·|$)/.test(txt('#brand-sub')), 'the line at the top names only this PC: ' + txt('#brand-sub'));
+      q(`.ew-then .ew-row[data-id="${BREW}"]`).click();
+    });
+    then(() => { check(txt('.ew-then .ew-waits') === why, 'and the details say why: ' + txt('.ew-then .ew-waits')); q('.ew-then .ew-waits').scrollIntoView({ block: 'center' }); noJargon(); });
+    then(() => post({ cmd: 'qaShot', name: 'lanes-after-' + theme() }), 5);
+    then(() => q('#theme-btn').click(), 4);
+    then(() => post({ cmd: 'qaShot', name: 'lanes-after-' + theme() }), 5);
+    until(() => st().ewRuns[BREW] && st().ewRuns[SAMBA], 'the system update is over: both start', () => check(st().view === 'done', 'and not a moment earlier'));
+    until(() => st().run && st().run.phase === 'over', 'everything is over', () => check(ids.every(id => (st().ewRuns[id] || {}).ok === true) && !q('.ew-waits'), 'both are done, nothing waits any more'));
+  }
 
   function first() {
     let paints = 0, count = null;

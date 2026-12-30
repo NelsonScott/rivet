@@ -1253,7 +1253,7 @@
           check(/^Updating 1 of 1/.test(txt('.ew-then [data-place="pc"] .ew-bulk-run')) && qa('.ew-then [data-action="ew-bulk-stop"]').length === 1, 'This PC\'s card says Updating 1 of 1, and there is one Stop');
           check(qa('.ew-then .ew-row').map(r => r.dataset.id).join() === ids.join(), 'it lists exactly the ticked rows, in order');
           check(heroBtns().length > 0 && heroBtns().every(b => b.disabled && /still updating/.test(b.title)), 'Done / Restart now are disabled with the reason meanwhile');
-          check(txt('.then-note') === 'The buttons below work when this PC is finished.', 'and a line says what for: ' + txt('.then-note'));
+          check(/^The buttons below work when this PC (is|and Home Assistant are) finished\.$/.test(txt('.then-note')), 'and a line says what for: ' + txt('.then-note'));
           shot(SC + '-running-' + theme());
         });
         until(() => st().apply && st().apply.thenState === 'done', 'the ticked rows finish', () => {

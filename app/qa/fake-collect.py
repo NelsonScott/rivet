@@ -141,6 +141,14 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("hacore", "hacore-none"):
     elsewhere.decide_action(row)
     srv.stop()
 
+if os.environ.get("QA_LANES_TAILSCALE"):
+    # 2026-12-30 b, e2e other-lanes-after: a system update that restarts what the other machines are reached over
+    dnf = next(g for g in doc["groups"] if g["id"] == "dnf")
+    dnf["items"].insert(0, dict(next(i for i in dnf["items"] if i["name"] == "openssl"), id="dnf:tailscale", name="tailscale", display_name="tailscale",
+                                ref="tailscale-1.92.0-1.x86_64", to="1.92.0-1", verdict="Restarts the VPN.", badge=None, risk="yellow", advisory=None))
+    dnf["items"][0]["from"] = "1.90.8-1"
+    doc["summary"]["total"] += 1
+
 if os.environ.get("RIVET_FAKE_SCENARIO") in ("haos", "lanes"):
     # 2026-12-29: the Home Assistant OS row as the REAL collect_ha makes it from a fake Home Assistant
     backend = os.path.join(here, "..", "..", "backend")

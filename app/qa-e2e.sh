@@ -61,10 +61,10 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-lanes-after other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam newer held other-lanes other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real steam newer held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
   [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
@@ -331,6 +331,12 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     # ha_system.py, both against a fake_ha.py on 127.0.0.1 whose "VM" reboots.
     DRIVER=$HERE/qa/driver-other.js; LIMIT=130; APPLY_SC=haos
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=haos \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
+  fi
+  if [ "$SC" = other-lanes-after ]; then
+    # 2026-12-30 b: tailscale is in the system update, so the Mac and Home Assistant wait for its end (lanes.SHAKES)
+    DRIVER=$HERE/qa/driver-lanes.js; LIMIT=90; APPLY_SC=lanes; ENVX="QA_LANES_SYS=0.7 QA_LANES_SSH_SLOW=0.2 QA_LANES_TAILSCALE=1"
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=lanes QA_LANES_TAILSCALE=1 \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
   if [ "$SC" = other-lanes ]; then
@@ -656,6 +662,12 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     for n in 1 2; do
       python3 -c "import json,sys; r=[p for m,p in json.load(open(sys.argv[1])) if m=='POST']; print('$SC: run $n, fake HA got POSTs:', r); sys.exit(r != ['/api/config/core/check_config','/api/services/update/install'])" "$QAHOME/.local/state/rivet/fake-ha-requests-$n.json" || EXTRA=bad
     done
+  fi
+  if [ "$SC" = other-lanes-after ]; then
+    awk '{ s[$3]=$1; e[$3]=$2; n[$3]++ } END { m="machine:laptop:brew"; h="ha:update.samba_share_update"
+        printf "other-lanes-after: the system update ended, then after %.1f s the MacBook and after %.1f s Home Assistant began\n", s[m]-e["system"], s[h]-e["system"]
+        exit !(n["system"]==1 && n[m]==1 && n[h]==1 && s[m]>=e["system"] && s[h]>=e["system"] && s[m]<e[h] && s[h]<e[m]) }' \
+      "$QAHOME/.local/state/rivet/lanes-times.log" || EXTRA=bad
   fi
   if [ "$SC" = other-lanes ]; then
     n=$(grep -c "the page's process ended .*loading it again" "$LOG")

@@ -463,7 +463,7 @@ def simple():
         ]
     for e in evs:
         print(json.dumps(e) if isinstance(e, dict) else e, flush=True)
-        time.sleep(1.2 if scenario == "lanes" else 0.15)
+        time.sleep(float(os.environ.get("QA_LANES_SYS", "1.2")) if scenario == "lanes" else 0.15)
     return 3 if scenario == "crash" else 1 if scenario == "kmodfail" else 0
 
 
