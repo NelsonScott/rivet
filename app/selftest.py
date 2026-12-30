@@ -311,13 +311,7 @@ def machine_password(rows, core, mapt):
     os.environ["RIVET_APPLY_CMD"] = keep
 
 
-def side_by_side(rows, core, mbrew, mapt):
-    """2026-12-30, CONTRACT.md "Side by side": one run made of lanes, and the bridge owns all of it."""
-    print("\nside by side: this PC, each machine and Home Assistant at once; the bridge owns the run:")
-    say = os.path.join(TMP, "lanes-calls.log")
-    fake = os.path.join(TMP, "fake-lanes.py")
-    with open(fake, "w") as fh:
-        fh.write('''#!/usr/bin/python3
+FAKE_LANES = '''#!/usr/bin/python3
 import json, os, sys, time
 a = sys.argv[1:]
 rid = "system" if a[0] == "--plan" else a[1]
@@ -327,6 +321,10 @@ def note(what):
     os.close(fd)
 def ev(**k):
     print(json.dumps(k), flush=True)
+if a[0] == "--check-password":
+    sys.stdin.readline()
+    ev(step="done", status="ok", summary="ok", other={"password": "ok"})
+    sys.exit(0)
 note("start")
 fail = rid in os.environ.get("LANES_FAIL", "").split(",")
 if rid == "system":
@@ -346,9 +344,122 @@ elif a[0] == "--ha-restart":
     ev(step="done", status="ok", summary="Restarted.", other={"id": rid, "result": "restarted", "items": []})
 else:
     ev(step="done", status="fail" if fail else "ok", summary=rid + (" failed" if fail else " updated"),
-       other={"id": rid, "result": "failed" if fail else "updated", "item": None, "restart_pending": rid.endswith("integ")})
+       other={"id": rid, "result": "failed" if fail else "updated", "item": None, "restart_pending": rid.endswith("integ"),
+              "needs_password": rid in os.environ.get("LANES_PW", "").split(",")})
 sys.exit(1 if fail else 0)
-''')
+'''
+
+
+def never_stuck():
+    """2026-12-30 b, the review of side by side: whatever goes wrong, a run ends, says so, and the next one works."""
+    print("\nside by side, when Rivet itself trips:")
+    say, hold, fake = (os.path.join(TMP, n) for n in ("stuck-calls.log", "stuck-hold", "fake-stuck.py"))
+    os.makedirs(hold, exist_ok=True)
+    with open(fake, "w") as fh:
+        fh.write(FAKE_LANES)
+    os.chmod(fake, 0o755)
+    keep = {k: os.environ.get(k) for k in ("RIVET_APPLY_CMD", "LANES_LOG", "LANES_HOLD", "LANES_S", "LANES_FAIL", "LANES_PW", "RIVET_COLLECT_CMD")}
+    os.environ.update(RIVET_APPLY_CMD=fake, LANES_LOG=say, LANES_HOLD=hold, LANES_S="0.2", LANES_FAIL="", LANES_PW="", RIVET_COLLECT_CMD="/bin/true")
+
+    def row(rid, **k):
+        return dict({"id": rid, "source": rid.split(":")[0], "name": rid.split(":")[-1], "status": "ok", "action": "update", "severity": "patch"}, **k)
+    npm, npm2 = row("npm:a"), row("npm:b")
+    mac = row("machine:laptop:brew", machine="laptop", machine_label="MacBook", confirm=True, password={"names": ["x"], "only": True})
+    addon = row("ha:update.addon", action="ha_install", kind="addon")
+
+    def state(*items, **k):
+        U.write_json_atomic(U.STATE_FILE, dict({"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0}, "elsewhere": {"items": list(items)}}, **k))
+
+    asked = []
+
+    class Box:
+        def __init__(self, spec, answer):
+            asked.append(spec["label"])
+            GLib.idle_add(lambda: (answer("ok", "CANARY"), False)[1])
+
+        def busy(self, _t):
+            pass
+
+        def close(self):
+            pass
+
+    def begin():
+        open(say, "w").close()
+        got = []
+        b = U.Bridge(got.append)
+        b.ask_password = Box
+        return b, got
+    go = lambda b, **k: b.handle(json.dumps(k))
+    started = lambda: [ln.split(" ")[2] for ln in open(say).read().splitlines() if ln.split(" ")[1] == "start"]
+    errors = lambda got: [m["msg"] for m in got if m.get("type") == "error"]
+    done = lambda got, rid: [m["event"] for m in got if m.get("type") == "other" and m["event"].get("step") == "done" and m["event"].get("other_id") == rid]
+    batch = lambda got: next((m["event"]["batch"] for m in got if m.get("type") == "other" and m["event"].get("step") == "batch"), None)
+    quiet = lambda b: wait_for(lambda: b._collect_proc is None and not b._procs and not b.busy, 6000)
+    state(npm, npm2, mac, addon)
+
+    # 1. the plan file cannot be written (a full /tmp)
+    real = U.write_json_atomic
+
+    def full(path, obj):
+        if "rivet-plan" in path:
+            raise OSError(28, "No space left on device")
+        return real(path, obj)
+    for what, then in (("no password asked", [npm["id"]]), ("after a password box", [mac["id"], npm["id"]])):
+        b, got = begin()
+        U.write_json_atomic = full
+        go(b, cmd="apply", items=["dnf:nano"], then=then)
+        wait_for(lambda: errors(got), 4000)
+        U.write_json_atomic = real
+        check(b._run is None and not b.busy and b._pw is None and b.restart_blocker() is None and started() == [],
+              "the plan cannot be written, %s: no run, no password kept, nothing started" % what)
+        check(errors(got) == ["The updates could not start: No space left on device. Nothing was changed."]
+              and [m.get("run", 0) for m in got if m.get("type") == "run"][-1] is None, "and the page gets one sentence (%s)" % errors(got))
+        got.clear()
+        go(b, cmd="apply", items=["dnf:nano"], then=[npm["id"]])
+        wait_for(lambda: batch(got), 6000)
+        check(started() == ["system", npm["id"]], "there is space again: the next Update now works (%s)" % started())
+        quiet(b)
+    # ... and anything else before the first process
+    b, got = begin()
+    plan, U.LANES.plan = U.LANES.plan, lambda *a, **k: 1 / 0
+    go(b, cmd="otherUpdateMany", ids=[mac["id"]], ticked=True)
+    wait_for(lambda: errors(got), 4000)
+    U.LANES.plan = plan
+    check(b._run is None and b._pw is None and len(errors(got)) == 1 and "could not start" in errors(got)[0], "a bug while planning, after the password: the same")
+
+    # 3. an exception between two rows
+    b, got = begin()
+    spawn = b._other_spawn
+
+    def trips(msg, flag, **k):
+        if msg["id"] == npm["id"]:
+            raise RuntimeError("boom")
+        return spawn(msg, flag, **k)
+    b._other_spawn = trips
+    go(b, cmd="apply", items=["dnf:nano"], then=[npm["id"], npm2["id"], addon["id"]])
+    wait_for(lambda: batch(got), 6000)
+    check(b._run is None and b._last_run["restart"] == "restart" and sorted(started()) == sorted(["system", npm2["id"], addon["id"]]),
+          "a row Rivet trips over: the rest of its place and the others run, the run ends and the restart is offered")
+    check([e["other"]["result"] for e in done(got, npm["id"])] == ["failed"] and "error of its own (boom)" in done(got, npm["id"])[0]["summary"], "and that row says so")
+    quiet(b)
+    b, got = begin()
+    b._row = lambda rid: 1 / 0
+    b._password_need = lambda it: None
+    b._run_begin([], [npm["id"], npm2["id"]], False)
+    wait_for(lambda: batch(got), 4000)
+    check(b._run is None and not b.busy and len(done(got, npm["id"]) + done(got, npm2["id"])) == 2, "one that hits every row: each says so, and it still ends")
+    # @@MORE@@
+    for k, v in keep.items():
+        os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
+def side_by_side(rows, core, mbrew, mapt):
+    """2026-12-30, CONTRACT.md "Side by side": one run made of lanes, and the bridge owns all of it."""
+    print("\nside by side: this PC, each machine and Home Assistant at once; the bridge owns the run:")
+    say = os.path.join(TMP, "lanes-calls.log")
+    fake = os.path.join(TMP, "fake-lanes.py")
+    with open(fake, "w") as fh:
+        fh.write(FAKE_LANES)
     os.chmod(fake, 0o755)
     hold = os.path.join(TMP, "lanes-hold")
     os.makedirs(hold, exist_ok=True)
@@ -1554,6 +1665,7 @@ def run():
     check(calls == ["--other-remove machine:laptop:brew --package cask:rar --confirmed"],
           "Remove on another machine: one named package, and only a well-formed name is passed on (%s)" % calls)
     machine_password(rows, core, mapt)
+    never_stuck()
     machine_answers()
     side_by_side(rows, core, mbrew, mapt)
     del os.environ["RIVET_COLLECT_CMD"]

@@ -1753,7 +1753,12 @@ class Bridge:
         log("local action %s: %s" % (a["id"], "continue" if go else "not now"))
         at = a["at"]
         if go:
-            started = self._other_spawn({"id": a["id"], "confirmed": True}, "--other-update", at=at)
+            try:
+                started = self._other_spawn({"id": a["id"], "confirmed": True}, "--other-update", at=at)
+            except Exception as exc:         # the run goes on without it
+                log("local action:\n" + traceback.format_exc())
+                started = False
+                self._other_push_done(a["id"], "Not run: Rivet hit an error of its own (%s)." % exc, clear=False, at=at)
         else:
             started = False
             self._other_push_done(a["id"], "Not now: nothing was started.", clear=False,
@@ -1928,7 +1933,10 @@ class Bridge:
             self._pw[mid] = pw if result == "ok" else None
             if result == "failed" and why:
                 self._pw_why[mid] = why
-            self._ask_many(ids, then)
+            try:
+                self._ask_many(ids, then)
+            except Exception as exc:         # called back from the box: nobody above would say it
+                self._run_failed_to_start(exc)
         self._ask(t["rid"], {"label": t["label"], "names": t["names"], "row": "", "rest": False, "batch": True}, done)
 
     def _pw_tick(self):
@@ -2182,7 +2190,10 @@ class Bridge:
                "system": {"steps": {}, "log": [], "done": None}, "started_at": datetime.now().astimezone().isoformat(timespec="seconds")}
         self._run, self._last_run = run, None
         # everything that needs the person comes first: each machine's password, one box after the other
-        self._ask_many(ids if ticked else [], lambda: self._run_start(run))
+        try:
+            self._ask_many(ids if ticked else [], lambda: self._run_start(run))
+        except Exception as exc:
+            self._run_failed_to_start(exc)
         if self._run is run and run["phase"] == "asking":
             self._push_run()
 
@@ -2191,6 +2202,36 @@ class Bridge:
         return {i.get("id"): i for i in ((doc.get("elsewhere") or {}).get("items") or []) if isinstance(i, dict)}
 
     def _run_start(self, run):
+        """Everything up to the first process: a failure in here ends the run, whatever it is (2026-12-30 b:
+        a full /tmp left it "running" with nothing in it, and the typed password in memory)."""
+        self._sys_proc = None
+        try:
+            if not self._run_plan(run):
+                return                      # _system_spawn has said why, and dropped it
+        except Exception as exc:
+            if self._sys_proc is None:
+                self._run_failed_to_start(exc)
+                return
+            log("run start:\n" + traceback.format_exc())      # rivet-apply is running: its end is the run's
+        self._notify_busy()
+        self._push_run()
+        for lane in run["lanes"]:
+            for rid in lane["refused"]:
+                self._other_push_done(rid, ("Not run: %s cannot be updated from Rivet now (or is gone)." if run["ticked"] else
+                                            "Not part of a bulk update: %s needs its own click (or is gone).")
+                                      % ((run["rows"].get(rid) or {}).get("name") or rid), result="refused", clear=False, at=(run, lane))
+        for lane in run["lanes"]:
+            if lane["kind"] != "local" and not lane["now"]:
+                self._lane_next(run, lane)
+        self._run_check(run)
+
+    def _run_failed_to_start(self, exc):
+        log("the run could not start:\n" + traceback.format_exc())
+        self._asking = False
+        self._run_drop("The updates could not start: %s. Nothing was changed." % (
+            getattr(exc, "strerror", None) or getattr(exc, "message", None) or str(exc) or type(exc).__name__).rstrip("."))
+
+    def _run_plan(self, run):
         rows = self._rows()
         run["rows"] = {rid: rows.get(rid) for rid in run["ids"]}
         run["lanes"] = LANES.plan(rows, run["ids"], system=bool(run["items"]), one=not run["ticked"],
@@ -2203,23 +2244,13 @@ class Bridge:
             pc["queue"].remove(LANES.SYSTEM)
             pc["now"] = LANES.SYSTEM
             if not self._system_spawn(run["items"]):
-                return
+                return False
         if run["ids"]:
             log("other update many%s: %d to run, %d refused" % (
                 " (ticked)" if run["ticked"] else "", sum(len(x["queue"]) for x in run["lanes"]), sum(len(x["refused"]) for x in run["lanes"])))
             log("run %d: %s" % (run["id"], " | ".join("%s: %s" % (x["id"], ", ".join(
                 (["the system update"] if x["now"] else []) + x["queue"]) or "nothing") for x in run["lanes"])))
-        self._notify_busy()
-        self._push_run()
-        for lane in run["lanes"]:
-            for rid in lane["refused"]:
-                self._other_push_done(rid, ("Not run: %s cannot be updated from Rivet now (or is gone)." if run["ticked"] else
-                                            "Not part of a bulk update: %s needs its own click (or is gone).")
-                                      % ((rows.get(rid) or {}).get("name") or rid), result="refused", clear=False, at=(run, lane))
-        for lane in run["lanes"]:
-            if lane["kind"] != "local" and not lane["now"]:
-                self._lane_next(run, lane)
-        self._run_check(run)
+        return True
 
     def _run_drop(self, why):
         """The system update could not even be started: nothing ran, so there is no run and the ticks stay."""
@@ -2246,9 +2277,41 @@ class Bridge:
                                               "msg": None, "log": None, "batch": b}})
 
     def _lane_next(self, run, lane):
-        """Start what is next in this lane; with nothing left the lane is over."""
+        """Start what is next in this lane. A bug on the way ends that row, not the run (2026-12-30 b): it
+        mostly runs from an idle callback, where an exception is printed and the lane would never end."""
+        try:
+            return self._lane_step(run, lane)
+        except Exception as exc:
+            log("run %d, %s:\n%s" % (run["id"], lane["id"], traceback.format_exc()))
+            if self._run is not run or lane["over"]:
+                return False
+            rid, lane["at"], lane["now"] = lane.get("at"), None, None
+            if self._local_ask and (self._local_ask["at"] or (None, None))[1] is lane:
+                self._local_ask = None
+            if rid is None:                  # not about one row: nothing more here can be trusted to start
+                left, lane["queue"] = lane["queue"], []
+                log("run %d, %s: giving up on %s" % (run["id"], lane["id"], ", ".join(left) or "nothing"))
+            else:
+                left = [rid]
+            for x in left:
+                if x not in lane["ran"]:
+                    lane["ran"].append(x)
+                try:
+                    self._other_push_done(x, "Not updated: Rivet hit an error of its own (%s). Try it again on its own row."
+                                          % (str(exc) or type(exc).__name__), clear=False, at=(run, lane))
+                except Exception:
+                    log("telling the page:\n" + traceback.format_exc())
+            if rid is None:
+                self._lane_over(run, lane)
+            else:
+                GLib.idle_add(self._lane_next, run, lane)
+            return False
+
+    def _lane_step(self, run, lane):
+        """With nothing left the lane is over."""
         if self._run is not run or lane["over"] or lane["now"]:
             return False
+        lane["at"] = None
         queue, at = lane["queue"], (run, lane)
         while True:
             ends = run["stop"] or not queue
@@ -2264,7 +2327,7 @@ class Bridge:
             if ends:
                 self._lane_over(run, lane)
                 return False
-            rid = queue.pop(0)
+            rid = lane["at"] = queue.pop(0)
             if lane["ha_down"] and rid.startswith("ha:"):
                 # CONTRACT "Update the safe ones" (2026-11-01 abuse pass): a failed row does not stop
                 # the rest, EXCEPT that once Home Assistant could not be reached its remaining rows are
@@ -2291,6 +2354,7 @@ class Bridge:
                 asks = self.is_core(planned) or (self.is_machine(planned) and planned.get("confirm") is True)
                 started = self._other_spawn({"id": rid, "confirmed": run["ticked"] and asks}, "--other-update", secret=secret, at=at)
             if started:
+                lane["at"] = None
                 self._push_run()
                 return False
             lane["now"] = None              # it never started: its done is already pushed, go on
@@ -2339,6 +2403,13 @@ class Bridge:
         self._run, self._last_run = None, run
         self._pw, self._pw_why = None, {}   # the run they were typed for is over
         self._push_run()
+        try:
+            self._run_told(run)
+        except Exception:                    # the run is over, whatever happens to the news of it
+            log("run end:\n" + traceback.format_exc())
+        self._notify_busy()
+
+    def _run_told(self, run):
         if run["ids"]:
             def every(key):
                 return [rid for x in run["lanes"] for rid in x[key]]
@@ -2349,7 +2420,6 @@ class Bridge:
         if run["refresh"]:
             # a check asked for while the ticked rows ran (the one after Update now) runs now
             GLib.idle_add(lambda: (self.cmd_refresh({}), False)[1])
-        self._notify_busy()
 
     # ---- what the page is told about it
     def _lane_view(self, run, x):
@@ -2359,6 +2429,12 @@ class Bridge:
                 "done": [rid for rid in x["ids"] if (run["events"].get(rid) or {}).get("done")]}
 
     def _push_run(self, replay=False):
+        try:
+            self._tell_run(replay)
+        except Exception:                    # telling the page never stops the run
+            log("run message:\n" + traceback.format_exc())
+
+    def _tell_run(self, replay):
         run = self._run or self._last_run
         if run is None:
             self.push({"type": "run", "run": None})

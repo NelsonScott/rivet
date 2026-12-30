@@ -57,6 +57,7 @@
     ewRemoveAsk: null,          // the row id whose Remove confirmation is on screen (otherRemove)
     ewRemovePkg: null,          // and, on another machine, the package it is about ("cask:rar")
     run: null,                  // 2026-12-30: the run as the bridge reports it, see onRun; the page only shows it
+    dropped: false,             // the run could not start: the next error is the reason, a line over the list
     starting: false,            // Update now was clicked and the bridge has not answered yet
     ewBatch: null,              // {ticked, ids, done, stopping, lanes}: the Other-software rows of a run in progress
     ewHaRestart: null,          // {phase, msg}: rivet-apply --ha-restart running (after an integration install)
@@ -133,9 +134,9 @@
     // "Update now" pre-sets the applying view before the app answers. If the answer is a
     // refusal (the bridge is busy: "Not now: another operation is still running"), there is
     // nothing to show on that screen: back to the list, with the message.
-    if (state.starting || runOn()) {           // nothing started, or something else went wrong while a run goes on
-      const presets = state.starting && state.view === 'applying' && state.apply && !state.apply.started;
-      state.starting = false;
+    if (state.starting || state.dropped || runOn()) {           // nothing started, or something else went wrong while a run goes on
+      const presets = (state.starting || state.dropped) && state.view === 'applying' && state.apply && !state.apply.started;
+      state.starting = false; state.dropped = false;
       if (!presets) { toast(msg, false, 7000); return; }
     }
     if (state.view === 'applying' && state.apply && !state.apply.started) {
@@ -395,7 +396,9 @@
   function onRun(msg) {
     const run = msg.run || null, rp = msg.replay || null, old = state.run;
     state.run = run;
-    if (!run) { state.ewBatch = null; render(); return; }       // it never started: the error that follows says why
+    if (!run) {                                                  // it never started: the error that follows says why
+      state.dropped = !!old; state.ewBatch = null; render(); return;     // (after a password box the list is on screen: it stays there)
+    }
     state.starting = false;
     if (run.phase === 'asking') { render(); return; }
     if (rp || !old || old.id !== run.id || old.phase === 'asking') beginRun(run, rp);
