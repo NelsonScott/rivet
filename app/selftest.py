@@ -1678,7 +1678,7 @@ def run():
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": tick, "ticked": True}))
     check(not oevs() and b._run is None, "while the system run is still exiting, nothing is refused or started yet")
     GLib.timeout_add(500, lambda: setattr(b, "applying", False) or False)
-    wait_for(lambda: b._run is not None, 4000)
+    wait_for(lambda: b._run is not None, 15000)     # 4 s was too short on a busy PC (2026-12-30: 1 run in 3 at load 29)
     b.handle(json.dumps({"cmd": "refresh"}))       # the post-apply re-check lands while the rows run
     check(b._run is not None and b._run["refresh"] and b._collect_proc is None
           and not any(m.get("type") == "state" for m in out), "a check asked for meanwhile is deferred (no stub, no collector)")
