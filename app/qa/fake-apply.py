@@ -214,6 +214,18 @@ if _mrow and _mrow[0].startswith("machine:"):
         env.update(FAKE_SSH_OLD="leftover,rar,only", FAKE_SSH_REMOVE="caskpassword")
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
 
+if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "other-local" \
+        and sys.argv[sys.argv.index("--other-update") + 1] == "ha:update.smart_plug_firmware":
+    # 2026-12-29: the REAL local_actions.run: the config, the script (fixtures/local-action.sh) and the version the
+    # fake plug is on ("world") are the ones qa/local_state.py wrote; Home Assistant is a small stand-in
+    sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "backend")]
+    import local_state
+    srv = local_state.fake_ha()
+    import rivet_apply
+    rc = rivet_apply.main(sys.argv[1:])
+    srv.shutdown()
+    sys.exit(rc)
+
 if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "other-hacs" \
         and sys.argv[sys.argv.index("--other-update") + 1] == "ha:update.alexa_media_player_update":
     # 2026-12-13: the REAL elsewhere_apply.run_ha against fake_ha.py's `hacs` story (HTTP 500 with
