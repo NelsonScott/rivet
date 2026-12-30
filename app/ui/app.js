@@ -62,6 +62,7 @@
     ewRestartAsk: null,         // the row id whose "Restart Home Assistant?" confirm is open
     ewTicked: new Set(),        // Other-software row ids ticked for Update now (2026-11-10): only a direct click ticks one
     ewTickedRun: null,          // the ids of a ticked run (otherUpdateMany ticked) until its batch event
+    localAsk: null,             // 2026-12-29: {id, name, text, label}: a local action waits for Continue / Not now
     mgChanged: new Set(),       // 2026-12-27 r: machine ids whose "What changed" is open
     mgKeeping: null,            // "<machine>|<package>": Keep it was clicked, the fresh state has not come yet
     mgRoutine: null,            // the machine id whose routine question was just answered, until the fresh state
@@ -112,6 +113,7 @@
       else if (msg.type === 'held') onHeld(msg.event);
       else if (msg.type === 'doctor') onDoctor(msg.mode, msg.event);
       else if (msg.type === 'other') onOther(msg.event);
+      else if (msg.type === 'local') onLocalAsk(msg.ask);
       else if (msg.type === 'caps') { state.caps = Object.assign({}, state.caps, msg.caps || {}); render(); }
       else if (msg.type === 'health') onHealth(msg);
       else if (msg.type === 'version') onVersion(msg);
@@ -658,7 +660,7 @@
     const html = (/^(updates|empty|error)$/.test(state.view) ? renderNewer() : '') + (state.view === 'updates' || state.view === 'empty' ? renderHealth() : '') + (VIEWS[state.view] || VIEWS.boot)();
     const overlay = (state.modal === 'settings' ? renderSettings() : state.modal === 'held-confirm' ? renderHeldConfirm()
       : state.modal === 'ew-bulk' ? renderEwBulkConfirm() : state.modal === 'ew-remove' ? renderEwRemoveConfirm() : '')
-      + (state.toast ? renderToast() : '');
+      + renderLocalAsk() + (state.toast ? renderToast() : '');
     const keep = SCROLLERS.map(sel => { const n = el.main.querySelector(sel); return n && n.scrollTop ? [sel, n.scrollTop] : null; }).filter(Boolean);
     const shown = new Set(entering().map(enterKey));
     renderHeader();
@@ -959,7 +961,7 @@
   function ewRunFailed(it) { return EW_FAILED.includes((it.last_run || {}).result) && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running'); }
   // a row of another machine (2026-12-27 i): only when the backend says so (`can_fix`: "steps" = Rivet
   // does it itself, "claude" = only Claude can look into it); a clean row has no button
-  function ewFixable(it) { return it.action === 'restart_update' || it.restarting || it.login ? false : it.source === 'machine' ? !!it.can_fix && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running') : ewRunFailed(it); }
+  function ewFixable(it) { return ewLocal(it) ? false : it.action === 'restart_update' || it.restarting || it.login ? false : it.source === 'machine' ? !!it.can_fix && !(state.ewRuns[it.id] && state.ewRuns[it.id].phase === 'running') : ewRunFailed(it); }
   function ewFixNeedsClaude(it) { return noClaude() && it.can_fix !== 'steps'; }
   function ewFixTitle(it) {
     if (it.source !== 'machine') return 'Claude looks into it (Home Assistant state and logs), retries once, restarts Home Assistant only if a restart is pending';
@@ -1058,8 +1060,33 @@
   // ever ticks one: only a click on its checkbox does, so a major version is never swept in.
   // HA core (2026-11-10) is tickable too, after its own confirmation (ew-tick opens it), and runs last.
   function ewTickable(it) {
+    if (ewLocal(it)) return true;      // 2026-12-29: your own script, firmware included
     // 2026-12-27 r: never a row of another machine (its own button is the one way to run it)
     return !!it && !ewMachine(it) && it.status === 'ok' && (it.action === 'update' || it.action === 'ha_install') && !/^(os|supervisor|firmware)$/.test(it.kind || '');
+  }
+  // Local actions (2026-12-29, backend/local_actions.py): a script of the owner's behind a row Rivet cannot
+  // update itself. Its `before` is a step for the person ("plug it in"), asked by the bridge when the row's
+  // turn comes ({"type":"local","ask":{...}}) and answered with localAnswer; only here is it drawn.
+  function ewLocal(it) { return !!it && it.action === 'local' && it.status === 'ok' && !ewMachine(it); }
+  function onLocalAsk(ask) {
+    const was = state.localAsk;
+    if (!ask && !was) return;
+    state.localAsk = ask || null;
+    const r = state.ewRuns[(ask || was).id];
+    if (ask) state.ewRuns[ask.id] = { id: ask.id, phase: 'running', lines: [], msg: 'Waiting for you…', pct: null };
+    else if (r && r.phase === 'running') r.msg = 'Starting…';
+    render();
+  }
+  function localAnswer(go) { if (state.localAsk) send({ cmd: 'localAnswer', id: state.localAsk.id, go }); }
+  function renderLocalAsk() {
+    const a = state.localAsk;
+    if (!a) return '';
+    return `<div class="backdrop"><div class="modal small local-ask" role="alertdialog" aria-label="${esc(a.name)}" data-stop>
+      <div class="modal-h"><img class="app-icon sm" src="rivet-icon.png" alt="" aria-hidden="true"><span class="t">${esc(a.name)}</span></div>
+      <div class="modal-b"><p class="confirm-text">${esc(a.text)}</p>
+        <div class="confirm-actions"><button class="btn" data-action="local-not-now">Not now</button>
+          <button class="btn primary" data-action="local-continue">Continue</button></div></div>
+    </div></div>`;
   }
   function ewCore(it) { return !!it && it.source === 'ha' && it.kind === 'core'; }
   function ewItemById(id) { return ewItems().find(i => i.id === id) || null; }
@@ -1067,7 +1094,7 @@
   // the ticked rows through otherUpdateMany (no confirmation: ticking was it); rows stream as in a bulk run.
   // Home Assistant core goes last (the bridge orders it the same way): it restarts Home Assistant.
   function ewCoreLast(ids) {
-    const rank = (id) => (ewCore(ewItemById(id)) ? 1 : 0);
+    const rank = (id) => (ewLocal(ewItemById(id)) ? 2 : ewCore(ewItemById(id)) ? 1 : 0);
     return ids.map((id, i) => [id, i]).sort((a, b) => (rank(a[0]) - rank(b[0])) || (a[1] - b[1])).map(p => p[0]);
   }
   function ewStartTicked(ids) {
@@ -1153,6 +1180,8 @@
     // 2026-12-13: waiting on the user in Home Assistant (HACS's one-time warning): amber, no Fix it
     if (ewNeedsYou(it) && !state.ewRuns[it.id]) return ['warn', ewNote(it, it.last_run.note || 'Home Assistant is waiting for you.')];
     if (ewMachine(it) && /^(fixed|fix_failed)$/.test((it.last_run || {}).result || '') && !state.ewRuns[it.id]) return [it.last_run.result === 'fixed' ? '' : 'warn', it.last_run.note || ''];
+    if (ewLocal(it) && ewRunFailed(it) && !state.ewRuns[it.id]) return ['bad', it.last_run.note || 'The last run of your script failed.'];
+    if (ewLocal(it) && it.local && it.local.says) return ['', it.local.says];
     if (ewFixable(it) && !ewMachine(it) && !state.ewRuns[it.id]) return ['bad', (it.last_run.note || 'The last update failed.').replace(/^(Not fixed: )?/, it.last_run.result === 'fix_failed' ? 'Not fixed: ' : '')];
     // another machine (2026-12-27 b): updated but something is off afterwards; a failed run (no Fix it); on hold
     if (it.status === 'updated' && ewAfterOff(it)) return ['warn', (it.badge !== 'done' ? 'Updated, but ' : it.summary === 'nothing removed' ? 'Not removed, and ' : 'Removed, but ') + ((it.after_check.problems || [])[0] || 'something is off afterwards') + '.'];
@@ -1183,6 +1212,7 @@
     if (it.action === 'ha_install') return `Home Assistant: update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ''}${ewIntegration(it) ? ', then one Home Assistant restart to load it' : ''}`;
     // another machine: the exact remote commands, as rivet-apply rebuilds them (machines_apply.plan)
     if (ewMachine(it) && /^(update|turn_on|restart_update)$/.test(it.action || '')) return (it.does || []).map(c => `${(!alias && it.machine_label) || it.host || 'ssh'} $ ${c}`).join('\n');
+    if (ewLocal(it)) return (it.local || {}).script ? '$ ' + it.local.script : '';
     return it.command ? '$ ' + it.command : '';
   }
   function ewButton(it) {
@@ -1197,6 +1227,7 @@
       case 'restart_update': if (ewHeld(it)) return `<span class="ew-manual" title="${esc(ewHeld(it))}">On hold</span>`;
         return `<button class="btn small primary ew-do ew-restart-update" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="Asks first, then for the password of ${esc(it.machine_label || 'that machine')}"`}>${esc(it.button || 'Install and restart')}</button>`;
       case 'ha_install': return `<button class="btn small primary ew-do" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>Install in HA</button>`;
+      case 'local': return `<button class="btn small primary ew-do ew-local" data-action="ew-update" data-id="${esc(it.id)}"${why || ` title="${esc(ewDoes(it))}"`}>${esc(it.button || 'Update')}</button>`;
       case 'copy': return it.command ? `<button class="btn small ew-copy" data-action="ew-copy" data-text="${esc(it.command)}" title="Copy: ${esc(it.command)}" aria-label="Copy the command">${svgCopy}Copy</button>` : '';
       case 'open': return it.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(it.link)}" title="${esc(it.link)}">${it.source === 'ha' ? 'Open in HA' : 'Open'} ↗</button>` : '';
       // a container that holds data (2026-11-01): its runbook, never Update; no runbook = plain text
@@ -1283,7 +1314,7 @@
     // waiting on the user (in HA, or at another machine; an update that left something off): amber, no Fix it
     const needs = r.result === 'needs_you' || (ewMachine(it) && r.result === 'not_fixed') || r.result === 'partial' || (r.ok && ewAfterOff(it));
     const hacs = needs && r.link ? `<button class="btn small ew-open" data-action="open-url" data-url="${esc(r.link)}" title="${esc(r.link)}">Open HACS ↗</button>` : '';
-    const fixable = !r.ok && !needs && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove' && !ewMachine(it) || ewMachine(it) && ewFixable(it) && r.result !== 'refused' && !(r.password && (r.kind === 'remove' || !ewPassword(it)));
+    const fixable = !r.ok && !needs && r.result !== 'refused' && r.result !== 'skipped' && r.kind !== 'remove' && !ewMachine(it) && !ewLocal(it) || ewMachine(it) && ewFixable(it) && r.result !== 'refused' && !(r.password && (r.kind === 'remove' || !ewPassword(it)));
     const fix = fixable && ewFixNeedsClaude(it) ? noClaudeNote('small') : fixable ? `<button class="btn small ew-fix" data-action="ew-fix" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ` title="${esc(ewFixTitle(it))}"`}>${r.kind === 'fix' ? 'Try again' : 'Fix it'}</button>` : '';
     // 2026-12-27 h: it stopped on that machine's password; when the row's own Update does not ask for it, this does (a Remove always: g)
     const pw = r.password && (r.kind === 'remove' || !ewPassword(it)) ? `<button class="btn small primary ew-password" data-action="ew-password" data-id="${esc(it.id)}"${ewBusy() ? ' disabled title="Another update is running"' : ''}>${r.kind === 'remove' ? 'Remove' : r.kind === 'fix' ? 'Fix it' : esc(it.button || 'Update')} with the password of ${esc(it.machine_label || 'that machine')}</button>` : '';
@@ -1463,6 +1494,7 @@
         : it.action === 'update' ? `${it.button || 'Update'} ${ewPassword(it) ? `asks for the password of ${it.machine_label || 'that machine'}, then ` : ''}runs this on ${it.machine_label || 'that machine'} over ssh, shows the output here, then reads the machine again and checks that things still work:`
         : it.command ? 'Rivet only reads this machine: updating it from here is switched off ("apply": true in its machines.json entry turns it on). To do it yourself, run this in a terminal:' : 'Nothing Rivet can do from here.')
       : it.source === 'podman' && it.stateful ? (it.runbook ? `It holds data, so Rivet never updates it. Upgrade it by hand following the runbook (${it.runbook_title || 'see the link'}).` : 'It holds data, so Rivet never updates it. Upgrade it by hand (back up its data first).')
+      : ewLocal(it) ? `Rivet has no way of its own to install this. ${it.button || 'The button'} runs your script (local-actions.json) as you, for at most ${(it.local || {}).minutes || 15} minutes, then checks this row again:`
       : it.action === 'update' ? 'Update runs this as you (no root, no prompt) and shows the output here:'
       : it.action === 'ha_install' && ewCore(it) ? 'Install in HA asks first, checks the configuration, asks Home Assistant to install it (update.install), then waits while Home Assistant restarts and checks it came back on the new version:'
       : it.action === 'ha_install' ? 'Install in HA asks Home Assistant to install it (update.install), then waits until it is done:'
@@ -1812,8 +1844,8 @@
       if (b && info.stopped) toast(`Stopped. ${b.ids.length - (info.ran || []).length} not started.`, false, 4000);
       else if (tb && state.view !== 'done') {     // the result screen says it per row; the list gets one line
         const runs = tb.map(id => state.ewRuns[id]).filter(r => r && r.phase === 'done');
-        const ok = runs.filter(r => r.ok).length, bad = runs.length - ok;
-        toast(`Other software: ${ok} done${bad ? `, ${bad} failed` : ''}.`, false, 5000);
+        const ok = runs.filter(r => r.ok).length, wait = runs.filter(r => r.result === 'needs_you').length, not = runs.filter(r => r.result === 'skipped').length, bad = runs.length - ok - wait - not;
+        toast(`Other software: ${[ok || !(wait || not) ? `${ok} done` : '', bad ? `${bad} failed` : '', wait ? `${wait} waiting on you` : '', not ? `${not} not run` : ''].filter(Boolean).join(', ')}.`, false, 5000);
       }
       render();
       return;
@@ -2871,6 +2903,8 @@
       state.modal = null; state.ewRemoveAsk = null; state.ewRemovePkg = null;
       if (it && !ewBusy() && (ewMachine(it) ? ewRemovables(it).some(p => ewPkgKey(p) === pkg) : ewRemovable(it))) ewStartRemove(it, pkg);
     },
+    'local-continue': () => localAnswer(true),
+    'local-not-now': () => localAnswer(false),
     'ew-dismiss': (t) => { delete state.ewRuns[t.dataset.id]; },
     // ---- Other machines, redesigned (2026-12-27 r) ----
     'mg-changed': (t) => { const id = t.dataset.machine; state.mgChanged.has(id) ? state.mgChanged.delete(id) : state.mgChanged.add(id); },
@@ -2969,6 +3003,7 @@
         if (el.search.value) { state.query = ''; el.search.value = ''; } else el.search.blur();
         render(); return;
       }
+      if (state.localAsk) { localAnswer(false); return; }        // Esc = Not now: the bridge waits for an answer
       if (state.menuOpen) state.menuOpen = false;
       else if (state.modal) { if (state.modal === 'held-confirm') state.held = null; state.ewBulkAsk = null; state.ewRemoveAsk = null; state.modal = null; }
       else if (state.view === 'applying' && state.apply && state.apply.drawer) state.apply.drawer = false;

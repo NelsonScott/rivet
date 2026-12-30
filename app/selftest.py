@@ -1368,6 +1368,73 @@ def run():
     check([c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c] == calls, "a batch never starts a Fix it")
     os.environ["RIVET_CLAUDE_BIN"] = fake_claude
 
+    # ------------------------------------- local actions (2026-12-29)
+    print("\nlocal actions: a script of the owner's behind a row; `before` is asked when its turn comes:")
+    ask_of = lambda: [m["ask"] for m in out if m.get("type") == "local"]
+    lamp = {"id": "ha:update.lamp_fw", "source": "ha", "name": "Desk Lamp Firmware", "kind": "firmware", "status": "ok",
+            "severity": "patch", "action": "local", "button": "Update with my script", "confirm": False, "warning": None,
+            "local": {"before": "Plug the lamp in.", "minutes": 15}}
+    quiet = dict(lamp, id="npm:odd", source="npm", name="odd", kind=None, local={"before": None, "minutes": 15})
+    check(U.Bridge.other_tickable(lamp) and not U.Bridge.other_safe(lamp), "tickable though it is firmware, never in the safe set")
+    check(not U.Bridge.other_tickable(dict(lamp, status="updated")) and not U.Bridge.other_tickable(dict(lamp, source="machine")),
+          "not once it is updated, not on another machine")
+    U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0},
+                                       "elsewhere": {"items": rows + [core, lamp, quiet]}})
+
+    def calls_now():
+        return [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
+
+    def fresh():
+        open(os.path.join(TMP, "other-calls.log"), "w").close()
+        out.clear()
+        return U.Bridge(out.append)
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": lamp["id"], "confirmed": True}))
+    check(calls_now() == [] and not b.applying and ask_of() == [{"id": lamp["id"], "name": lamp["name"], "text": "Plug the lamp in.",
+          "label": "Update with my script"}], "its button asks first, whatever the page claims was confirmed; nothing started")
+    check(b.restart_blocker() == "an update waits for your answer", "Restart Rivet waits for the answer")
+    b.handle(json.dumps({"cmd": "ready"}))
+    check(len(ask_of()) == 2 and ask_of()[-1]["id"] == lamp["id"], "a page that loads again gets the question again")
+    b.handle(json.dumps({"cmd": "localAnswer", "id": "npm:odd", "go": True}))
+    check(b._local_ask is not None and calls_now() == [], "an answer about another row is no answer")
+    b.handle(json.dumps({"cmd": "localAnswer", "id": lamp["id"], "go": False}))
+    d = [e for e in oevs() if e.get("step") == "done"]
+    check(calls_now() == [] and ask_of()[-1] is None and d[-1]["other"]["result"] == "cancelled" and b._local_ask is None,
+          "Not now: nothing ran, the row is as before")
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": lamp["id"]}))
+    b.handle(json.dumps({"cmd": "localAnswer", "id": lamp["id"], "go": True}))
+    b.handle(json.dumps({"cmd": "localAnswer", "id": lamp["id"], "go": True}))     # a double click
+    wait_for(lambda: any(e.get("step") == "done" for e in oevs()) and not b.applying, 4000)
+    check(calls_now() == ["--other-update %s --confirmed" % lamp["id"]], "Continue runs it once, with --confirmed (%s)" % calls_now())
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": quiet["id"]}))
+    wait_for(lambda: any(e.get("step") == "done" for e in oevs()) and not b.applying, 4000)
+    check(calls_now() == ["--other-update npm:odd"] and not ask_of(), "one without `before` just runs, without --confirmed")
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [lamp["id"], quiet["id"], core["id"], "ha:update.integ", "npm:a"]}))
+    wait_for(lambda: bool(ask_of()) and not b.applying, 8000)
+    want = ["--other-update ha:update.integ", "--other-update npm:a", "--ha-restart ha:_restart", "--other-update %s --confirmed" % core["id"]]
+    check(calls_now() == want, "ticked first, it still waits until the rest, the HA restart and core are done; then it asks (%s)" % calls_now())
+    b.handle(json.dumps({"cmd": "localAnswer", "id": lamp["id"], "go": False}))
+    wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 6000)
+    bt = [e["batch"] for e in oevs() if e.get("step") == "batch"][0]
+    check(calls_now() == want + ["--other-update npm:odd"] and bt["skipped"] == [lamp["id"]] and lamp["id"] not in bt["ran"],
+          "Not now skips that row only, the next one runs (%s)" % calls_now()[-1:])
+    d = [e for e in oevs() if e.get("step") == "done" and e["other_id"] == lamp["id"]]
+    check([e["other"]["result"] for e in d] == ["skipped"], "and it is reported as skipped, so it stays ticked")
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [lamp["id"], quiet["id"]]}))
+    wait_for(lambda: bool(ask_of()), 4000)
+    b.handle(json.dumps({"cmd": "otherStop"}))
+    wait_for(lambda: any(e.get("step") == "batch" for e in oevs()), 4000)
+    check(calls_now() == [] and b._batch is None and b._local_ask is None and [e["batch"]["stopped"] for e in oevs() if e.get("step") == "batch"] == [True],
+          "Stop while it asks: nothing runs, nothing is left open")
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [lamp["id"], quiet["id"]]}))
+    wait_for(lambda: any(e.get("step") == "batch" for e in oevs()), 4000)
+    check(calls_now() == [] and not ask_of(), "\"Update the safe ones\" never runs one and never asks")
+
     print("\nabuse: no Claude Code CLI: Fix it is not offered and not started:")
     os.environ["RIVET_CLAUDE_BIN"] = os.path.join(TMP, "no-such-claude")
     open(os.path.join(TMP, "other-calls.log"), "w").close()
