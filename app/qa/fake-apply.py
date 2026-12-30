@@ -326,6 +326,18 @@ if "--other-update" in sys.argv:
                  if "nginx" in rid else ["changed 1 package in 1s", "1 package is looking for funding"]):
         time.sleep(0.4 * _slow)
         out({"step": "other", "status": "progress", "msg": line[:200], "log": line})
+    if os.environ.get("RIVET_FAKE_SCENARIO") == "big":
+        # the ninth row waits for the page's script (big-more), the 26th too (big-go), printing meanwhile: on a busy PC the
+        # run would otherwise be over before the script has looked at it
+        with open(os.path.join(sd, "big-rows"), "a") as fh:
+            fh.write("x")
+            fh.flush()
+            nth = os.fstat(fh.fileno()).st_size
+        waits = [] if nth <= 8 else ["big-more", "big-go"] if nth <= 25 else ["big-go"]
+        end = time.time() + 240
+        while waits and time.time() < end and not any(os.path.exists(os.path.join(sd, w)) for w in waits):
+            out({"step": "other", "status": "progress", "msg": "Still working", "log": "Still working"})
+            time.sleep(0.5)
     time.sleep(0.4 * _slow)
     if os.environ.get("RIVET_FAKE_SCENARIO") == "abuse" and ha:
         # 2026-11-01 abuse pass: Home Assistant goes away after the first HA row of a run

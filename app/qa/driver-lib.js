@@ -34,17 +34,19 @@ const QA = (function () {
   // ---- how fast is this PC right now? (2026-12-30, round 2) Limits are for a quiet one; on a busy one they are
   // multiplied, never by more than PACE_MAX. Nothing in here goes through Rivet's own code, or a page that got
   // slow would raise its own limit: `crowd` is measured by a process outside, `glass` is a real click on a plain
-  // square of our own (the mouse, WebKit, the compositor, the screen), `work` is a table built out of sight.
+  // page of our own over the window (the mouse, WebKit, the compositor, the screen), `work` is a table built out of sight.
   const PACE_MAX = 5, QUIET = { glass: 60, work: 30 };
   let _pace = { x: 1, glass: 0, work: 0, crowd: 1 };
   async function pace(why) {
     const box = document.createElement('div'); let on = false;
-    box.style.cssText = 'position:fixed;left:50%;bottom:4px;width:44px;height:26px;background:#00aa88;z-index:99999';
+    box.style.cssText = 'position:fixed;inset:0;overflow:hidden;font:14px sans-serif;color:#fff;background:#00aa88;z-index:99999';
+    box.innerHTML = '<p style="margin:0 30px">a plain line of text, as long as a row of a list is, once more and once more</p>'.repeat(60);      // a click redraws a whole window, as one in Rivet does
     ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click'].forEach(t => box.addEventListener(t, e => { e.stopPropagation(); if (t === 'click') { on = !on; box.style.background = on ? '#aa0088' : '#00aa88'; } }));
     document.body.appendChild(box);
     const glass = [], work = [];
     try {
-      for (let i = 0; i < 3; i++) { const r = box.getBoundingClientRect(); const a = await press(box, { watch: [Math.round(r.left + 4), Math.round(r.top + 5)] }); if (a.glass == null) throw new Error('pace: a click on our own square did not show: the harness is broken, not the page'); glass.push(a.glass); }
+      await press(box); await settled(() => on, 100);      // the first click after a start draws much for the first time: not counted
+      for (let i = 0; i < 3; i++) { const r = box.getBoundingClientRect(); const a = await press(box, { watch: [Math.round(r.left + 12), Math.round(r.top + 300)] }); if (a.glass == null) throw new Error('pace: a click on our own page did not show: the harness is broken, not the page'); glass.push(a.glass); }
       for (let i = 0; i < 5; i++) {
         const t = performance.now(), d = document.createElement('div'); d.style.cssText = 'position:fixed;left:-3000px;width:900px';
         d.innerHTML = '<div style="display:flex"><b>name</b><span>one two three</span></div>'.repeat(1500); document.body.appendChild(d); void d.offsetHeight; work.push(performance.now() - t); d.remove(); await sleep(20);
@@ -56,11 +58,14 @@ const QA = (function () {
     log(`pace${why ? ', ' + why : ''}: limits x${_pace.x.toFixed(1)}${_pace.x > 1 ? ' (the PC is busy' + (raw > PACE_MAX ? `, x${raw.toFixed(1)}, more than x${PACE_MAX} is not given` : '') + ')' : ' (the PC is quiet)'}: a plain click ${glass.join(', ')} ms, plain work ${w.toFixed(0)} ms, crowd ${c}`);
     return _pace.x;
   }
-  // `take` measures once and says [ok, words] for a limit. The pace is read right before; a miss is measured again,
-  // three times at most: what is slow because of the page is slow every time.
+  // `take` measures once: [ms, words], ms null = never shown. The pace is read right before; after a miss it is read again
+  // (the PC may have got busy meanwhile, the busier of the two counts), then all is measured again, three times at
+  // most: what is slow because of the page is slow every time.
   async function within(what, limit, take) {
     for (let i = 1; ; i++) {
-      const x = await pace(what), max = Math.round(limit * x), [ok, words] = await take(max);
+      let x = await pace(what); const [ms, words] = await take(), good = () => ms != null && ms <= limit * x;
+      if (!good()) x = Math.max(x, await pace(what + ', after a miss'));
+      const ok = good(), max = Math.round(limit * x);
       if (ok || i === 3) return check(ok, `${what}: ${words}, limit ${max} ms (${limit} x${x.toFixed(1)}${i > 1 ? ', measured ' + i + ' times' : ''})`);
       log(`${what}: ${words}, over ${max} ms, once more`);
     }

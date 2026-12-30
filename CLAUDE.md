@@ -75,6 +75,14 @@ scripts/test.sh list     # what is in each tier, with counts
   (`qa/hands.py`, a shell extension in the nested shell); a console error fails them. A new button must change something
   or ask for something when pressed, and say why (a title) while it is grey, or `buttons*` fails. `QA_APPDIR=<checkout>/app`
   runs any scenario on another version. With `RIVET_QA_JS` set, Restart now never reaches logind.
+- Time limits in those scenarios follow the PC (2026-12-30, `within` / `pace` in `qa/driver-lib.js`): three real clicks on
+  a plain page laid over the window, plain work, and how long a process outside waits for a core give a factor. The limit is
+  multiplied by it, never by more than 5, and printed (`grep -h "pace,\|limit" app-*.log`). On a quiet PC the strict limit
+  stays. A page that blocks 0.7 s at every paint failed `big` even at x5; on a very busy PC a smaller slowdown can pass, so
+  look at a run on a quiet PC before a release. Never sleep and then compare: `settled()` waits until a value stops changing.
+  A scenario ends when its work has ended, or the idle rule (30 ticks in 3 s) counts what is left.
+- Start a run in the background with `setsid`, not `nohup`: under `nohup` the hang-up signal is ignored and
+  `test_machines_password.RealShell` fails (0 instead of 129).
 - Known red on 2026-12-24, both older than the tiers: e2e `looks` (the "AI" tag is 4.19:1 in Nord
   dark) and e2e `abuse-noclaude` (the check `!/restart/i` meets "No restart needed.").
 - Small gives every test module a scratch `RIVET_STATE_DIR` / `RIVET_CONFIG_DIR`; a module run
