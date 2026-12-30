@@ -48,7 +48,7 @@
   });
   until(asks, 'its turn comes', () => check(run(RUFF) && run(RUFF).classList.contains('ok'), 'ruff ran before it'));
   then(() => q('[data-action="local-not-now"]').click());
-  until(() => !st().ewBatch && !st().ewTickedRun, 'the batch ends', () => {
+  until(() => !st().ewBatch && !st().run, 'the batch ends', () => {
     check(/^Other software: 1 done, 1 not run\.$/.test(txt('.toast')), 'the toast: "' + txt('.toast') + '"');
     check(run(PLUG).classList.contains('skipped') && cb(PLUG).classList.contains('on') && !cb(RUFF), 'Not now: neutral, and still ticked');
     show();
@@ -75,7 +75,7 @@
   then(() => q('[data-action="update-now"]').click());
   until(asks, 'ticked alone: it asks', () => q('[data-action="local-continue"]').click());
   until(() => run(PLUG) && /Installing 1\.0\.10 40%/.test(txt('.ew-log', run(PLUG))), 'its output is under the row', () => { check(!asks(), 'the question is gone'); show(); post({ cmd: 'qaShot', name: 'local-running-' + theme() }); });
-  until(() => !st().ewBatch && !st().ewTickedRun, 'the batch ends', () => {
+  until(() => !st().ewBatch && !st().run, 'the batch ends', () => {
     check(run(PLUG).classList.contains('ok') && txt('.badge', row(PLUG)) === 'UPDATED' && /Smart Plug Firmware is now 1\.0\.10\./.test(txt('.st', run(PLUG))), 'updated, judged by the check');
     check(!cb(PLUG) && !btn() && !st().ewTicked.size && /1 done\.$/.test(txt('.toast')), 'nothing left to press or tick');
     show();

@@ -13,6 +13,7 @@
   const theme = () => document.documentElement.getAttribute('data-theme');
   const st = () => window.rivet.state;
   const BREW = 'machine:laptop:brew', APT = 'machine:nas:apt';
+  const asks = () => !!st().run && st().run.phase === 'asking';
   const row = (id) => q(`.ew-row[data-id="${id}"]`);
   const upd = (id) => row(id) && row(id).querySelector('[data-action="ew-update"]');
   const show = (id) => { const l = q('#list') || q('.empty-held'), e = row(id); if (l && e) l.scrollTop += e.getBoundingClientRect().top - l.getBoundingClientRect().top - 90; };
@@ -39,7 +40,7 @@
     const rowsText = (id) => Array.from(grp(id).querySelectorAll('.ew-card.machine > :not(.mg-ask)')).map(e => e.innerText).join(' ');
     check(!/password/i.test(rowsText('laptop') + rowsText('nas')), 'no sentence about passwords in either group\'s rows');
     check(/^Asks for the password of MacBook, in a box\. Used for this one run, not saved\./.test(upd(BREW).title), 'the button\'s title says what the key means');
-    check(cb(BREW) && cb(APT) && /^Include in Update now \(after the system updates\): Asks for the password of MacBook first\./.test(cb(BREW).title), 'both can be ticked; the title says the password is asked');
+    check(cb(BREW) && cb(APT) && /^Include in Update now \(at the same time as the system updates\): Asks for the password of MacBook first\./.test(cb(BREW).title), 'both can be ticked; the title says the password is asked');
     check(upd(BREW).getBoundingClientRect().width === upd(APT).getBoundingClientRect().width, 'both buttons are one width');
     show(BREW);
   }, 4);
@@ -66,11 +67,11 @@
   then(() => { check(st().ewTicked.has(APT) && !st().selected.size && !q('.ew-confirm'), 'only the NAS row is ticked, no panel'); show(APT); });
   both(shot, 'password-nas-ticked');
   then(() => q('[data-action="update-now"]').click());
-  then(() => check(!st().ewBatch && !!st().ewPwThen && !run(APT), 'Update now asks first; nothing has started'), 5);
+  then(() => check(!st().ewBatch && asks() && !run(APT), 'Update now asks first; nothing has started'), 5);
   both(win, 'password-box-ticked');
   // while it is open Restart Rivet would throw the question away (2026-12-27 j)
   then(() => post({ cmd: 'restartApp' }));
-  until(() => /did not restart: a password was asked for/.test((st().toast || {}).msg || ''), 'Restart Rivet is refused while the box is open', () => check(!!st().ewPwThen, 'the question is still there'));
+  until(() => /did not restart: a password was asked for/.test((st().toast || {}).msg || ''), 'Restart Rivet is refused while the box is open', () => check(asks(), 'the question is still there'));
   then(() => type('', 'cancel'));
   until(() => run(APT) && run(APT).result === 'skipped' && !st().ewBatch, 'Skip: only that row is left out', () => {
     log('skipped: ' + hint(APT) + ' | toast: ' + txt('.toast'));
@@ -81,7 +82,7 @@
   // once more, now behind a system update: the box still comes first, the row runs on the result screen
   then(() => { const c = q('.row:not(.cluster):not(.routine) > .cb[data-action="toggle-row"]:not(.disabled)'); if (c) c.click(); check(st().selected.size > 0, 'a system item is selected too'); });
   then(() => q('[data-action="update-now"]').click());
-  then(() => { check(!!st().ewPwThen && st().view !== 'applying', 'the password is asked before the system update starts'); type('qa-c4nary-pw', 'ok'); }, 5);
+  then(() => { check(asks() && st().view !== 'applying', 'the password is asked before the system update starts'); type('qa-c4nary-pw', 'ok'); }, 5);
   until(() => run(APT) && run(APT).phase === 'done' && run(APT).result !== 'skipped', 'with the password the ticked row runs', () => {
     log('apt run: say=' + row(APT).dataset.say + ' "' + hint(APT) + '"');
     check(row(APT).dataset.say === 'ok' && /Updated 2 packages on NAS\./.test(hint(APT)), 'both packages went in');

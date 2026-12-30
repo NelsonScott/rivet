@@ -44,6 +44,8 @@
 # checkout, commits there under the open window and restarts it for real (qa/driver-newer.js); "other-real" looks at THIS box's state.json, presses
 # nothing. other / other-row / other-bulk run with show_containers on in the scratch settings.json. "looks" picks every look x light/dark through Preferences > Look and scans the painted
 # text contrast (qa/driver-looks.js); "looks-real" shoots the looks on THIS box's state.json.
+# "other-lanes" (2026-12-30) runs this PC, a Mac and Home Assistant side by side (about 20 s each), kills the page in the middle, and
+# prints the wall time against the sum (qa/driver-lanes.js).
 # "other-local" (2026-12-29) runs a local action (the owner's script behind a firmware row) through the real backend (qa/driver-local.js).
 # "steam" (2026-11-10) drives the Steam-only re-check (qa/driver-steam.js): focus and Quit Steam
 # against qa/fake-flatpak.sh, and checks that the fake collector never ran. Every scenario gets
@@ -59,10 +61,10 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam newer held other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real steam newer held other-lanes other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
   [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
@@ -288,10 +290,11 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   fi
   case "$SC" in other-tick|other-tick-fail|other-tick-only)
     # 2026-11-10: Other-software rows ticked for Update now (qa/driver-other.js): the system run
-    # (fake-apply ok, or `fail` for other-tick-fail) first, then the ticked rows through the bridge's
+    # (fake-apply ok, or `fail` for other-tick-fail) and the ticked rows through the bridge's
     # otherUpdateMany ticked:true -> fake-apply.py --other-update, patching the scratch state.json
     DRIVER=$HERE/qa/driver-other.js; LIMIT=110
     [ "$SC" = other-tick-fail ] && APPLY_SC=fail
+    [ "$SC" = other-tick ] && ENVX="${ENVX:-} FAKE_APPLY_SLOW=4"       # long enough to be seen running on a busy box
     mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json" ;;
   esac
   if [ "$SC" = other-local ]; then
@@ -328,6 +331,14 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     # ha_system.py, both against a fake_ha.py on 127.0.0.1 whose "VM" reboots.
     DRIVER=$HERE/qa/driver-other.js; LIMIT=130; APPLY_SC=haos
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=haos \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
+  fi
+  if [ "$SC" = other-lanes ]; then
+    # 2026-12-30: a run on three places at once. The system update is a slow canned one, the Mac the REAL
+    # rivet-apply through fake_ssh.py, Home Assistant OS the REAL ha_system.py against fake_ha.py. In the middle
+    # this script kills the page's process (below): the bridge must finish the plan and the new page must show it.
+    DRIVER=$HERE/qa/driver-lanes.js; LIMIT=100; APPLY_SC=lanes
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=lanes \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
   if [ "$SC" = other-machines ]; then
@@ -442,6 +453,18 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
           echo 'window.__newer = true;' >> "$APPDIR/ui/app.js"
           sed -i 's/^def main(argv=None):$/&\n    log("qa: new python code, pid %d" % os.getpid())/' "$APPDIR/rivet_app.py"
           qa_commit "$QAHOME/checkout" two; break
+        fi
+        sleep 0.2
+      done ) &
+  fi
+  if [ "$SC" = other-lanes ]; then
+    ( while kill -0 $APP 2>/dev/null; do
+        if grep -q '\[QA\] other-lanes: want the page killed' "$LOG"; then
+          # the page's process is somewhere below the app (never another Rivet's): walk down from it
+          for p in $(ps -eo pid=,ppid=,comm= | awk -v top="$APP" '{ up[$1]=$2; name[$1]=$3 }
+              END { for (p in name) if (name[p] == "WebKitWebProces") { q=p; while (q > 1 && q != top) q=up[q]; if (q == top) print p } }'); do
+            kill -9 "$p" && echo "$SC: killed the page's process ($p) at $(date +%T)"
+          done; break
         fi
         sleep 0.2
       done ) &
@@ -611,9 +634,10 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     echo "$SC: bridge order: ${seq:-nothing}"; [ "$seq" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
   fi
   case "$SC" in other-tick|other-tick-fail|other-tick-only)
-    # the order the bridge started things in: rivet-apply --plan first, then the ticked rows
+    # the order the bridge started things in (2026-12-30): rivet-apply --plan and Home Assistant's row at once, this
+    # PC's row after the system update, and not at all when that failed
     seq=$(grep -oE "\[rivet\] (apply: .*--plan|other update: .*--other-update [^ ]+)" "$LOG" | sed -E 's/.*apply: .*/apply/; s/.*--other-update /other:/' | tr '\n' ' ')
-    want=$(case "$SC" in other-tick) echo "apply other:uv:ruff other:ha:update.samba_share_update ";; other-tick-fail) echo "apply ";; other-tick-only) echo "other:npm:verdaccio other:npm:pnpm ";; esac)
+    want=$(case "$SC" in other-tick) echo "apply other:ha:update.samba_share_update other:uv:ruff ";; other-tick-fail) echo "apply other:ha:update.samba_share_update ";; other-tick-only) echo "other:npm:verdaccio other:npm:pnpm ";; esac)
     echo "$SC: bridge order: ${seq:-nothing} (want: $want)"; [ "$seq" = "$want" ] || EXTRA=bad
     if [ "$SC" = other-tick ]; then
       n=$(grep -c "refresh: deferred until the ticked" "$LOG")
@@ -632,6 +656,12 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     for n in 1 2; do
       python3 -c "import json,sys; r=[p for m,p in json.load(open(sys.argv[1])) if m=='POST']; print('$SC: run $n, fake HA got POSTs:', r); sys.exit(r != ['/api/config/core/check_config','/api/services/update/install'])" "$QAHOME/.local/state/rivet/fake-ha-requests-$n.json" || EXTRA=bad
     done
+  fi
+  if [ "$SC" = other-lanes ]; then
+    n=$(grep -c "the page's process ended .*loading it again" "$LOG")
+    echo "$SC: the page was killed and loaded again $n time(s) (want 1)"; [ "$n" = 1 ] || EXTRA=bad
+    python3 "$HERE/qa/lanes-times.py" "$QAHOME/.local/state/rivet/lanes-times.log" || EXTRA=bad
+    ls "$QAHOME/.local/state/rivet/logs" | grep '^apply' | tr '\n' ' '; echo "<- log files"
   fi
   if [ "$SC" = newer ]; then
     n=$(grep -c 'qa: new python code' "$LOG"); m=$(grep -c "new python code, pid $PY\$" "$LOG")

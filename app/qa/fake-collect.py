@@ -23,6 +23,7 @@ left off until Fix it puts it right (a check in between must keep showing it).
 RIVET_FAKE_SCENARIO=machines-routine (2026-12-27 s): a Mac with "apply": true and no answer about routine
 work, yellow for one new major version (ffmpeg), with an app Homebrew dropped. After every check the REAL `rivet-apply --routine` starts
 on its own (qa/fake-apply.py), as rivet-routine.service does; the answer stays in the scratch config.
+RIVET_FAKE_SCENARIO=lanes (2026-12-30): machines-apply and haos in one state.json, for a run on all of them at once.
 """
 import json, os, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -48,7 +49,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "release":
     doc["flags"]["reboot_required"] = True
     doc["host"]["os"] = "Fedora Linux 44 (Workstation Edition)"
 
-if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password", "machines-remove", "machines-fix", "machines-apple", "machines-routine"):
+if os.environ.get("RIVET_FAKE_SCENARIO") in ("machines", "machines-apply", "machines-tailscale", "machines-password", "machines-remove", "machines-fix", "machines-apple", "machines-routine", "lanes"):
     import datetime, tempfile
     password = os.environ["RIVET_FAKE_SCENARIO"] == "machines-password"
     applying = os.environ["RIVET_FAKE_SCENARIO"] != "machines"
@@ -140,7 +141,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("hacore", "hacore-none"):
     elsewhere.decide_action(row)
     srv.stop()
 
-if os.environ.get("RIVET_FAKE_SCENARIO") == "haos":
+if os.environ.get("RIVET_FAKE_SCENARIO") in ("haos", "lanes"):
     # 2026-12-29: the Home Assistant OS row as the REAL collect_ha makes it from a fake Home Assistant
     backend = os.path.join(here, "..", "..", "backend")
     sys.path[:0] = [backend, os.path.join(backend, "fixtures")]
