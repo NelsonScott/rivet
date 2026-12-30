@@ -2130,15 +2130,26 @@ class Bridge:
         except GLib.Error as exc:
             self._other_push_done(rid, "could not start %s: %s" % (argv[0], exc.message), clear=False, at=at)
             return False
-        self._track(proc)
-        ctx = {"proc": proc, "buf": b"", "done": False, "id": rid, "last": None, "restart": False, "at": at}
-        if not at:
+        # From here on it RUNS (2026-12-30 c): whatever trips now must not reach the caller, who would call the row
+        # failed and start the next one beside it. The process is followed to its end, that end is the row's.
+        ctx = {"proc": proc, "buf": b"", "done": False, "id": rid, "last": None, "restart": False, "at": at, "again": (dict(msg), flag)}
+        if at:
+            at[1]["proc"] = proc
+        else:
             self.applying = True
             self._other = ctx
-        self._pw_retry.pop(rid, None)
-        ctx["again"] = (dict(msg), flag)
-        if secret is not None:
-            self._give(proc, secret)
+        try:
+            self._track(proc)
+            self._pw_retry.pop(rid, None)
+            if secret is not None:
+                self._give(proc, secret)
+        except Exception:
+            log("%s has started, then:\n%s" % (rid, traceback.format_exc()))
+            if secret is not None:           # without its end of file it would wait for the password forever
+                try:
+                    proc.get_stdin_pipe().close(None)
+                except GLib.Error:
+                    pass
         self._other_read(proc.get_stdout_pipe(), ctx)
         return True
 
@@ -2276,7 +2287,7 @@ class Bridge:
         run["lanes"] = LANES.plan(rows, run["ids"], system=bool(run["items"]), one=not run["ticked"],
                                   packages=LANES.package_names(run["items"], (self.load_state() or {}).get("groups")), allowed=self.other_tickable if run["ticked"] else self.other_safe)
         for lane in run["lanes"]:
-            lane.update(now=None, over=False, ran=[], skipped=[], held=[], restart=False, restarted=False, ha_down=None)
+            lane.update(now=None, proc=None, over=False, ran=[], skipped=[], held=[], restart=False, restarted=False, ha_down=None)
         run["phase"] = "running"
         if run["items"]:
             pc = run["lanes"][0]
@@ -2322,8 +2333,8 @@ class Bridge:
             return self._lane_step(run, lane)
         except Exception as exc:
             log("run %d, %s:\n%s" % (run["id"], lane["id"], traceback.format_exc()))
-            if self._run is not run or lane["over"]:
-                return False
+            if self._run is not run or lane["over"] or lane["proc"]:
+                return False                 # a row of this lane is running: its end goes on with the lane (_other_exit)
             rid, lane["at"], lane["now"] = lane.get("at"), None, None
             if self._local_ask and (self._local_ask["at"] or (None, None))[1] is lane:
                 self._local_ask = None
@@ -2399,6 +2410,7 @@ class Bridge:
             lane["now"] = None              # it never started: its done is already pushed, go on
 
     def _lane_row_over(self, run, lane):
+        lane["proc"] = None
         if self._run is run:
             lane["now"] = None
             GLib.idle_add(self._lane_next, run, lane)

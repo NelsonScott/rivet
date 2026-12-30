@@ -448,6 +448,30 @@ def never_stuck():
     b._run_begin([], [npm["id"], npm2["id"]], False)
     wait_for(lambda: batch(got), 4000)
     check(b._run is None and not b.busy and len(done(got, npm["id"]) + done(got, npm2["id"])) == 2, "one that hits every row: each says so, and it still ends")
+    # Rivet trips AFTER the row's process has started (2026-12-30 c): the row runs, so its place waits for its end
+    for what in ("while it is noted", "while the password is given", "while the page is told"):
+        quiet(b)
+        b, got = begin()
+        boom, first = [], mac["id"] if "password" in what else npm["id"]
+        owner, name = {"noted": (b, "_track"), "given": (b, "_give"), "told": (b, "_push_run")}[what.split()[-1]]
+
+        def trip(*a, real=getattr(owner, name)):
+            out = real(*a) if name != "_give" else None
+            if not boom and first in started_or_spawned(b):
+                boom.append(1)
+                raise RuntimeError("boom")
+            return out
+        started_or_spawned = lambda b: [x["now"] for x in (b._run or {"lanes": []})["lanes"] if x.get("proc")]
+        setattr(owner, name, trip)
+        second = row("machine:laptop:apt", machine="laptop", machine_label="MacBook", confirm=True)
+        state(npm, npm2, mac, second, addon)
+        two = [mac["id"], second["id"]] if first == mac["id"] else [npm["id"], npm2["id"]]
+        go(b, cmd="otherUpdateMany", ids=two, ticked=True)
+        wait_for(lambda: batch(got), 8000)
+        when = {ln.split(" ")[2] + " " + ln.split(" ")[1]: float(ln.split(" ")[0]) for ln in open(say).read().splitlines()}
+        check(boom and started() == two and when[two[1] + " start"] >= when[two[0] + " end"], "it trips %s: the next row waits for the running one (%s)" % (what, started()))
+        check([e["other"]["result"] for e in done(got, two[0])] == ["updated"] and b._run is None and not b.busy, "and the row is what its process says, once (%s)" % what)
+    state(npm, npm2, mac, addon)
     # "the system update pulls the ground away": tailscale is in it, so the other places wait for its end
     quiet(b)
     ids = [npm["id"], npm2["id"], mac["id"], addon["id"]]
