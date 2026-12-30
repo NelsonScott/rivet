@@ -2368,6 +2368,44 @@ def run():
         on_disk[0] = ident("a")
         b.check_version()
         check(versions(out)[-1]["version"]["disk"] is None, "back to the same commit: the line goes")
+        # 2026-12-30 d: the page's process ended. The page is loaded from disk, this process is not: with newer code
+        # on disk Rivet restarts instead (nothing runs), or loads the page and restarts when the run is over
+        loads = []
+        load = lambda: loads.append(1)
+        del restarts[:]
+        check(b.page_died(load) is False and not b._restart_queued and not loads,
+              "the page ended, same code on disk: the window loads it again as before, nothing else")
+        on_disk[0] = ident("b")
+        b._applying = True
+        check(b.page_died(load) is False and b._restart_queued is True,
+              "the page ended, newer code on disk, an update runs: the window loads the page, the restart waits")
+        out.clear()
+        b.push_version()
+        check(versions(out)[-1]["version"]["queued"] is True, "and the page that was loaded again hears that Rivet restarts when the update is done")
+        wait_for(lambda: restarts, 200)
+        check(restarts == [], "nothing restarts while the update runs")
+        b._applying = False
+        wait_for(lambda: restarts, 2000)
+        check(restarts == [1] and loads == [], "the update ended: Rivet restarts by itself, once")
+        del restarts[:]
+        check(b.page_died(load) is True, "the page ended, newer code on disk, nothing runs: the window is told not to load it")
+        wait_for(lambda: restarts, 1000)
+        check(restarts == [1] and loads == [], "and Rivet restarts instead of putting a newer page into this window")
+        del restarts[:]
+        b.page_died(load)
+        b._applying = True                             # something began before the restart came round
+        wait_for(lambda: loads, 1000)
+        check(loads == [1] and restarts == [] and b._restart_queued is True,
+              "something started in between: the page is loaded after all and the restart waits for it")
+        b._applying = False
+        wait_for(lambda: restarts, 2000)
+        check(restarts == [1], "then it restarts")
+        del restarts[:], loads[:]
+        U.LAUNCHER = os.path.join(TMP, "no-launcher")
+        check(b.page_died(load) is False and not b._restart_queued, "no launcher to restart with: the page is loaded again as before")
+        U.LAUNCHER = saved[3]
+        on_disk[0] = ident("a")
+        b.check_version()
         keep, U.VERSION = U.VERSION, None
         try:
             out = []

@@ -33,6 +33,9 @@
 >   all lanes; the bridge refuses an early `restart` ("Not yet: ..."), whatever the page shows.
 > - *A page that dies* is loaded again (3 times a minute at most); a page that does not answer is started again 2 s
 >   after Rivet was opened again, and by itself after 30 s while anything runs (`_page_ping`, 30 c). A closed window comes back when a question waits. The run notices none of it.
+>   The page comes from disk and the window's own code does not: when the code on disk has moved since Rivet started, a page that died is not
+>   loaded into the older window. With nothing running Rivet restarts instead (as Restart Rivet does); while something runs the page is loaded and
+>   the restart is queued behind it, `version.queued` true, "Do not restart" takes it back (`Bridge.page_died`, 30 d).
 > - *Files*: with more than one lane, the `rivet-apply` processes of machines and Home Assistant get `RIVET_LANE` and write
 >   `apply-<lane>.log`; `apply.log` stays this PC's. Every patch of a shared file is read, changed and written
 >   inside `common.state_lock()`. Each of a run's processes holds run_lock shared, so the routine never works

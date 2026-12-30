@@ -228,7 +228,9 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   reads, at load and on focus) and `describe()` (words, runs `git rev-list --count` on THAT commit). The
   number is spec/metainfo version + commit count, nothing to bump per commit. Restart Rivet execs the
   launcher on disk; anything new that runs a child process belongs in `Bridge.restart_blocker`.
-  QA: `test_app_version`, selftest "version", e2e `newer` (a scratch checkout, a real restart).
+  A page that is loaded again comes from disk, the window's own code does not (2026-12-30 d): when the code on disk has
+  moved, `Bridge.page_died` restarts Rivet instead of loading it, or queues that restart behind whatever runs.
+  QA: `test_app_version`, selftest "version", e2e `newer` (a scratch checkout, a real restart), `newer-died`.
 - Fix it on another machine (2026-12-27 i, `backend/machines_fix.py`): Homebrew rows only, on a click.
   `brew_after` lists what is off by kind (`after_check.fix`), `mark()` turns that into `can_fix`
   (`steps` | `claude`), the only thing the page and the bridge look at. Rivet's own steps come first

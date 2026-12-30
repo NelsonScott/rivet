@@ -7,13 +7,17 @@
  *      is done"; pressed, the line says Rivet restarts when the update is done and offers "Do not restart";
  *      that takes it back; a stale restartApp without when_done is still refused
  *   4. pressed again: a REAL restart, by itself, once the update has ended (the run is not cut off). This same driver then runs in the new process (it sees the new
- *      page's window.__newer) and checks the version, the line gone and the list on screen. */
+ *      page's window.__newer) and checks the version, the line gone and the list on screen.
+ * "newer-died" (2026-12-30 d): the same until the line is there, then the page's own process ends with nothing
+ *      running. A page loaded again would be the newer page in the older window, so Rivet restarts by itself
+ *      instead; the new process is checked as in 4. */
 (function () {
   const log = (m) => console.log('[QA] newer: ' + m);
   const q = (s) => document.querySelector(s);
   const txt = (s) => ((q(s) || {}).textContent || '').replace(/\s+/g, ' ').trim();
   const post = (o) => window.webkit.messageHandlers.rivet.postMessage(JSON.stringify(o));
-  const shot = (name) => post({ cmd: 'qaShot', name });
+  const DIED = SCENARIO === 'newer-died';
+  const shot = (name) => post({ cmd: 'qaShot', name: DIED ? name.replace(/^newer-/, 'newer-died-') : name });
   const expect = (what, ok, got) => log((ok ? 'PASS ' : 'FAIL ') + what + (ok ? '' : ' (got: ' + got + ')'));
   const click = (s) => { const e = q(s); if (e) e.click(); return !!e; };
   const btn = () => q('[data-action="restart-app"]');
@@ -21,8 +25,9 @@
   const V1 = /^0\.\d+\.\d+\.1 \([0-9a-f]{7}\)$/, V2 = /^0\.\d+\.\d+\.2 \([0-9a-f]{7}\)$/;
   const NOTE = /^Rivet 0\.\d+\.\d+\.\d+ \([0-9a-f]{7}\) · opened (today )?\d\d:\d\d$/;
   const steps = [];
-  const until = (what, pred, fn, ms) => steps.push({ what, pred, fn, ms: ms || 10000 });
-  const pause = (ms) => { let t = 0; steps.push({ what: 'pause', pred: () => (t = t || Date.now()) && Date.now() - t >= ms, ms: ms + 2000 }); };
+  let closed = false;             // newer-died: the rest of part one is not walked
+  const until = (what, pred, fn, ms) => { if (!closed) steps.push({ what, pred, fn, ms: ms || 10000 }); };
+  const pause = (ms) => { let t = 0; until('pause', () => (t = t || Date.now()) && Date.now() - t >= ms, null, ms + 2000); };
   const snap = (name) => { pause(500); until('shot', () => true, () => shot(name)); pause(2500); };
   if (!window.__newer) {
     until('the list', list, () => {
@@ -51,6 +56,13 @@
       expect('the whole versions are in the tooltip', q('.newer-line').title.includes(v.disk.text) && q('.newer-line').title.includes(v.text), q('.newer-line').title);
     });
     snap('newer-3-line-light');
+    if (DIED) {
+      until('nothing runs', () => !window.rivet.state.checking, null, 15000);
+      pause(1500);
+      until('the page ends', () => true, () => { log('the page ends now: newer code on disk, nothing running'); post({ cmd: 'qaPageDies' }); });
+      until('this process to go away: Rivet restarts instead of loading the newer page into the old window', () => false, null, 25000);
+      closed = true;
+    }
     until('dark', () => true, () => click('#theme-btn'));
     snap('newer-4-line-dark');
     until('update a row', () => true, () => expect('an Other software update starts', click('.ew-row[data-id="uv:ruff"] [data-action="ew-update"]'), 'no button'));
@@ -83,7 +95,8 @@
     until('queued again', () => ver().queued, () => expect('queued again, and still this process', ruff() && ruff().phase === 'running', line()));
     until('this process to go away by itself, when the update has ended', () => false, null, 25000);
   } else {
-    until('the list again', list, () => {
+    // newer-died: had a check been running, the newer page is loaded into the old window first and the restart follows
+    until('the list again', () => list() && (!DIED || V2.test(window.rivet.state.version.text)), () => {
       const v = window.rivet.state.version;
       expect('the new window runs the new commit: ' + v.text, V2.test(v.text), v.text);
       expect('the line is gone', !v.disk && !q('.newer-line'), txt('.newer-line'));

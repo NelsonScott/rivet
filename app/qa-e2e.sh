@@ -71,7 +71,7 @@ DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other othe
 WINDOW_SCENARIOS="flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small big big-stop buttons buttons-dark buttons-run buttons-fix"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small big big-stop buttons buttons-dark buttons-run buttons-fix steam newer held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small big big-stop buttons buttons-dark buttons-run buttons-fix steam newer newer-died held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
   [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
@@ -466,7 +466,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json"
   fi
   APPDIR=${QA_APPDIR:-$HERE}        # QA_APPDIR=<another checkout>/app: these checks on that version of the app
-  if [ "$SC" = newer ]; then
+  if [ "${SC%-died}" = newer ]; then
     # 2026-12-27 j: the app runs from a scratch checkout of this tree, so a commit can land under the open
     # window and Restart Rivet can really restart it (single instance on, as for a user)
     DRIVER=$HERE/qa/driver-newer.js; LIMIT=100; ENVX="RIVET_QA_UNIQUE=1 FAKE_APPLY_SLOW=8"
@@ -521,7 +521,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     "$APPDIR/rivet-updater" --demo > "$LOG" 2>&1 &
   APP=$!
   [ -n "${QA_WORKER:-}" ] && launch_done
-  if [ "$SC" = newer ]; then
+  if [ "${SC%-died}" = newer ]; then
     ( while kill -0 $APP 2>/dev/null; do
         if grep -q '\[QA\] newer: want commit' "$LOG"; then
           echo 'window.__newer = true;' >> "$APPDIR/ui/app.js"
@@ -570,7 +570,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   sleep 6
   PY=$(pgrep -P $APP -f rivet_app.py || echo $APP)
   # after Restart Rivet the launcher's child is the new launcher, and the app is that one's child
-  [ "$SC" = newer ] && PY=$(pgrep -P "$(pgrep -P $APP | head -1)" -f rivet_app.py || echo $APP)
+  [ "${SC%-died}" = newer ] && PY=$(pgrep -P "$(pgrep -P $APP | head -1)" -f rivet_app.py || echo $APP)
   t1=$(awk '{print $14+$15}' /proc/$PY/stat 2>/dev/null); sleep 3; t2=$(awk '{print $14+$15}' /proc/$PY/stat 2>/dev/null)
   ticks=$(( ${t2:-0} - ${t1:-0} ))
   # a worker stops its app and takes the instance back while no other app starts (its WebKit would get it)
@@ -762,11 +762,14 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   if [ "$LIB" != /dev/null ] && grep -a 'CONSOLE.*ERROR\|receive(.*failed\|hit a bug' "$LOG" | head -5 | grep .; then
     echo "$SC: the page's console has the errors above"; EXTRA=bad
   fi
-  if [ "$SC" = newer ]; then
+  if [ "${SC%-died}" = newer ]; then
     n=$(grep -c 'qa: new python code' "$LOG"); m=$(grep -c "new python code, pid $PY\$" "$LOG")
     echo "$SC: the new Python code started $n time(s) (want 1), and it is the process that is running: $m (want 1)"
     { [ "$n" = 1 ] && [ "$m" = 1 ]; } || EXTRA=bad
     grep -q '\[QA\] newer: FAIL' "$LOG" && EXTRA=bad
+    if [ "$SC" = newer-died ] && ! grep -q 'restarting Rivet, not loading a newer page into this window' "$LOG"; then
+      echo "$SC: the app did not say that it restarts instead of loading the newer page"; EXTRA=bad
+    fi
     if kill -0 "$PY" 2>/dev/null; then echo "$SC: the app outlived the stop"; EXTRA=bad; fi
   fi
   if [ "$SC" = triage-late ]; then grep -q '\[QA\] triage-late: FAIL' "$LOG" && EXTRA=bad; fi

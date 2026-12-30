@@ -644,6 +644,37 @@ class Bridge:
             self.on_restart_app()
         return False
 
+    def page_died(self, load):
+        """The page's process ended and the window is about to load the page again: load() does that.
+        The page comes from disk, this process does not (2026-12-30 d). When the code on disk has moved since
+        Rivet started, a page loaded again would be a newer page in an older window. So with nothing running
+        Rivet restarts instead, the same restart as the button. While something runs the page is loaded all the
+        same (the run has to stay on screen) and the restart waits for its end: the new page hears `queued` and
+        offers "Do not restart". True = this takes care of it, the caller loads nothing."""
+        self.check_version(push=False)
+        if self._disk is None or not self.on_restart_app or not os.access(LAUNCHER, os.X_OK):
+            return False
+        if self.restart_blocker():
+            self._page_restart_later()
+            return False
+        GLib.idle_add(self._page_restart, load)        # not from inside WebKit's callback
+        return True
+
+    def _page_restart_later(self):
+        log("the page ended and the code on disk has moved: restarting Rivet when what runs is over (%s)" % self.restart_blocker())
+        if not self._restart_queued:
+            self._restart_queued, self._restart_calm = True, 0
+            GLib.timeout_add(self.RESTART_POLL_MS, self._restart_tick)
+
+    def _page_restart(self, load):
+        if self.restart_blocker():                     # something began in between: the page first, the restart after it
+            self._page_restart_later()
+            load()
+        else:
+            log("the page ended and the code on disk has moved: restarting Rivet, not loading a newer page into this window")
+            self.on_restart_app()
+        return False
+
     def _refresh_if_pre_boot(self):
         """A state.json written before the current boot describes the previous
         boot (typically the updates the reboot finished). The collector timer
@@ -3211,8 +3242,11 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
         self._page_deaths = [t for t in self._page_deaths if now - t < 60] + [now]
         again = len(self._page_deaths) <= self.PAGE_DEATHS
         log("the page's process ended (%s); %s" % (getattr(why, "value_nick", why), "loading it again" if again else "not again"))
-        if again:
-            self.webview.load_uri(Gio.File.new_for_path(INDEX).get_uri())
+        if again and not (self.bridge and self.bridge.page_died(self._load_page)):
+            self._load_page()
+
+    def _load_page(self):
+        self.webview.load_uri(Gio.File.new_for_path(INDEX).get_uri())
 
     def _on_attention(self):
         """Bridge callback: a question waits (a local action's `before`). A window closed meanwhile comes back."""
@@ -3415,6 +3449,11 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
             # move away and back; this runs what a real focus change runs
             log("qa: focus")
             self._on_focus()
+            return
+        if msg.get("cmd") == "qaPageDies" and os.environ.get("RIVET_QA_JS"):
+            # QA only: what a crash of the page's own process does (WebKit then says web-process-terminated)
+            log("qa: ending the page's process")
+            self.webview.terminate_web_process()
             return
         if msg.get("cmd") == "qaPassword" and os.environ.get("RIVET_QA_JS"):
             # QA only (never without a driver script): type into the native box and press a button of it
