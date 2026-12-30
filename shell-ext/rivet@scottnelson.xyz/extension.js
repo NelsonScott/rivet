@@ -112,7 +112,7 @@ class Indicator extends PanelMenu.Button {
         this.menu.actor.add_style_class_name('rivet-menu');
 
         const head = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false, style_class: 'rivet-head'});
-        const headBox = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'rivet-headbox'});
+        const headBox = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true, style_class: 'rivet-headbox'});
         this._summary = new St.Label({text: '…', style_class: 'rivet-summary', x_expand: true});
         this._summary.clutter_text.line_wrap = true;
         this._checked = new St.Label({text: '', style_class: 'rivet-checked', x_expand: true});
