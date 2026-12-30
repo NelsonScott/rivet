@@ -119,6 +119,36 @@ if "--other-remove" in sys.argv and not any(a.startswith("machine:") for a in sy
     out({"step": "done", "status": "ok", "summary": msg, "other": {"id": rid, "result": "removed", "item": None, "removed": True}})
     sys.exit(0)
 
+if os.environ.get("RIVET_FAKE_SCENARIO") == "leftovers":
+    # Leftovers (2026-12-30): the REAL rivet-apply on a made-up PC (backend/fixtures/fake_leftovers.py), one story per
+    # run: dnf wants one package more than planned; the password prompt is cancelled; it stops half way; one came back
+    # needed and the rest goes; put back. What the daemon was asked to do goes to leftovers-tx.log.
+    backend = os.path.join(HERE, "..", "..", "backend")
+    sys.path[:0] = [backend, os.path.join(backend, "fixtures")]
+    import fake_leftovers
+    import rivet_apply
+    sd = os.environ["RIVET_STATE_DIR"]
+    box = fake_leftovers.Box(os.path.join(sd, "box.json")).install(rivet_apply)
+    box.pace = 0.05
+    if "--plan" in sys.argv:
+        with open(os.path.join(sd, "leftovers-runs"), "a+") as fh:
+            fh.write("x")
+            fh.seek(0)
+            nth = len(fh.read())
+        if nth == 1:
+            box.also_remove = ["fwupd"]
+        elif nth == 2:
+            box.says_no = "GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: Not authorized"
+        elif nth == 3:
+            box.stop_after = 12
+        elif nth == 4:
+            box.needed_again("poppler-cpp.x86_64", "papers.x86_64")
+    rc = rivet_apply.main(sys.argv[1:])
+    with open(os.path.join(sd, "leftovers-tx.log"), "a") as fh:
+        fh.writelines("%s %d\n" % (mode, len(specs)) for mode, specs in box.transactions)
+    box.save()
+    sys.exit(rc)
+
 if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-fix" and ("--other-fix" in sys.argv or "--other-update" in sys.argv):
     # Fix it on another machine (2026-12-27 i): the REAL rivet-apply with fake_ssh.py as ssh. The
     # update leaves a stopped service, an unlinked formula and a missing dependency. The update's own steps and the first Fix it

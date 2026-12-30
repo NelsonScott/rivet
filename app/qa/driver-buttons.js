@@ -34,7 +34,7 @@
     // a way: the presses that lead to a view. Each view is one press further than the one it was found in.
     const ways = [[]];
     const go = async (way) => { home(quiet); await settle(); for (const s of way) { const e = all().find(x => sig(x) === s); if (!e) return false; await press(e); await settle(); } return true; };
-    while (ways.length && Date.now() - t0 < 90000) {
+    while (ways.length && Date.now() - t0 < 200000) {
       const way = ways.shift();
       if (!await go(way)) continue;
       if (screen !== 'list' && st().view === 'updates') continue;            // the list has its own turn

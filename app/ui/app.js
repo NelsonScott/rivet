@@ -63,6 +63,9 @@
     ewBatch: null,              // {ticked, ids, done, stopping, lanes}: the Other-software rows of a run in progress
     ewHaRestart: null,          // {phase, msg}: rivet-apply --ha-restart running (after an integration install)
     ewRestartAsk: null,         // the row id whose "Restart Home Assistant?" confirm is open
+    leftTick: false,            // 2026-12-30: "remove the packages nothing needs any more" is ticked; only a direct click ticks it
+    leftOpen: false,            // and its details are open
+    leftKeeping: null,          // "name.arch": Keep it / Offer it again was clicked, the fresh state has not come yet
     ewTicked: new Set(),        // Other-software row ids ticked for Update now (2026-11-10): only a direct click ticks one
     localAsk: null,             // 2026-12-29: {id, name, text, label}: a local action waits for Continue / Not now
     mgChanged: new Set(),       // 2026-12-27 r: machine ids whose "What changed" is open
@@ -144,6 +147,7 @@
     // "Update now" pre-sets the applying view before the app answers. If the answer is a
     // refusal (the bridge is busy: "Not now: another operation is still running"), there is
     // nothing to show on that screen: back to the list, with the message.
+    state.leftKeeping = null;
     if (state.starting || state.dropped || runOn()) {           // nothing started, or something else went wrong while a run goes on
       const presets = (state.starting || state.dropped) && state.view === 'applying' && state.apply && !state.apply.started;
       state.starting = false; state.dropped = false;
@@ -205,6 +209,7 @@
     // 2026-12-27 r: a result on another machine's row goes by itself at the next check (no Dismiss)
     const checkedAt = (doc.elsewhere && doc.elsewhere.checked_at) || null;
     for (const id of Object.keys(state.ewRuns)) { const r = state.ewRuns[id]; if (/^machine:/.test(id) && r.phase === 'done' && r.at !== undefined && checkedAt && r.at !== checkedAt && !shown.has(id)) delete state.ewRuns[id]; }
+    state.leftKeeping = null; if (!leftCount()) state.leftTick = false;
     state.mgKeeping = null; state.mgRoutine = null;        // their answer is in this document
     // a ticked row stays ticked while it exists and can still be updated from its row
     for (const id of [...state.ewTicked]) { const it = ewItemById(id); if (!it || !ewTickable(it)) state.ewTicked.delete(id); }
@@ -289,7 +294,7 @@
   /* Incoming: apply progress events                                     */
   /* ------------------------------------------------------------------ */
   // `release` (2026-11-03): the newer-Fedora download, last of all (CONTRACT "Release upgrade")
-  const STEP_ORDER = ['download', 'install', 'akmod', 'flatpak', 'fwupd', 'verify', 'release'];
+  const STEP_ORDER = ['download', 'install', 'akmod', 'flatpak', 'fwupd', 'verify', 'leftovers', 'release'];
   const STEP_LABEL = {
     download: 'Download',
     install: 'Install packages',
@@ -297,9 +302,11 @@
     flatpak: 'Update Flatpaks',
     fwupd: 'Firmware',
     verify: 'Verify',
+    leftovers: 'Remove what nothing needs',
     release: 'Download the new Fedora',
   };
-  function stepLabel(id) {
+  function stepLabel(id, ids) {
+    if (id === 'leftovers' && (ids || []).includes(LEFT_UNDO)) return 'Put packages back';
     if (id === 'release') { const r = releaseItem(); return r ? `Download Fedora ${r.to}` : STEP_LABEL.release; }
     return STEP_LABEL[id] || id;
   }
@@ -308,7 +315,9 @@
     const items = ids.map(byId).filter(Boolean);
     const has = (src) => items.some(i => i.source === src);
     const kmod = items.some(i => !isRelease(i) && (/^kernel/.test(i.name) || /^akmod-|^kmod-/.test(i.name)));
-    const want = new Set(['download', 'verify']);
+    const left = ids.includes(LEFT_REMOVE) || ids.includes(LEFT_UNDO);
+    const want = new Set(left && !items.length ? [] : ['download', 'verify']);
+    if (left) want.add('leftovers');
     if (items.some(i => i.source === 'dnf' && !isRelease(i))) want.add('install');
     if (kmod) want.add('akmod');
     if (has('flatpak')) want.add('flatpak');
@@ -319,7 +328,7 @@
 
   function newApply(ids) {
     const steps = planSteps(ids).map(id => ({
-      id, label: stepLabel(id), state: 'pending', pct: null, detail: '',
+      id, label: stepLabel(id, ids), state: 'pending', pct: null, detail: '',
       warn: id === 'akmod',
     }));
     const byStep = {};
@@ -329,7 +338,7 @@
 
   function ensureStep(a, id) {
     if (a.byId[id]) return a.byId[id];
-    const s = { id, label: stepLabel(id), state: 'pending', pct: null, detail: '', warn: id === 'akmod' };
+    const s = { id, label: stepLabel(id, a.planned), state: 'pending', pct: null, detail: '', warn: id === 'akmod' };
     a.byId[id] = s;
     // keep canonical order
     const want = STEP_ORDER.indexOf(id);
@@ -358,6 +367,8 @@
         if (s.state === 'active' && a.failed) s.state = 'fail'; else if (s.state === 'active') finishStep(s);
         else if (s.state === 'pending' && !a.failed) { s.state = 'skip'; s.detail = 'nothing to do'; }
       });
+      const left = (ev.results || {}).leftovers;
+      if (left && left.status !== 'skip') state.leftTick = false;      // it had its turn: what stayed is not tried again by itself
       if (ev.summary) pushLog(a, ev.summary, a.failed || a.warned ? 'warn' : 'ok');
       state.view = 'done';
       render();
@@ -973,10 +984,11 @@
 
   function renderHeader() {
     const nOther = ewTickedIds().length;          // 2026-11-10: ticked Other-software rows run after the system ones
-    const n = state.selected.size + nOther;
+    const nLeft = leftOn() ? 1 : 0;
+    const n = state.selected.size + nOther + nLeft;
     const away = ewTickedIds().map(ewItemById).some(it => it && (ewMachine(it) || it.source === 'ha')), shaker = ewShaker();
     const when = !away || !state.selected.size ? '' : shaker ? `. Other machines and Home Assistant start when the system updates are over, because they replace ${esc(shaker)}` : '. Other machines and Home Assistant run at the same time as this PC';
-    const nowTitle = !n ? ' title="Nothing is ticked"' : nOther ? ` title="${state.selected.size ? `${plural(state.selected.size, 'system update')} and ` : ''}${plural(nOther, 'Other software update')}${when}"` : '';
+    const nowTitle = !n ? ' title="Nothing is ticked"' : nOther || nLeft ? ` title="${andList([state.selected.size ? plural(state.selected.size, 'system update') : '', nLeft ? `removing ${plural(leftCount(), 'package')} nothing needs any more` : '', nOther ? plural(nOther, 'Other software update') : ''].filter(Boolean))}${when}"` : '';
     const h = host();
     const os = h.os || 'Fedora';
     let sub;
@@ -1015,7 +1027,7 @@
     } else if (state.view === 'empty' || state.view === 'error') {
       html = `<button class="btn" data-action="check-now">Check now</button>`;
       // nothing pending in dnf/Flatpak/fwupd, but Other-software rows can be ticked: they need the button too
-      if (state.view === 'empty' && ewItems().some(ewTickable)) html += `<button class="btn primary" data-action="update-now" ${n ? '' : 'disabled'}${nowTitle}>Update now <span class="count">${n}</span></button>`;
+      if (state.view === 'empty' && (leftCount() || ewItems().some(ewTickable))) html += `<button class="btn primary" data-action="update-now" ${n ? '' : 'disabled'}${nowTitle}>Update now <span class="count">${n}</span></button>`;
     } else if (state.view === 'loading' && showCheckButton()) {
       html = `<button class="btn" data-action="check-now" data-force="1">Check for updates</button>`;
     }
@@ -1036,7 +1048,7 @@
   /* ---- Updates list ---- */
   function renderUpdates() {
     const q = state.query.trim().toLowerCase();
-    const matches = (it) => !q || (`${it.display_name} ${it.name} ${it.verdict} ${it.from} ${it.to} ${it.ref} ${it.advisory ? it.advisory.id : ''}`).toLowerCase().includes(q);
+    const matches = (it) => !q || (`${it.display_name} ${it.name} ${it.verdict} ${it.from} ${it.to} ${it.ref} ${it.advisory ? it.advisory.id : ''} ${it.needs ? `${it.needs.what || ''} ${it.needs.line || ''}` : ''}`).toLowerCase().includes(q);
     const all = sortItems(allItems());
     const f = flags();
     const reboot = all.filter(it => it.requires_reboot).length;
@@ -1100,10 +1112,55 @@
       out += `</div>`;
     }
     if (!shown) out += `<div class="empty-search">Nothing matches “${esc(state.query)}”. <button class="btn small ghost" data-action="clear-search">Clear</button></div>`;
+    out += renderLeftovers(q);
     out += renderElsewhereSection(q);
     out += renderHeldSection();      // last: pins are the user's own "not now" (2026-11-03)
     out += `</div>`;
     return out;
+  }
+
+  /* ---- Leftovers (2026-12-30, CONTRACT.md "Leftovers") ----
+     state.json's top-level `leftovers`: ONE row for the packages of this PC that nothing needs any more. Like Other
+     software it is never in `selected`, a bulk button or a count; its own tick is the consent, and it goes into the
+     system part of the run as the id `leftovers:dnf`. "Put them back" is a run of its own, `leftovers:undo`. */
+  const LEFT_REMOVE = 'leftovers:dnf', LEFT_UNDO = 'leftovers:undo';
+  function leftovers() { const l = state.doc && state.doc.leftovers; return l && typeof l === 'object' && l.status === 'ok' ? l : null; }
+  function leftCount() { const l = leftovers(); return l ? (l.members || []).length : 0; }
+  function leftOn() { return state.leftTick && leftCount() > 0; }
+  function leftShown() { const l = leftovers(); return !!l && (leftCount() > 0 || !!l.undo || (l.kept || []).length > 0); }
+  // an update of a package nothing needs: the row says so and points here (not while the owner keeps it)
+  function isLeftover(it) { return !!(it.needs && it.needs.leftover) && ((leftovers() || {}).members || []).some(m => m.name === it.name); }
+  function leftTag(items) {
+    const n = items.filter(isLeftover).length;
+    if (!n) return '';
+    return `<button class="left-tag" data-action="scroll-left" title="Go to the packages nothing needs any more: you can remove them there">${n === items.length ? 'Nothing needs this any more' : `Nothing needs ${n} of these any more`} ↓</button>`;
+  }
+  function leftWait() { return ewBusy() || state.starting ? 'Wait: an update is still running' : ''; }
+  function renderLeftovers(q) {
+    const l = leftovers();
+    if (!leftShown()) return '';
+    const hit = (m) => !q || `${m.name} ${m.summary || ''} ${m.why || ''}`.toLowerCase().includes(q);
+    const members = (l.members || []).filter(hit), kept = (l.kept || []).filter(hit), stays = (l.stays || []).filter(hit), n = leftCount(), u = l.undo;
+    if (q && !members.length && !kept.length && !stays.length) return '';
+    const more = n + (l.kept || []).length + (l.stays || []).length > 0;       // something to open the row for
+    const on = leftOn(), open = more && (state.leftOpen || !!q), wait = leftWait(), off = wait || state.leftKeeping ? ` disabled title="${esc(wait || 'Saving your answer')}"` : '';
+    const days = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
+    const names = (xs) => xs.map(m => `<div class="left-m quiet"><span class="name">${esc(m.name)}</span><span class="what">${esc((m.why || '').charAt(0).toUpperCase() + (m.why || '').slice(1))}</span></div>`).join('');
+    let html = `<div class="group-h left-h"><span class="group-title">NOT NEEDED ANY MORE${n ? `<span class="n">${n}</span>` : ''}</span></div><div class="card left-card">`;
+    html += `<div class="row left-row ${open ? 'open' : ''}"${more ? ` data-action="left-expand" role="button" aria-expanded="${open}"` : ''}>
+      ${n ? `<span class="cb ${on ? 'on' : ''}" data-action="left-tick" role="checkbox" aria-checked="${on}" aria-label="Remove them in this run" tabindex="0" title="Remove them in this run, after the updates"></span>` : ''}
+      <div class="body"><div class="hd"><span class="name">${esc(n ? l.summary : 'Nothing to remove now')}</span></div>
+        <div class="verdict">${n ? 'They came along with something that no longer uses them. Tick to remove them; you can put them back for 30 days.' : (l.kept || []).length ? `You keep ${esc(andList((l.kept || []).slice(0, 3).map(m => m.name)))}${l.kept.length > 3 ? ` and ${l.kept.length - 3} more` : ''}.` : (l.stays || []).length ? 'What nothing needs stays for a reason: open this to see it.' : 'Every package on this PC is used by something, or was installed by you.'}</div></div>${more ? svgChev : ''}</div>`;
+    if (open) {
+      html += `<div class="left-d">
+        ${n ? `<p class="left-p">dnf, Fedora’s package tool, says no installed package needs these, and nobody asked for them by name. Rivet looks again right before it removes them and stops if dnf wants to touch anything else. What nobody can see from here: a program you built yourself might use one.</p>` : ''}
+        ${members.map(m => `<div class="left-m"><span class="name">${esc(m.name)}</span><span class="what" title="${esc(m.summary || '')}">${esc(m.summary || '')}</span><span class="size">${fmtBytes(m.size_bytes)}</span><button class="btn small ghost" data-action="left-keep" data-id="${esc(m.id)}" data-on="1" aria-label="Keep ${esc(m.name)}"${off || ` title="Never offer to remove ${esc(m.name)} again"`}>${state.leftKeeping === m.id ? 'Keeping…' : 'Keep it'}</button></div>`).join('')}
+        ${kept.length ? `<h4>YOU KEEP</h4>${kept.map(m => `<div class="left-m"><span class="name">${esc(m.name)}</span><span class="what">Nothing needs it, and Rivet leaves it alone.</span><button class="btn small ghost" data-action="left-keep" data-id="${esc(m.id)}" data-on="0" aria-label="Offer ${esc(m.name)} again"${off || ' title="List it with the others again"'}>Offer it again</button></div>`).join('')}` : ''}
+        ${stays.length ? `<h4>LEFT ALONE BY RIVET</h4>${names(stays)}` : ''}</div>`;
+    }
+    if (u && !q) html += `<div class="left-undo"><span>${esc(`${plural(u.count, 'package')} removed ${days(u.at)} (${fmtBytes(u.size_bytes)}). You can put ${u.count === 1 ? 'it' : 'them'} back until ${days(u.until)}.`)}</span>
+      <button class="btn small" data-action="left-undo"${wait ? ` disabled title="${wait}"` : ` title="${esc(u.names.slice(0, 12).join(', ') + (u.names.length > 12 ? ` and ${u.names.length - 12} more` : ''))}"`}>Put ${u.count === 1 ? 'it' : 'them'} back</button></div>`;
+    return html + '</div>';
   }
 
   /* ---- Other software (npm, pipx, uv, cargo, HA, podman, GNOME ext, AppImage) ---- */
@@ -2353,7 +2410,7 @@
     let html = `<div class="row ${blocked ? 'blocked' : ''} ${open ? 'open' : ''} ${release ? 'release' : ''}" data-action="expand" data-id="${esc(it.id)}" role="button" aria-expanded="${open}">
       <span class="cb ${on ? 'on' : ''} ${blocked ? 'disabled' : ''}" data-action="toggle-row" data-id="${esc(it.id)}" role="checkbox" aria-checked="${on}" tabindex="0" title="${blocked ? 'Blocked while Steam runs' : release ? 'Include the release upgrade in this run (it runs last)' : 'Include in this run'}"></span>
       <span class="risk ${risk}" title="${esc(label)}"></span>
-      <div class="body"><div class="hd"><span class="name">${esc(it.display_name || it.name)}</span><span class="ver">${verHtml(it)}${esc(cve)}</span></div>
+      <div class="body"><div class="hd"><span class="name">${esc(it.display_name || it.name)}</span><span class="ver">${verHtml(it)}${esc(cve)}</span>${leftTag([it])}</div>
         <div class="verdict">${esc(it.verdict || '')}</div></div>
       ${badgeHtml({ crit: isCritical(it), risk, badge: it.badge })}
       <span class="size" ${release ? 'title="The exact size is known once the download starts"' : ''}>${release ? '' : fmtBytes(it.size_bytes)}</span>${svgChev}</div>`;
@@ -2374,6 +2431,16 @@
     return `${esc(it.from)} <span class="newbuild" title="${esc(tip)}">· new build</span>`;
   }
 
+  // who needs the package and what it is (collector: leftovers.put_needs, from the rpm database; never the model)
+  function needsHtml(it, cluster) {
+    const ms = (cluster ? cluster.members : [it]).filter(m => m.needs);
+    if (!ms.length) return '';
+    const line = (m) => `${m.needs.what ? esc(m.needs.what.replace(/\.$/, '')) + '. ' : ''}${esc(m.needs.line || '')}`;
+    if (ms.length === 1) return `<h4>WHAT IT IS · WHO NEEDS IT</h4><div class="why needs"><p>${line(ms[0])}</p></div>`;
+    const more = ms.length - 5;
+    return `<h4>WHAT THEY ARE · WHO NEEDS THEM</h4><div class="why needs">${ms.slice(0, more > 1 ? 5 : 6).map(m => `<p><b>${esc(m.name)}</b> ${line(m)}</p>`).join('')}${more > 1 ? `<p>And ${more} more: open the list of packages and click one.</p>` : ''}</div>`;
+  }
+
   function renderDetails(it, label, cluster) {
     const adv = it.advisory ? it.advisory.id + (it.advisory.severity ? ' · ' + it.advisory.severity : '') : '—';
     const what = cluster
@@ -2383,7 +2450,7 @@
         <div><h4>RELEASE NOTES · EXCERPT</h4><div class="notes">${esc(it.notes_excerpt || 'No notes available.')}</div>
           <div class="meta"><span>${what}</span>${!cluster && it.build && it.build.from && it.build.to ? `<span>build: ${esc(it.build.from)} → ${esc(it.build.to)}</span>` : ''}<span>advisory: ${esc(adv)}</span>
           ${it.notes_url ? `<a href="${esc(it.notes_url)}" data-action="open-url" data-url="${esc(it.notes_url)}">full changelog ↗</a>` : ''}</div></div>
-        <div><h4>WHY ${esc(label.toUpperCase())}</h4><div class="why"><p>${esc(it.reasoning || '')}</p></div></div>
+        <div>${needsHtml(it, cluster)}<h4>WHY ${esc(label.toUpperCase())}</h4><div class="why"><p>${esc(it.reasoning || '')}</p></div></div>
       </div>`;
   }
 
@@ -2426,7 +2493,7 @@
     let html = `<div class="row cluster ${info.blocked ? 'blocked' : ''} ${open ? 'open' : ''} ${listOpen ? 'list-open' : ''}" data-action="expand" data-id="${esc(c.id)}" data-members="${n}" role="button" aria-expanded="${open}">
       <span class="cb ${on ? 'on' : mixed ? 'mixed' : ''} ${pool.length ? '' : 'disabled'}" data-action="toggle-row" data-id="${esc(c.id)}" role="checkbox" aria-checked="${on ? 'true' : mixed ? 'mixed' : 'false'}" tabindex="0" title="${pool.length ? `Include all ${n} ${noun} in this run` : 'Blocked while Steam runs'}"></span>
       <span class="risk ${info.risk}" title="${esc(label)}"></span>
-      <div class="body"><div class="hd"><span class="name">${esc(info.name)}</span><span class="pkgs" data-action="expand-cluster" data-id="${esc(c.id)}" data-open="${listOpen ? 1 : 0}" role="button" aria-expanded="${listOpen}" title="${listOpen ? 'Hide' : 'Show'} the ${noun}">· ${n} ${noun}</span><span class="ver">${ver}</span></div>
+      <div class="body"><div class="hd"><span class="name">${esc(info.name)}</span><span class="pkgs" data-action="expand-cluster" data-id="${esc(c.id)}" data-open="${listOpen ? 1 : 0}" role="button" aria-expanded="${listOpen}" title="${listOpen ? 'Hide' : 'Show'} the ${noun}">· ${n} ${noun}</span><span class="ver">${ver}</span>${leftTag(c.members)}</div>
         <div class="verdict">${esc(verdict)}</div></div>
       ${badgeHtml(info)}
       <span class="size">${fmtBytes(info.size)}</span>
@@ -2447,7 +2514,7 @@
     let html = `<div class="member ${blocked ? 'blocked' : ''} ${open ? 'open' : ''}" data-action="expand" data-id="${esc(it.id)}" role="button" aria-expanded="${open}">
       <span class="cb ${on ? 'on' : ''} ${blocked ? 'disabled' : ''}" data-action="toggle-row" data-id="${esc(it.id)}" role="checkbox" aria-checked="${on}" tabindex="0" title="${blocked ? 'Blocked while Steam runs' : 'Include in this run'}"></span>
       <span class="risk ${risk}" title="${esc(label)}"></span>
-      <span class="name">${esc(memberName(it))}</span><span class="ver">${verHtml(it)}</span>
+      <span class="name">${esc(memberName(it))}</span><span class="ver">${verHtml(it)}</span>${leftTag([it])}
       <span class="spacer"></span>
       ${badgeHtml({ crit: isCritical(it), risk, badge: it.badge })}
       <span class="size">${fmtBytes(it.size_bytes)}</span>${svgChev}</div>`;
@@ -2488,7 +2555,7 @@
       return `<div class="step ${st} ${s.warn ? 'warn' : ''} ${s.warned ? 'warned' : ''}"><span class="ic">${ic}</span>
         <div><div class="t">${esc(s.label)}${st === 'active' ? '…' : ''}</div>${s.detail ? `<div class="d">${esc(s.detail)}</div>` : ''}</div>${pct}</div>`;
     }).join('');
-    const tools = a.steps.map(s => ({ download: 'dnf5', install: 'dnf5', akmod: 'akmods', flatpak: 'flatpak', fwupd: 'fwupd', verify: 'modinfo', release: 'dnf5 system-upgrade' })[s.id] || s.id)
+    const tools = a.steps.map(s => ({ download: 'dnf5', install: 'dnf5', akmod: 'akmods', flatpak: 'flatpak', fwupd: 'fwupd', verify: 'modinfo', leftovers: 'dnf5', release: 'dnf5 system-upgrade' })[s.id] || s.id)
       .filter((v, i, arr) => arr.indexOf(v) === i).join(' · ');
     const note = a.byId.akmod
       ? '⚠ Rivet will not offer a restart until the NVIDIA module for the new kernel has been built and verified.'
@@ -2522,6 +2589,7 @@
       if (f.skipped) bits.push(`${f.skipped} skipped (Steam running)`);
       parts.push(bits.join(', '));
     }
+    if (R.leftovers && R.leftovers.done && (R.dnf || R.flatpak || R.fwupd)) parts.push(`${plural(R.leftovers.done, 'leftover')} ${R.leftovers.kind === 'undo' ? 'put back' : 'removed'}`);
     if (R.fwupd) {
       if (R.fwupd.ok) parts.push(R.fwupd.ok === 1 ? 'firmware staged' : `${R.fwupd.ok} firmware updates staged`);
       if (R.fwupd.failed) parts.push(`${plural(R.fwupd.failed, 'firmware update')} failed`);
@@ -2538,8 +2606,8 @@
     const warned = !!a.warned;
     const reboot = !!r.reboot_required;
     const kmodBad = r.kmod_verified === false;
-    const n = a.planned.length;
-    const R = r.results || {};
+    const n = a.planned.filter(id => id !== LEFT_REMOVE && id !== LEFT_UNDO).length;
+    const R = r.results || {}, lo = R.leftovers || null, onlyLeft = !n && a.planned.length > 0;      // a run of the leftovers alone
     const someLanded = !!((R.dnf && R.dnf.installed) || (R.flatpak && R.flatpak.ok) || (R.fwupd && R.fwupd.ok));
     // the newer Fedora is downloaded and waits for the restart (rivet-apply done.release)
     const rel = r.release && r.release.downloaded ? r.release : null;
@@ -2548,11 +2616,13 @@
     let cause;
     if (failed) cause = r.cause || r.summary || 'Something went wrong; the details below have the tool output.';
     else if (warned) cause = r.cause || (r.warnings || [])[0] || r.summary || '';
+    else if (onlyLeft) cause = (lo && lo.msg) || r.summary || '';
     else if (rel) cause = `${plural(n - 1, 'update')} applied. Fedora ${esc(rel.version)} downloaded.`;
-    else cause = `${plural(n, 'update')} applied.`;
+    else cause = `${plural(n, 'update')} applied.` + (lo && lo.status === 'ok' ? ' ' + lo.msg : '');
 
     // 2. what succeeded vs failed
-    const counts = tally(r);
+    const counts = onlyLeft ? '' : tally(r);
+    const alone = lo && !onlyLeft && lo.status === 'skip' ? lo.msg : '';      // ticked, and it had no turn: said, never silent
     const miss = (R.dnf && R.dnf.missing) || [];
     const missing = miss.length
       ? `Not installed: ${miss.slice(0, 8).join(', ')}${miss.length > 8 ? ` and ${miss.length - 8} more` : ''}` : '';
@@ -2597,12 +2667,14 @@
     // 2026-12-30: and not while another machine or Home Assistant still works
     const hold = runOn();
     const waits = hold ? runWaits() : '', held = hold ? ` disabled title="Wait: Other software is still updating. ${esc(waits)}"` : '';
-    const fixBtn = (cls) => noClaude() ? noClaudeNote() : `<button class="btn ${cls}" data-action="fix-it"${held || ' title="Ask Claude to look into it and propose a fix"'}>Fix it</button>`;
+    // a removal Rivet refused or dnf stopped is not for Claude to push through
+    const noFix = onlyLeft || (!failed && !kmodBad && !!lo && /^(warn|fail)$/.test(lo.status) && (r.warnings || []).length < 2);
+    const fixBtn = (cls) => noFix ? '' : noClaude() ? noClaudeNote() : `<button class="btn ${cls}" data-action="fix-it"${held || ' title="Ask Claude to look into it and propose a fix"'}>Fix it</button>`;
     const restartBtns = `<button class="btn primary" data-action="restart-now" ${rel ? `data-release="${esc(rel.version)}"` : ''} ${kmodBad ? 'disabled title="Blocked: the NVIDIA module was not verified"' : hold ? held : rel ? `title="Restart into the Fedora ${esc(rel.version)} installer"` : ''}>Restart now</button><button class="btn" data-action="restart-later"${held}>Later</button>`;
     const actions = failed && rel
       ? `${restartBtns}<button class="btn" data-action="back-to-list"${held}>Back to updates</button>${fixBtn('')}`
       : failed
-      ? `<button class="btn" data-action="back-to-list"${held}>Back to updates</button><button class="btn" data-action="check-now"${held}>Check again</button>${fixBtn('primary')}`
+      ? `<button class="btn" data-action="back-to-list"${held}>Back to updates</button><button class="btn${onlyLeft ? ' primary' : ''}" data-action="check-now"${held}>Check again</button>${fixBtn('primary')}`
       : kmodBad ? `${restartBtns}${fixBtn('primary')}`
       : reboot ? restartBtns + (warned ? fixBtn('') : '')
       : `<button class="btn primary" data-action="restart-later"${held}>Done</button>${warned ? fixBtn('') : ''}`;
@@ -2610,7 +2682,9 @@
     // 2026-12-30: under 50 rows nobody finds Restart now; a long list comes after the buttons
     const buttons = `${waits ? `<p class="then-note" role="status">${esc(waits)}</p>` : ''}<div class="actions">${actions}</div>`, long = rows.length > 6;
     const tone = failed || kmodBad ? 'bad' : warned ? 'warn' : '';
-    const title = failed ? (someLanded ? 'Some updates failed' : 'Update failed')
+    const undo = a.planned.includes(LEFT_UNDO);
+    const title = onlyLeft && !hold && !rows.length ? (failed ? (undo ? 'Nothing was put back' : 'Nothing was removed') : lo && lo.status === 'skip' ? 'Nothing to remove' : warned ? 'Done, with a warning' : 'All done')
+      : failed ? (someLanded ? 'Some updates failed' : 'Update failed')
       : kmodBad ? 'Applied — do not reboot yet'
       : warned ? 'Updated, with a warning' : rel ? `Ready for Fedora ${esc(rel.version)}` : hold || left ? 'System updates are done' : 'All done';
     return `<div class="hero result ${tone}"><div class="inner">
@@ -2619,6 +2693,7 @@
       <p class="cause">${esc(cause)}</p>
       ${counts ? `<div class="tally">${esc(counts)}</div>` : ''}
       ${missing ? `<div class="missing">${esc(missing)}</div>` : ''}
+      ${alone ? `<div class="missing left-alone">${esc(alone)}</div>` : ''}
       ${rb ? `<div class="rebootline ${rbCls}">${esc(rb)}</div>` : ''}
       ${long ? buttons : ''}
       ${renderThen(a)}
@@ -2820,8 +2895,8 @@
     </div>`;
   }
   function renderEmpty() {
-    if (heldItems().length || ewItems().length || (flags().flatpak_remote_errors || []).length) {
-      return `${renderStatusStrip()}<div class="list" id="list">${renderElsewhereSection('', true)}${renderHeldSection()}</div>`;
+    if (heldItems().length || ewItems().length || leftShown() || (flags().flatpak_remote_errors || []).length) {
+      return `${renderStatusStrip()}<div class="list" id="list">${renderLeftovers('')}${renderElsewhereSection('', true)}${renderHeldSection()}</div>`;
     }
     const sub = kernelLine();
     return `<div class="hero trimmed"><div class="inner">
@@ -2981,7 +3056,7 @@
     'expand-cluster': (t) => { const id = t.dataset.id; t.dataset.open === '1' ? state.openClusters.delete(id) : state.openClusters.add(id); },
     'toggle-routine': (t) => { state.routineOpen = t.dataset.open !== '1'; writeLS('rivet.routineOpen', state.routineOpen ? '1' : '0'); },
     'update-now': (t) => {
-      const ids = [...state.selected];
+      const ids = [...state.selected].concat(leftOn() ? [LEFT_REMOVE] : []);
       const other = ewTickedIds();               // 2026-11-10: ticked Other software, after the system run
       if (!ids.length && !other.length) return;
       // One run at a time: a second click (double-click, or a click that lands before the
@@ -2996,6 +3071,21 @@
       if (!other.some(id => ewPassword(ewItemById(id)))) { state.apply = newApply(ids); state.apply.then = other; state.view = 'applying'; }
       send({ cmd: 'apply', items: ids, then: other });
     },
+    'left-tick': () => { if (leftCount()) state.leftTick = !state.leftTick; },
+    'left-expand': () => { state.leftOpen = !state.leftOpen; },
+    'left-keep': (t) => {
+      if (!t.dataset.id || state.leftKeeping || leftWait()) return;
+      state.leftKeeping = t.dataset.id;
+      send({ cmd: 'leftoverKeep', id: t.dataset.id, on: t.dataset.on === '1' });
+    },
+    // the click is the consent, as a tick is; the selection stays as it was
+    'left-undo': () => {
+      if (!(leftovers() || {}).undo || leftWait() || state.view === 'applying') return;
+      state.starting = true;
+      state.apply = newApply([LEFT_UNDO]); state.apply.then = []; state.view = 'applying';
+      send({ cmd: 'apply', items: [LEFT_UNDO], then: [] });
+    },
+    'scroll-left': () => { setTimeout(() => { const n = document.querySelector('.left-h'), l = document.getElementById('list'); if (n && l) l.scrollTop += n.getBoundingClientRect().top - l.getBoundingClientRect().top - 14; }, 0); },
     'ew-tick': (t) => {
       const it = ewItemById(t.dataset.id);
       if (!it || !ewTickable(it)) return;
@@ -3548,6 +3638,11 @@
       // 2026-12-27 r/s: the two answers the redesign sends; like the bridge, a fresh state is the reply
       case 'machineRoutine': mockMachines(d => { const m = ((d.elsewhere || {}).machines || []).find(x => x.id === msg.id); if (m) m.routine = msg.on === true ? 'on' : 'off'; }); break;
       case 'machineKeep': mockMachines(d => { for (const it of ((d.elsewhere || {}).items || [])) if (it.machine === msg.id) for (const p of (it.members || [])) if ((p.cask ? 'cask:' : 'formula:') + p.name === msg.package) { p.kept = true; delete p.remove; } }); break;
+      case 'leftoverKeep': mockMachines(d => { const l = d.leftovers; if (!l) return;
+        const [from, to] = msg.on ? [l.members, l.kept] : [l.kept, l.members], i = from.findIndex(m => m.id === msg.id);
+        if (i >= 0) to.push(from.splice(i, 1)[0]);
+        l.count = l.members.length; l.size_bytes = l.members.reduce((n, m) => n + (m.size_bytes || 0), 0);
+        l.summary = `${plural(l.count, 'package')} nothing needs any more (${fmtBytes(l.size_bytes)})`; }); break;
       case 'restartApp': later(300, () => { if (mockVersion.disk) { mockVersion.queued = msg.when_done === true && !!restartWait(); receive({ type: 'version', version: clone(mockVersion) }); if (!mockVersion.queued) toast('(mock) Rivet would restart here.', false, 3000); } }); break;
       case 'restartCancel': mockVersion.queued = false; receive({ type: 'version', version: clone(mockVersion) }); break;
       case 'otherFix': later(1200, () => receive({ type: 'other', event: { other_id: msg.id, step: 'done', status: 'ok', summary: 'Fixed: Home Assistant needed a restart to load it (mock: nothing ran).', other: { id: msg.id, result: 'fixed', item: null } } })); break;

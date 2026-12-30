@@ -1,5 +1,9 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Added 2026-12-30 d: who needs a package, and the packages nothing needs any more.** Item field `needs`, top-level
+> `leftovers`, the plan ids `leftovers:dnf` / `leftovers:undo`, the step `leftovers`, `rivet-apply --leftover-keep`, the
+> bridge command `leftoverKeep`. See "Leftovers".
+>
 > **Added 2026-12-30 c: `{"type": "many", "msgs": [...]}`.** Lines of output (`progress` / `other` events with
 > `status: "progress"`) reach the page in bundles of at most 300, about every 50 ms and never before the page took
 > the last one (`PageQueue` in `app/rivet_app.py`); of a burst the oldest lines are dropped, the log file has them all.
@@ -628,6 +632,56 @@ once per 5 s, and after Quit Steam. Never while a collector it started runs, an 
 trial runs, an Other software run or bulk run is going, or a doctor runs; a Quit Steam that hits
 one of those runs its re-check when it ends. `rivet-apply` still refuses runtime updates while
 Steam is live (the safety net when the re-check is late).
+
+## Leftovers (who needs a package, and what nothing needs), added 2026-12-30
+
+Why: the owner asked what kmodtool is and why he should bother updating it. Both answers are facts on the disk; no
+model is asked and nothing is guessed (Linux keeps no record of what somebody "never uses").
+
+**Reading** (`backend/rpm_facts.py`): one child process reads the rpm database (python3-rpm), dnf's reasons
+(`/usr/lib/sysimage/libdnf5/packages.toml`), `dnf5 repoquery --installed --unneeded` and `--extras` (`--cacheonly`),
+all read-only. The answer is kept in `rpm-facts.json`, keyed by the rpm database and packages.toml (size and time),
+24 h at most: by database and not by package version, because who needs a package changes when OTHERS change. The list
+never waits: 0.2 s after everything else is read, state.json goes out without it and is patched when it lands.
+`RIVET_NO_LEFTOVERS=1` turns it off; `RIVET_RPM_FACTS=<file>` is a made-up PC (QA); `--fixture` alone never reads this one.
+
+**Item field `needs`** (dnf rows; absent = not known):
+```json
+"needs": {"by": ["akmod-nvidia", "akmods"], "by_count": 2, "came": "user | group | dependency | unknown",
+          "line": "Needed by akmod-nvidia and akmods.", "what": "Tool for building kmod packages", "leftover": false}
+```
+`by` holds four names at most, those somebody chose first. `what` is the package's own summary. It is in the row's details,
+not in its sentence.
+
+**Top-level `leftovers`** (not a group: in no count, flag, badge or notification, never in `selected`):
+```json
+"leftovers": {"status": "ok | unknown", "why": null, "checked_at": "...", "count": 34, "size_bytes": 86000000,
+  "summary": "34 packages nothing needs any more (86 MB)",
+  "members": [{"id": "flashrom.x86_64", "name", "arch", "evr", "size_bytes", "summary", "used_by": ["other leftovers"]}],
+  "kept":  [{"id", "name", "why"}], "stays": [{"id", "name", "why"}],
+  "undo": null | {"count", "size_bytes", "names", "at", "until"}}
+```
+`unknown` (the database or dnf's list cannot be read) shows nothing. `members` starts from dnf's own unneeded list; the
+rules in `leftovers.why_stays` take packages out, one test each (`test_leftovers.ItStays`): the kernel, its modules, NVIDIA,
+starting the PC, systemd, glibc and the like, what installs packages, what the network, ssh and Rivet stand on
+(`lanes.SHAKES`), what dnf protects or a versionlock holds, any reason but a dependency, several versions at once, kept by
+the owner, and what no repository has any more (it could not be put back). What a package that stays uses, or is used by,
+stays with it (`split`).
+
+**Removing**: `leftovers:dnf` in a plan, only by the row's own tick (it asks nothing). After this PC's updates, in the
+same `rivet-apply`, as its own dnf5daemon transaction (its polkit action; no other way in). The list is worked out again:
+only what the page showed AND nothing needs now. dnf's resolved transaction must remove exactly those packages at those
+versions and do nothing else, or nothing runs. Afterwards the rpm database decides, package by package. Not at all
+(`skip`, said on the result) when an update failed, a new Fedora is downloaded in the run, or a held build is on trial.
+**Putting back**: `leftovers:undo`, 30 days, an install of the names in `leftovers-removed.json` (written before the
+transaction, so a run cut off can still be undone); refused when it would remove or change anything. dnf then counts them as
+installed by you, so they are not offered again. Both report as step `leftovers` and
+`done.results.leftovers {kind: remove | undo, status: ok | warn | fail | skip, planned, done, size_bytes, failed, stayed:
+[{name, why}], extra, msg, cause, error}`; beside good updates a problem is a warning, never a failed update.
+**Keep it**: `rivet-apply --leftover-keep NAME.ARCH [--off]` writes `leftovers-kept.json` and the row in state.json.
+
+On the page: one card, "Not needed any more", before Other software. The update of a leftover is not skipped; its row says
+"Nothing needs this any more" and links to that card.
 
 ## Held back (Flatpak refs pinned with `flatpak mask`), added 2026-09-21
 
@@ -2226,6 +2280,9 @@ in this section. Same DOM contract and selection semantics as above.
 Window: 1280x860 default, remembers size; GTK4 + WebKitGTK 6.0 via gi (`gi.require_version('WebKit','6.0')`).
 Set `GSK_RENDERER=cairo` and `WEBKIT_DISABLE_DMABUF_RENDERER=1` in the launcher (WebKitGTK
 needs both on some NVIDIA setups).
+
+**Keep a leftover (2026-12-30).** `leftoverKeep {id: "name.arch", on}` (`on` false: offer it again) runs `rivet-apply
+--leftover-keep`, then pushes a fresh `state`, like the next two. Removing and putting back have no command of their own: they are ids in `apply {items}`.
 
 **Answers about another machine (2026-12-27 s).** `machineRoutine {id, on}` (`on` a bool) and `machineKeep {id, package}`
 (`id` = the machine's id, `package` = `cask:<name>` / `formula:<name>`) start `rivet-apply --machine-routine` /

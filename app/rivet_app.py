@@ -2055,10 +2055,24 @@ class Bridge:
             return False
         return self._machine_answer(msg, ["--machine-keep", str(msg.get("id") or ""), "--package", str(msg["package"])])
 
+    # leftovers.NA_RE: "evince-libs.x86_64"
+    LEFTOVER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}\.[a-z0-9_]{2,12}\Z")
+
+    def cmd_leftoverKeep(self, msg):
+        """{id: "evince-libs.x86_64", on: bool}: never offer to remove this package of this PC (on: false: offer it again)."""
+        if not isinstance(msg.get("on"), bool) or not self.LEFTOVER_RE.match(str(msg.get("id") or "")):
+            log("leftoverKeep refused: on=%r" % (msg.get("on"),))
+            return False
+        return self._save_answer(["--leftover-keep", str(msg["id"])] + ([] if msg["on"] else ["--off"]))
+
     def _machine_answer(self, msg, args):
         if not self.MACHINE_ID_RE.match(str(msg.get("id") or "")):
             log("%s refused: an odd id" % args[0])
             return False
+        return self._save_answer(args)
+
+    def _save_answer(self, args):
+        """One short rivet-apply that writes an answer down and puts it into state.json; then the page gets the state."""
         env_cmd = os.environ.get("RIVET_APPLY_CMD")
         if not env_cmd and (self.demo or not os.path.exists(APPLY_BIN)):
             self.push_error("Demo: nothing was saved." if self.demo else "rivet-apply is not installed yet (%s)." % APPLY_BIN)

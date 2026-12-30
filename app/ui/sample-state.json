@@ -42,7 +42,7 @@
           "badge": "security",
           "verdict": "Fixes CVE-2026-4417, a remotely triggerable crash in TLS 1.3 handshake parsing. Install today.",
           "reasoning": "The advisory is rated important and the affected code path (TLS 1.3 server-side handshake) is reachable by anything on this box that terminates TLS: sshd is unaffected, but a local web server such as Caddy is. There is no configuration workaround. The fix is a point release on the same 3.5 branch with no API changes, so applying it is low risk and needs no reboot; long-running services pick it up on restart.",
-          "notes_excerpt": "openssl 3.5.2 \u2014 security release\n\n* CVE-2026-4417: out-of-bounds read while parsing a malformed ClientHello\n  with a truncated key_share extension. A remote peer can crash any\n  process accepting TLS 1.3 connections. Severity: important.\n* Fixed a memory leak in X509_STORE_CTX when verification fails early.",
+          "notes_excerpt": "openssl 3.5.2 — security release\n\n* CVE-2026-4417: out-of-bounds read while parsing a malformed ClientHello\n  with a truncated key_share extension. A remote peer can crash any\n  process accepting TLS 1.3 connections. Severity: important.\n* Fixed a memory leak in X509_STORE_CTX when verification fails early.",
           "notes_url": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-8d31e5",
           "advisory": {
             "id": "FEDORA-2026-8d31e5",
@@ -51,7 +51,18 @@
           },
           "requires_reboot": false,
           "blocked_by": null,
-          "selected_default": true
+          "selected_default": true,
+          "needs": {
+            "by": [
+              "ca-certificates",
+              "mokutil"
+            ],
+            "by_count": 4,
+            "came": "dependency",
+            "line": "Needed by ca-certificates, mokutil and 2 more.",
+            "what": "Utilities from the general purpose cryptography library with TLS implementation",
+            "leftover": false
+          }
         },
         {
           "id": "dnf:kernel",
@@ -66,7 +77,7 @@
           "badge": "reboot",
           "verdict": "Routine stable bump: amdgpu suspend regression and a Btrfs corner case fixed. Needs a reboot.",
           "reasoning": "Stable-branch release; the delta is bug fixes only. This GPU is NVIDIA, so the amdgpu change is irrelevant, but the xhci hub quirk matches the Genesys hub on the Blue Yeti path. Caution rather than safe because a new kernel needs a reboot, and because akmod-nvidia must finish rebuilding for 7.2.5 before that reboot or the desktop will not start.",
-          "notes_excerpt": "Linux 7.2.5 \u2014 stable\n\n* amdgpu: fix resume from s2idle on RDNA4 (regression in 7.2.3)\n* btrfs: avoid ENOSPC on nearly-full metadata chunk during balance\n* xhci: quirk for Genesys Logic hubs dropping devices on wake\n* 143 other changes, mostly driver fixes",
+          "notes_excerpt": "Linux 7.2.5 — stable\n\n* amdgpu: fix resume from s2idle on RDNA4 (regression in 7.2.3)\n* btrfs: avoid ENOSPC on nearly-full metadata chunk during balance\n* xhci: quirk for Genesys Logic hubs dropping devices on wake\n* 143 other changes, mostly driver fixes",
           "notes_url": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-77a0c2",
           "advisory": {
             "id": "FEDORA-2026-77a0c2",
@@ -75,7 +86,15 @@
           },
           "requires_reboot": true,
           "blocked_by": null,
-          "selected_default": true
+          "selected_default": true,
+          "needs": {
+            "by": [],
+            "by_count": 0,
+            "came": "user",
+            "line": "It is part of Fedora's base. No other package needs it.",
+            "what": "The Linux kernel",
+            "leftover": false
+          }
         },
         {
           "id": "dnf:akmod-nvidia",
@@ -89,13 +108,21 @@
           "risk": "yellow",
           "badge": "rebuild",
           "verdict": "New 615 driver branch. The NVIDIA module must rebuild before reboot or you boot to a black screen.",
-          "reasoning": "This is a branch change (610 \u2192 615), not a point release, which is why it is caution rather than safe. The akmod builds the kernel module locally after install; Rivet runs that build as its own step and only offers the restart once the module for 7.2.5 exists and modinfo confirms it. The explicit-sync fixes matter here: two monitors on Wayland.",
-          "notes_excerpt": "NVIDIA 615.71.09 (RPM Fusion akmod)\n\n* New production branch 615\n* Wayland: explicit sync fixes for GNOME 50 on multi-monitor\n* Fixes flicker after resume with DisplayPort MST\n* Drops support for Maxwell (GTX 9xx) \u2014 not applicable here",
+          "reasoning": "This is a branch change (610 → 615), not a point release, which is why it is caution rather than safe. The akmod builds the kernel module locally after install; Rivet runs that build as its own step and only offers the restart once the module for 7.2.5 exists and modinfo confirms it. The explicit-sync fixes matter here: two monitors on Wayland.",
+          "notes_excerpt": "NVIDIA 615.71.09 (RPM Fusion akmod)\n\n* New production branch 615\n* Wayland: explicit sync fixes for GNOME 50 on multi-monitor\n* Fixes flicker after resume with DisplayPort MST\n* Drops support for Maxwell (GTX 9xx) — not applicable here",
           "notes_url": "https://rpmfusion.org/",
           "advisory": null,
           "requires_reboot": true,
           "blocked_by": null,
-          "selected_default": true
+          "selected_default": true,
+          "needs": {
+            "by": [],
+            "by_count": 0,
+            "came": "user",
+            "line": "You installed it. No other package needs it.",
+            "what": "Akmod package for nvidia kernel module(s)",
+            "leftover": false
+          }
         },
         {
           "id": "dnf:gnome-software",
@@ -110,7 +137,7 @@
           "badge": null,
           "verdict": "Bug-fix release; safe. Stays installed for the app store, Rivet handles updates.",
           "reasoning": "Point release of the same GNOME cycle, bug fixes and translations only. Rivet has replaced its updater role (download-updates is off), but it is harmless to keep it current for browsing and installing apps.",
-          "notes_excerpt": "gnome-software 50.4\n\n* Fix crash when a Flatpak remote is unreachable during refresh\n* Correctly show \u201cRestart required\u201d for firmware updates\n* Translation updates",
+          "notes_excerpt": "gnome-software 50.4\n\n* Fix crash when a Flatpak remote is unreachable during refresh\n* Correctly show “Restart required” for firmware updates\n* Translation updates",
           "notes_url": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-b03e91",
           "advisory": {
             "id": "FEDORA-2026-b03e91",
@@ -119,7 +146,15 @@
           },
           "requires_reboot": false,
           "blocked_by": null,
-          "selected_default": true
+          "selected_default": true,
+          "needs": {
+            "by": [],
+            "by_count": 0,
+            "came": "group",
+            "line": "It is part of Fedora's base. No other package needs it.",
+            "what": "A software center for GNOME",
+            "leftover": false
+          }
         },
         {
           "id": "dnf:gstreamer1",
@@ -134,7 +169,7 @@
           "badge": null,
           "verdict": "Core library point release with bug fixes only; no format changes. Safe.",
           "reasoning": "Point release inside the same 1.28 branch: the changelog lists only bug fixes and no plugin or format changes. Nothing on this machine pins a GStreamer version. No restart and no conflict with anything running.",
-          "notes_excerpt": "gstreamer1 1.28.7 \u2014 stable release\n\n* Bug-fix release, ABI/API compatible with 1.28.x\n* No new plugins, no format changes\n* Fixes: race in GstBus when flushing",
+          "notes_excerpt": "gstreamer1 1.28.7 — stable release\n\n* Bug-fix release, ABI/API compatible with 1.28.x\n* No new plugins, no format changes\n* Fixes: race in GstBus when flushing",
           "notes_url": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-1f2c9a",
           "advisory": {
             "id": "FEDORA-2026-1f2c9a",
@@ -143,7 +178,18 @@
           },
           "requires_reboot": false,
           "blocked_by": null,
-          "selected_default": true
+          "selected_default": true,
+          "needs": {
+            "by": [
+              "gtk4",
+              "webkitgtk6.0"
+            ],
+            "by_count": 23,
+            "came": "dependency",
+            "line": "Needed by gtk4, webkitgtk6.0 and 21 more.",
+            "what": "GStreamer streaming media framework runtime",
+            "leftover": false
+          }
         },
         {
           "id": "dnf:gstreamer1-plugins-base",
@@ -158,7 +204,7 @@
           "badge": null,
           "verdict": "Point release; fixes float audio clipping. Safe.",
           "reasoning": "Point release inside the same 1.28 branch: the changelog lists only bug fixes and no plugin or format changes. Nothing on this machine pins a GStreamer version. No restart and no conflict with anything running.",
-          "notes_excerpt": "gstreamer1-plugins-base 1.28.7 \u2014 stable release\n\n* Bug-fix release, ABI/API compatible with 1.28.x\n* No new plugins, no format changes\n* Fixes: audioconvert clipping with float32 input",
+          "notes_excerpt": "gstreamer1-plugins-base 1.28.7 — stable release\n\n* Bug-fix release, ABI/API compatible with 1.28.x\n* No new plugins, no format changes\n* Fixes: audioconvert clipping with float32 input",
           "notes_url": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-1f2c9a",
           "advisory": {
             "id": "FEDORA-2026-1f2c9a",
@@ -182,7 +228,7 @@
           "badge": null,
           "verdict": "Point release; Matroska seeking fix. Safe.",
           "reasoning": "Point release inside the same 1.28 branch: the changelog lists only bug fixes and no plugin or format changes. Nothing on this machine pins a GStreamer version. No restart and no conflict with anything running.",
-          "notes_excerpt": "gstreamer1-plugins-good 1.28.7 \u2014 stable release\n\n* Bug-fix release, ABI/API compatible with 1.28.x\n* No new plugins, no format changes\n* Fixes: matroskademux seeking on files with cues at end",
+          "notes_excerpt": "gstreamer1-plugins-good 1.28.7 — stable release\n\n* Bug-fix release, ABI/API compatible with 1.28.x\n* No new plugins, no format changes\n* Fixes: matroskademux seeking on files with cues at end",
           "notes_url": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-1f2c9a",
           "advisory": {
             "id": "FEDORA-2026-1f2c9a",
@@ -206,7 +252,7 @@
           "badge": null,
           "verdict": "Point release; AV1 parser fix. Safe.",
           "reasoning": "Point release inside the same 1.28 branch: the changelog lists only bug fixes and no plugin or format changes. Nothing on this machine pins a GStreamer version. No restart and no conflict with anything running.",
-          "notes_excerpt": "gstreamer1-plugins-bad-free 1.28.7 \u2014 stable release\n\n* Bug-fix release, ABI/API compatible with 1.28.x\n* No new plugins, no format changes\n* Fixes: AV1 parser on odd-sized frames",
+          "notes_excerpt": "gstreamer1-plugins-bad-free 1.28.7 — stable release\n\n* Bug-fix release, ABI/API compatible with 1.28.x\n* No new plugins, no format changes\n* Fixes: AV1 parser on odd-sized frames",
           "notes_url": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-1f2c9a",
           "advisory": {
             "id": "FEDORA-2026-1f2c9a",
@@ -230,7 +276,7 @@
           "badge": null,
           "verdict": "Point release; x264 keyframe fix. Safe.",
           "reasoning": "Point release inside the same 1.28 branch: the changelog lists only bug fixes and no plugin or format changes. Nothing on this machine pins a GStreamer version. No restart and no conflict with anything running.",
-          "notes_excerpt": "gstreamer1-plugins-ugly-free 1.28.7 \u2014 stable release\n\n* Bug-fix release, ABI/API compatible with 1.28.x\n* No new plugins, no format changes\n* Fixes: x264enc keyframe interval reset",
+          "notes_excerpt": "gstreamer1-plugins-ugly-free 1.28.7 — stable release\n\n* Bug-fix release, ABI/API compatible with 1.28.x\n* No new plugins, no format changes\n* Fixes: x264enc keyframe interval reset",
           "notes_url": "https://bodhi.fedoraproject.org/updates/FEDORA-2026-1f2c9a",
           "advisory": {
             "id": "FEDORA-2026-1f2c9a",
@@ -261,7 +307,7 @@
           "badge": "blocked",
           "verdict": "Runtime shared by 14 apps. Steam is using it now; swapping it underneath breaks game launches.",
           "reasoning": "Steam (com.valvesoftware.Steam) is running on this runtime right now. Flatpak commits the new runtime atomically, but the running Steam keeps the old deployment mapped while anything launched afterwards gets the new one, which breaks Proton prefixes until Steam restarts. Flagged as a conflict rather than a security risk: the bundled libxml2 CVE is moderate and not reachable from a game. Quit Steam and this becomes a safe update.",
-          "notes_excerpt": "org.freedesktop.Platform 25.08 \u2014 2026-09-12 build\n\n* glib 2.88.1, gtk4 4.20.2, pipewire 1.6.3\n* mesa 25.2.4 in the GL extension\n* Fixes CVE-2026-3902 in libxml2 (moderate)",
+          "notes_excerpt": "org.freedesktop.Platform 25.08 — 2026-09-12 build\n\n* glib 2.88.1, gtk4 4.20.2, pipewire 1.6.3\n* mesa 25.2.4 in the GL extension\n* Fixes CVE-2026-3902 in libxml2 (moderate)",
           "notes_url": "https://flathub.org/apps/org.freedesktop.Platform",
           "advisory": {
             "id": "CVE-2026-3902",
@@ -284,7 +330,7 @@
           "risk": "red",
           "badge": "blocked",
           "verdict": "Mesa 25.2.4 refresh for the runtime. Same Steam conflict as the runtime itself.",
-          "reasoning": "Extension of the runtime above; it is installed and updated together with it and carries the same Steam conflict. On its own it is a safe driver point release \u2014 RADV/ANV fixes and zink stability.",
+          "reasoning": "Extension of the runtime above; it is installed and updated together with it and carries the same Steam conflict. On its own it is a safe driver point release — RADV/ANV fixes and zink stability.",
           "notes_excerpt": "org.freedesktop.Platform.GL.default 25.08\n\n* mesa 25.2.4: RADV/ANV fixes, zink stability\n* Updated to match the 2026-09-12 runtime build",
           "notes_url": "https://flathub.org/apps/org.freedesktop.Platform.GL.default",
           "advisory": null,
@@ -299,7 +345,10 @@
           "display_name": "org.freedesktop.Platform.Compat.i386",
           "from": "25.08",
           "to": "25.08",
-          "build": {"from": "3f1c9a7be202", "to": "a41d07c95e6b"},
+          "build": {
+            "from": "3f1c9a7be202",
+            "to": "a41d07c95e6b"
+          },
           "size_bytes": 320000000,
           "ref": "org.freedesktop.Platform.Compat.i386/x86_64/25.08",
           "risk": "red",
@@ -530,7 +579,7 @@
         "what": "JavaScript package manager, a faster npm.",
         "used_by": "Builds Website (~/projects/website)",
         "ai": [],
-        "warning": "Major jump 9 \u2192 12. Website does not pin pnpm (lockfile format 9.0; its scripts install pnpm@9), so 'pnpm install' there would run 12.x. Build Website after, or stay on 9.",
+        "warning": "Major jump 9 → 12. Website does not pin pnpm (lockfile format 9.0; its scripts install pnpm@9), so 'pnpm install' there would run 12.x. Build Website after, or stay on 9.",
         "where": "~/.npm-global",
         "action": "update",
         "confirm": true,
@@ -547,7 +596,7 @@
         "checked_at": "2026-09-15T09:41:20-04:00",
         "status": "ok",
         "link": "http://homeassistant.local:8123/config/updates",
-        "hint": "Update in Home Assistant: Settings \u203a System \u203a Updates",
+        "hint": "Update in Home Assistant: Settings › System › Updates",
         "command": null,
         "what": "The Matter controller Home Assistant uses to talk to Matter and Thread devices.",
         "used_by": "Add-on on the HA VM, not on this PC; nothing uses it yet (0 Matter entities).",
@@ -596,7 +645,7 @@
         "checked_at": "2026-09-15T09:41:20-04:00",
         "status": "ok",
         "link": "https://www.home-assistant.io/latest-release-notes/",
-        "hint": "Update in Home Assistant: Settings \u203a System \u203a Updates",
+        "hint": "Update in Home Assistant: Settings › System › Updates",
         "command": null,
         "what": "Home Assistant itself.",
         "used_by": "Home Assistant on the HA VM. Installing restarts Home Assistant.",
@@ -675,7 +724,7 @@
         "checked_at": "2026-09-15T09:41:20-04:00",
         "status": "ok",
         "link": "https://github.com/alandtse/alexa_media_player/releases/v5.18.0",
-        "hint": "Update in Home Assistant: Settings \u203a System \u203a Updates",
+        "hint": "Update in Home Assistant: Settings › System › Updates",
         "command": null,
         "what": "Controls Amazon Echo devices from Home Assistant (announce, play, routines).",
         "used_by": "HACS integration inside Home Assistant (needs an HA restart after updating); backs the Alexa Media Player integration (34 entities).",
@@ -699,7 +748,7 @@
         "checked_at": "2026-09-15T09:41:20-04:00",
         "status": "ok",
         "link": "http://homeassistant.local:8123/config/updates",
-        "hint": "Update in Home Assistant: Settings \u203a System \u203a Updates",
+        "hint": "Update in Home Assistant: Settings › System › Updates",
         "command": null,
         "what": "HA OS, the Linux system the Home Assistant VM boots.",
         "used_by": "The HA VM's operating system.",
@@ -770,7 +819,7 @@
         "checked_at": "2026-09-15T09:41:20-04:00",
         "status": "ok",
         "link": "http://homeassistant.local:8123/config/updates",
-        "hint": "Update in Home Assistant: Settings \u203a System \u203a Updates",
+        "hint": "Update in Home Assistant: Settings › System › Updates",
         "command": null,
         "what": "Firmware for Smart Plug (Acme SP-100).",
         "used_by": "On the device itself; HA only reports it, update it from the vendor app.",
@@ -794,7 +843,7 @@
         "checked_at": "2026-09-15T09:41:20-04:00",
         "status": "ok",
         "link": "https://github.com/home-assistant/addons/blob/master/mosquitto/CHANGELOG.md",
-        "hint": "Update in Home Assistant: Settings \u203a System \u203a Updates",
+        "hint": "Update in Home Assistant: Settings › System › Updates",
         "command": null,
         "what": "An MQTT broker; devices and bridges publish through it.",
         "used_by": "Add-on on the HA VM, not on this PC; backs the MQTT integration (48 entities).",
@@ -820,7 +869,7 @@
         "checked_at": "2026-09-15T09:41:20-04:00",
         "status": "ok",
         "link": "http://homeassistant.local:8123/config/updates",
-        "hint": "Update in Home Assistant: Settings \u203a System \u203a Updates",
+        "hint": "Update in Home Assistant: Settings › System › Updates",
         "command": null,
         "what": "Samba file shares for the Home Assistant config, media and backup folders.",
         "used_by": "Add-on on the HA VM. Not on this PC.",
@@ -1088,7 +1137,7 @@
         "checked_at": "2026-09-15T09:41:20-04:00",
         "status": "cant_check",
         "link": null,
-        "hint": "No update information embedded in the file. Check the vendor\u2019s site.",
+        "hint": "No update information embedded in the file. Check the vendor’s site.",
         "command": null,
         "what": null,
         "used_by": null,
@@ -1099,5 +1148,68 @@
         "confirm": false
       }
     ]
+  },
+  "leftovers": {
+    "status": "ok",
+    "why": null,
+    "checked_at": "2026-09-15T09:41:02-04:00",
+    "count": 4,
+    "size_bytes": 18314895,
+    "summary": "4 packages nothing needs any more (18 MB)",
+    "members": [
+      {
+        "id": "f43-backgrounds-base.noarch",
+        "name": "f43-backgrounds-base",
+        "arch": "noarch",
+        "evr": "43.0.2-1.fc44",
+        "size_bytes": 9812857,
+        "summary": "Base images for Fedora Linux 43 default background",
+        "used_by": [
+          "f43-backgrounds-gnome"
+        ]
+      },
+      {
+        "id": "flashrom.x86_64",
+        "name": "flashrom",
+        "arch": "x86_64",
+        "evr": "1.6.0-5.fc44",
+        "size_bytes": 7280129,
+        "summary": "Simple program for reading/writing flash chips content",
+        "used_by": []
+      },
+      {
+        "id": "evince-libs.x86_64",
+        "name": "evince-libs",
+        "arch": "x86_64",
+        "evr": "48.1-9.fc44",
+        "size_bytes": 1221203,
+        "summary": "Libraries for the evince document viewer",
+        "used_by": []
+      },
+      {
+        "id": "f43-backgrounds-gnome.noarch",
+        "name": "f43-backgrounds-gnome",
+        "arch": "noarch",
+        "evr": "43.0.2-1.fc44",
+        "size_bytes": 706,
+        "summary": "Fedora Linux 43 default wallpaper for Gnome",
+        "used_by": []
+      }
+    ],
+    "kept": [
+      {
+        "id": "vpnc.x86_64",
+        "name": "vpnc",
+        "why": "you keep it"
+      }
+    ],
+    "stays": [
+      {
+        "id": "kmodtool.noarch",
+        "name": "kmodtool",
+        "why": "it belongs to the kernel and its modules"
+      }
+    ],
+    "undo": null
   }
 }

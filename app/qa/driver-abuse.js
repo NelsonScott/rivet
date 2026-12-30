@@ -72,7 +72,7 @@
     then(() => shot('abuse-ha-gone'), 6);
 
     // ---- 3. a 0-update day, then a broken Flatpak remote on it
-    then(() => { const d = nothingPending(clone()); delete d.elsewhere; d.groups.forEach(g => { g.items = []; }); push(d); }, 3);
+    then(() => { const d = nothingPending(clone()); delete d.elsewhere; delete d.leftovers; d.groups.forEach(g => { g.items = []; }); push(d); }, 3);
     then(() => {
       log('0 updates: h1="' + txt('main h1') + '" p="' + txt('main .hero p') + '"');
       check(/You.re up to date/.test(txt('main h1')) && !q('.status-strip'), 'nothing anywhere: the trimmed hero, no strip');

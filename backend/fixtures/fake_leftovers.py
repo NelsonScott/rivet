@@ -249,11 +249,12 @@ class BoxDaemon:
         return True
 
 
-def collect_fixture() -> dict:
-    """Raw source output for `rivet-collect --fixture`: the pending updates of the box."""
+def collect_fixture(box: Box | None = None) -> dict:
+    """Raw source output for `rivet-collect --fixture`: the pending updates of the box (with a box: those not in yet)."""
     have = {n: v for n, _a, v, *_ in LEFT + AROUND}
     items = [{"id": f"dnf:{n}", "source": "dnf", "name": n, "display_name": n, "from": have[n], "to": to, "size_bytes": size, "ref": f"{n}-{to}.{a}",
-              "advisory": None, "notes_excerpt": "", "notes_url": None} for n, a, to, size in PENDING]
+              "advisory": None, "notes_excerpt": "", "notes_url": None} for n, a, to, size in PENDING
+             if box is None or _evr(have[n]) in (box.doc["packages"].get(f"{n}.{a}") or {"evrs": []})["evrs"]]
     return {"dnf": items, "flatpak": [], "fwupd": [], "steam_running": False}
 
 

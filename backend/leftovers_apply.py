@@ -122,7 +122,7 @@ def _end(em, res: dict, status: str, msg: str, *, cause: str | None = None, erro
 
 def _stop_words(r: dict, nothing: str) -> str:
     if r["refused"]:
-        return f"{r['refused']}. {nothing}"
+        return f"{nothing.rstrip(chr(46))}: {r['refused']}."
     err = r["errors"][0] if r["errors"] else None
     if _cancelled(err):
         return f"The administrator password prompt was cancelled or denied. {nothing}"

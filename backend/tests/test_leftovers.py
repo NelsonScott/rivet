@@ -254,7 +254,7 @@ class Remove(Base):
         rc, done = self.run_plan()
         self.assertEqual((rc, done["status"], self.box.transactions), (1, "fail", []))
         self.assertIn(says, done["summary"])
-        self.assertIn("No leftover was removed.", done["summary"])
+        self.assertIn("No leftover was removed", done["summary"])
         self.assertEqual(len(self.box.doc["unneeded"]), 35)
         self.assertFalse(L.removed_path().exists())
 
@@ -426,7 +426,7 @@ class PutBack(Base):
             self.box.also = [(action, "bash")]
             rc, done = self.run_plan((L.UNDO_ID,))
             self.assertEqual((rc, self.box.transactions), (1, []), action)
-            self.assertIn("Nothing was put back.", done["summary"])
+            self.assertIn("Nothing was put back", done["summary"])
 
     def test_cancelled(self):
         self.box.says_no = "Not authorized"
