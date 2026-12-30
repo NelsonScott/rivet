@@ -61,7 +61,11 @@
     then(() => q('#theme-btn').click(), 4);
     then(() => post({ cmd: 'qaShot', name: 'lanes-after-' + theme() }), 5);
     until(() => st().ewRuns[BREW] && st().ewRuns[SAMBA], 'the system update is over: both start', () => check(st().view === 'done', 'and not a moment earlier'));
+    // 2026-12-30 c: that update restarted the connection. The Mac does not answer at once; its row says so and tries again
+    until(() => /does not answer yet/.test(said(BREW)), 'the Mac is not back yet', () => check(/^MacBook does not answer yet\. Trying again for up to a minute…$/.test(said(BREW).trim()), 'its row says so in one sentence: ' + said(BREW)));
+    both('lanes-link');
     until(() => st().run && st().run.phase === 'over', 'everything is over', () => check(ids.every(id => (st().ewRuns[id] || {}).ok === true) && !q('.ew-waits'), 'both are done, nothing waits any more'));
+    then(() => check(/^Updated /.test((st().ewRuns[BREW] || {}).summary || ''), 'the Mac was updated once it answered: ' + (st().ewRuns[BREW] || {}).summary));
   }
 
   function first() {

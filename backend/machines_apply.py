@@ -28,6 +28,11 @@ Rules of this file:
   before, link, install what is missing; 2026-12-27 s) and the machine is looked at again; and a check that could not run is said as such, never counted as passed.
 - Nothing escalates on THIS PC. The one escalation is on the other machine, inside APT_SCRIPT's
   text, and only when that machine lets its user do it without a password.
+- A machine that cannot be reached YET is waited for, about a minute, before the first thing of a
+  run (2026-12-30, `wait_for_link`): a system update on this PC can restart what the other machine
+  is reached over, and its row starts right after. Only "ssh could not connect" is waited for, and
+  the one thing sent meanwhile is a printf. The wait never ends a run: the run's own first step
+  says what it always said.
 """
 from __future__ import annotations
 
@@ -59,6 +64,13 @@ BREW_TIMEOUT_S = float(os.environ.get("RIVET_BREW_TIMEOUT_S", "1800"))
 APT_TIMEOUT_S = float(os.environ.get("RIVET_APT_TIMEOUT_S", "1200"))
 POLL_TIMEOUT_S = 20
 CHECK_TIMEOUT_S = float(os.environ.get("RIVET_MACHINE_CHECK_S", "120"))     # the after-check, whole
+LINK_WAIT_S = float(os.environ.get("RIVET_MACHINE_LINK_S", "60"))           # a link that is not back yet: how long
+LINK_STEPS_S = (3, 6, 12)                                                   # between tries; then every 12 s
+# ssh never got as far as the other machine. NOT in here, on purpose: a refused key, an unknown host
+# key, a connection that was open and then dropped. Those do not get better by waiting.
+NOT_YET_RE = re.compile(r"timed out|no route to host|network is unreachable|could not resolve hostname|"
+                        r"name or service not known|temporary failure in name resolution|connection refused|"
+                        r"host is down", re.I)
 
 # Constant text, no single quotes (each travels as ONE single-quoted argument); the package names
 # arrive as "$@". The first line every script prints is the proof that it started at all.
@@ -114,8 +126,13 @@ systemctl --failed --no-legend --plain 2>/dev/null
 printf "@@RIVET end\n"
 """
 APT_SHOWN = APT_SCRIPT.strip().splitlines()[-1].split(' "$@"')[0]     # the install line, as the page shows it
+
+# read-only: does it answer at all (2026-12-30, wait_for_link)
+REACH_SCRIPT = r"""
+printf "@@RIVET begin\n"
+"""
 SCRIPTS = {"brew": BREW_SCRIPT, "brew-check": BREW_CHECK_SCRIPT, "apt": APT_SCRIPT, "apt-check": APT_CHECK_SCRIPT,
-           "tailscale-auto": MT.AUTO_ON_SCRIPT}
+           "tailscale-auto": MT.AUTO_ON_SCRIPT, "reach": REACH_SCRIPT}
 
 
 # --------------------------------------------------------------------------- what a row may run
@@ -788,6 +805,39 @@ def run_packages(em, it: dict, m: dict, p: dict, ssh: str) -> int:
 
 
 # --------------------------------------------------------------------------- the entry point
+_answered: set = set()        # hosts that answered in this process: not asked again
+_silent: set = set()          # hosts that were waited for in vain: the next row does not wait again
+
+
+def wait_for_link(em, ssh: str, m: dict) -> bool:
+    """2026-12-30: before the first thing of a run, does the machine answer? A system update on this
+    PC can restart what it is reached over (Tailscale, NetworkManager), and its row starts right
+    after: the first command then met a link that was still coming back and the row failed.
+    Waited for: only "ssh could not connect" (NOT_YET_RE), for LINK_WAIT_S in all. Sent: a printf,
+    nothing else, so trying again is always safe. -> True when it had to wait and the machine came
+    back. This never ends a run: whatever the answer, the run's own first step says the rest."""
+    host, end, waited = m["host"], time.monotonic() + LINK_WAIT_S, False
+    if host in _answered or host in _silent:
+        return False
+    for n in range(100):
+        cp = sh_run(ssh_argv(ssh, host, REACH_SCRIPT, []), timeout=POLL_TIMEOUT_S)
+        if cp.returncode == 0:
+            _answered.add(host)
+            return waited
+        if cp.returncode != 255 or not NOT_YET_RE.search(cp.stderr or ""):
+            return False                    # a refused key, no ssh, a script that died: not a matter of time
+        pause = LINK_STEPS_S[min(n, len(LINK_STEPS_S) - 1)]
+        if time.monotonic() + pause > end:
+            _silent.add(host)
+            return False
+        if not waited:
+            em.emit(STEP, "start", 0, f"{m['label']} does not answer yet. Trying again for up to a minute…",
+                    M.ssh_said(cp.stderr or ""))
+        waited = True
+        time.sleep(pause)
+    return False
+
+
 def password_stop(em, it: dict, m: dict, ssh: str, **extra) -> int | None:
     """2026-12-27 h: the held password, checked before anything else of a run is sent. None = go on (it
     is right, or none was given); else the run ended here, nothing changed. Also for machines_remove."""
@@ -821,7 +871,8 @@ def run(em, it: dict, state: dict | None, *, confirmed: bool = False, only: set 
     if not ssh:
         raise Refused("ssh is not installed on this PC.")
     if p["thing"] == "tailscale":
-        return MT.turn_on(em, it, m, ssh)
+        return MT.turn_on(em, it, m, ssh)   # a click on its own, never in a run with others: one ssh session, no wait
+    wait_for_link(em, ssh, m)
     stopped = password_stop(em, it, m, ssh)
     if stopped is not None:
         return stopped

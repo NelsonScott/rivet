@@ -38,6 +38,14 @@
 >   Assistant start when the system update is over, failed or not, and then run side by side. Their lane has `waits`, one
 >   sentence saying why (null on other days, and once they may start). Decided from the dnf names of the run, plus
 >   the packages of the same build that come along (`lanes.package_names`).
+> - *A machine that does not answer yet (2026-12-30 c, `machines_apply.wait_for_link`)*: that system update may have
+>   restarted what the machine is reached over. So `rivet-apply --other-update` for a machine row first asks whether it
+>   answers (one `printf`, nothing else), and when ssh could not connect at all it tries again for about a minute
+>   (`RIVET_MACHINE_LINK_S`, 60): one more `other` / `start` event, "<label> does not answer yet. Trying again for up to a
+>   minute…". A refused key, an unknown host key or a connection that was open and dropped are not waited for. The
+>   wait never ends a run: after it the run's own first step says what it always said. The password is tried only
+>   after the machine answered (before, a link that was not back made the check `lost` and the password was
+>   forgotten). Not for the Tailscale switch (one click, one ssh session).
 > - *Never stuck (b)*: if anything fails before the first process runs, nothing starts anywhere (also no machine): `run:
 >   null`, one `error`, every password forgotten. A bug between two rows ends that row as `failed` and the place goes
 >   on. Every Update now click is answered by a `run`, a `batch` or an `error`.
@@ -46,7 +54,8 @@
 > - *After a re-check that lifts the NVIDIA block* the kept run says so too (b), so a page loaded again may restart.
 > - It supersedes every "local rows, then machine rows, then core" and "nothing runs when the system update failed"
 >   below. `machinePassword` still works; the page no longer sends it.
-> QA: `test_lanes`, selftest `side_by_side`, e2e `other-lanes` (prints both times; the page is killed half way).
+> QA: `test_lanes`, selftest `side_by_side`, e2e `other-lanes` (prints both times; the page is killed half way);
+> the wait: `test_machines_apply.TheLinkIsNotBackYet`, `FAKE_SSH_BACK`.
 >
 > **Changed 2026-12-29 b: a Flatpak ref that is installed twice.** Every Flatpak row now carries `scope`
 > ("user" | "system": the installation its update is for), not only the install rows. A ref with an update in

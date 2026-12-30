@@ -144,6 +144,24 @@ class Runs(Base):
         self.assertEqual(list(ML.load()["laptop"]["brew"]), ["openssl@3"])
         self.assert_no_trace()
 
+    def test_a_link_that_is_not_back_yet_is_waited_for_before_the_password_is_tried(self):
+        """2026-12-30 (machines_apply.wait_for_link): a system update here had just restarted the connection.
+        Without the wait the check came back `lost`, the password was forgotten and the row failed: a
+        second click and a second box. Now the machine is asked first, and the password is tried once it answers."""
+        self.stuck_on_password()
+        os.environ.update(FAKE_SSH_DOWN="laptop", FAKE_SSH_BACK="1", RIVET_MACHINE_LINK_S="30")
+        rc, evs, done = self.rivet_apply("--other-update", BREW)
+        self.assertEqual((rc, done["status"], done["other"]["result"]), (0, "ok", "updated"), done)
+        self.assertEqual(self.attempts(), ["right"])                      # once, and only after it answered
+        self.assertEqual(self.writes(), ["APPLY brew cask maccy"])
+        msgs = [e.get("msg") or "" for e in evs]
+        wait = [n for n, x in enumerate(msgs) if "does not answer yet" in x]
+        check = [n for n, x in enumerate(msgs) if x.startswith("Checking the password")]
+        self.assertEqual((len(wait), len(check)), (1, 1), msgs)
+        self.assertLess(wait[0], check[0])
+        self.assertNotIn("password", self.row(BREW))
+        self.assert_no_trace()
+
     def test_a_wrong_password_changes_nothing_and_is_tried_once(self):
         self.stuck_on_password()
         rc, evs, done = self.rivet_apply("--other-update", BREW, password="n0t-the-one")

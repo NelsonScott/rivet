@@ -243,6 +243,8 @@ if _mrow and _mrow[0].startswith("machine:"):
         env.update(FAKE_SSH_OLD="leftover,rar,only", FAKE_SSH_REMOVE="caskpassword")
     if os.environ.get("RIVET_FAKE_SCENARIO") == "lanes":                 # 2026-12-30: all goes well, about 20 s
         env.update(FAKE_SSH_AFTER="", FAKE_SSH_BREW="ok", FAKE_SSH_SLOW=os.environ.get("QA_LANES_SSH_SLOW", "0.95"))
+        if os.environ.get("QA_LANES_TAILSCALE"):                          # 2026-12-30 c: that system update restarted the
+            env.update(FAKE_SSH_DOWN="laptop", FAKE_SSH_BACK="2")         # connection: the Mac answers at the third try
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
 
 if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "other-local" \

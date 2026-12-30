@@ -278,6 +278,9 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   package that restarts the network, or that ssh or rivet-apply need to start, belongs there with its words and a line in
   `test_lanes.FAMILIES`. Whatever fails before the first process goes through `_run_drop`; a bug in `_lane_step`
   ends its row, not the run (selftest `never_stuck`). NOT proven on real machines: a dnf run that updates ssh, NetworkManager or Python while another lane works.
+  A machine that ssh cannot connect to yet is waited for, about a minute, before a row's first step (c, `machines_apply.wait_for_link`:
+  one printf, before the password is tried, never ends a run). Tests that play a machine that is off set the wait to 0
+  (`test_machines_apply.Base`); a QA script that starts rivet-apply against one sets `RIVET_MACHINE_LINK_S=0` or it waits a minute.
   QA: `test_lanes` (three writers at once), selftest `side_by_side`, e2e `other-lanes-after`, `other-lanes` (`qa/lanes-times.py` prints
   both times; `kill -9` on the page half way).
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

@@ -59,6 +59,9 @@ next read shows what a real machine would. The story per tool:
     FAKE_SSH_NOUSES 1: brew info does not say what a package runs on
     FAKE_SSH_BUSY   a path that exists on every machine (machines.json "busy_file", 2026-12-27 s)
     FAKE_SSH_DOWN   hosts that do not answer right now, comma separated (connect timed out)
+    FAKE_SSH_BACK   with FAKE_SSH_DOWN and FAKE_SSH_STATE: the link comes back by itself, those hosts answer from
+                    call number N+1 on (2026-12-30, machines_apply.wait_for_link); "N:dns" = until then ssh cannot
+                    resolve the name, "N:refused" = connection refused, "N:closed" = it connects and is cut off
     FAKE_SSH_SLOW   seconds to sleep per output line (app QA: the run is visible)
 
     FAKE_SSH_TS     Tailscale on the laptop (2026-12-27 f), comma separated: mas (the App Store build)
@@ -702,7 +705,18 @@ def apt_apply() -> None:
     sys.exit(rc)
 
 
-if host in os.environ.get("FAKE_SSH_DOWN", "").split(",") or st.get("gone") or (st.get("away") and host == "laptop"):
+DOWN = host in os.environ.get("FAKE_SSH_DOWN", "").split(",")
+if DOWN and os.environ.get("FAKE_SSH_BACK") and STATE:
+    back, _, how = os.environ["FAKE_SSH_BACK"].partition(":")
+    st["down_calls"] = st.get("down_calls", 0) + 1
+    save(st)
+    DOWN = st["down_calls"] <= int(back)
+    if DOWN and how:
+        sys.stderr.write({"dns": f"ssh: Could not resolve hostname {host}: Temporary failure in name resolution\n",
+                          "refused": f"ssh: connect to host {host} port 22: Connection refused\n",
+                          "closed": "Connection closed by 203.0.113.7 port 22\n"}[how])
+        sys.exit(255)
+if DOWN or st.get("gone") or (st.get("away") and host == "laptop"):
     sys.stderr.write(f"ssh: connect to host {host} port 22: Operation timed out\n")
     sys.exit(255)
 if host == "laptop" and st.get("mac_away"):
@@ -714,6 +728,9 @@ if host == "laptop" and st.get("mac_away"):
 if "update --yes" in script or "Tailscale update" in script:
     sys.stderr.write("fake ssh: nothing may try to update Tailscale (the Mac app has no update command)\n")
     sys.exit(64)
+elif script.strip() == 'printf "@@RIVET begin\\n"' and (host == "laptop" or host in os.environ.get("FAKE_SSH_UP", "").split(",")):
+    assert not ARGS, ARGS                   # machines_apply.wait_for_link (2026-12-30): does it answer at all
+    print("@@RIVET begin")
 elif "@@RIVET power" in script and (host == "laptop" or host in os.environ.get("FAKE_SSH_UP", "").split(",")):
     routine_look()
 elif host == "laptop" and "defaults write" in script:

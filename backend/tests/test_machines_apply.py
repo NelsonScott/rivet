@@ -38,8 +38,8 @@ FAKE = str(BACKEND / "fixtures" / "fake_ssh.py")
 FEED = {"Version": "1.90.6", "MacZipsVersion": "1.90.8"}
 BREW, TS, APT = "machine:laptop:brew", "machine:laptop:tailscale", "machine:nas:apt"
 MACOS = "machine:laptop:su-macos"
-FAKE_KEYS = ("FAKE_SSH_BREW", "FAKE_SSH_TS_AUTO", "FAKE_SSH_TS", "FAKE_SSH_DOWN", "FAKE_SSH_APT", "FAKE_SSH_AFTER", "FAKE_SSH_UP",
-             "FAKE_SSH_STATE", "FAKE_SSH_LOG", "RIVET_SSH_BIN", "RIVET_MACHINES_FILE")
+FAKE_KEYS = ("FAKE_SSH_BREW", "FAKE_SSH_TS_AUTO", "FAKE_SSH_TS", "FAKE_SSH_DOWN", "FAKE_SSH_BACK", "FAKE_SSH_APT", "FAKE_SSH_AFTER", "FAKE_SSH_UP",
+             "FAKE_SSH_STATE", "FAKE_SSH_LOG", "RIVET_SSH_BIN", "RIVET_MACHINES_FILE", "RIVET_MACHINE_LINK_S")
 
 
 def whole(row: dict) -> str:
@@ -78,10 +78,15 @@ class Base(unittest.TestCase):
                           FAKE_SSH_LOG=str(self.log), FAKE_SSH_UP="nas")
         for f in ("health.json", "state.json", "machines-left.json", "machines-tailscale.json", "machines-kept.json", "machines-routine.json"):
             (STATE_DIR / f).unlink(missing_ok=True)
-        self.keep = MA.CHECK_TIMEOUT_S
+        self.keep, self.keep_link = MA.CHECK_TIMEOUT_S, (MA.LINK_WAIT_S, MA.LINK_STEPS_S)
+        MA.LINK_WAIT_S = 0                          # a machine that is down is not waited for (TheLinkIsNotBackYet does)
+        os.environ["RIVET_MACHINE_LINK_S"] = "0"    # nor by a rivet-apply these tests start
+        MA._answered.clear()
+        MA._silent.clear()
 
     def tearDown(self):
         MA.CHECK_TIMEOUT_S = self.keep
+        MA.LINK_WAIT_S, MA.LINK_STEPS_S = self.keep_link
         for k in FAKE_KEYS:
             os.environ.pop(k, None)
 
@@ -798,6 +803,157 @@ class Apt(Base):
         self.assertEqual(self.writes(), [])
 
 
+class TheLinkIsNotBackYet(Base):
+    """2026-12-30, machines_apply.wait_for_link: a system update on this PC can restart what the other
+    machine is reached over, and its row starts right after. Before the first thing of a run the
+    machine is asked whether it answers; "ssh could not connect" is waited for, nothing else is."""
+
+    REACH = re.compile(r"""-- laptop sh -c ' printf "@@RIVET begin\\n" ' rivet$""")
+
+    def reaches(self) -> list[int]:
+        return [n for n, ln in enumerate(self.traffic()) if self.REACH.search(ln)]
+
+    def waiting(self, em) -> list[dict]:
+        return [e for e in em.events if "does not answer yet" in (e["msg"] or "")]
+
+    def away(self, back=None, wait=5.0, **world):
+        self.collect()
+        if world:
+            self.world.write_text(json.dumps(dict(json.loads(self.world.read_text()) if self.world.exists() else {}, **world)))
+        os.environ["FAKE_SSH_DOWN"] = "laptop"
+        if back is not None:
+            os.environ["FAKE_SSH_BACK"] = str(back)
+        MA.LINK_WAIT_S, MA.LINK_STEPS_S = wait, (0.02,)
+
+    def test_the_default_is_about_a_minute(self):
+        import subprocess
+        env = {k: v for k, v in os.environ.items() if k != "RIVET_MACHINE_LINK_S"}
+        out = subprocess.run([sys.executable, "-c", "import machines_apply as A; print(A.LINK_WAIT_S, A.LINK_STEPS_S)"],
+                             cwd=BACKEND, env=env, capture_output=True, text=True, timeout=60).stdout.strip()
+        self.assertEqual(out, "60.0 (3, 6, 12)")
+        self.assertLess(MA.POLL_TIMEOUT_S, 30)
+
+    def test_a_machine_that_answers_is_asked_once_and_nothing_is_said(self):
+        self.collect()
+        rc, em = self.apply(BREW)
+        self.assertEqual((rc, em.final["other"]["result"]), (0, "updated"))
+        self.assertEqual(self.reaches(), [0])                           # the first thing sent, and only once
+        self.assertEqual(self.waiting(em), [])
+        self.assertEqual(em.events[0]["msg"][:8], "Updating")
+
+    def test_a_link_that_comes_back_is_waited_for_and_the_update_runs(self):
+        self.away(back=2)
+        rc, em = self.apply(BREW)
+        self.assertEqual((rc, em.final["status"], em.final["other"]["result"]), (0, "ok", "updated"), em.final)
+        self.assertEqual(self.reaches(), [0, 1, 2])                     # two in vain, the third answered
+        said = self.waiting(em)
+        self.assertEqual(len(said), 1)                                  # said once, not once a try
+        self.assertEqual(said[0]["msg"], "MacBook does not answer yet. Trying again for up to a minute…")
+        self.assertEqual(said[0]["log"], "connect to host laptop port 22: Operation timed out")
+        self.assertIs(em.events[0], said[0])
+        log = self.traffic()
+        self.assertTrue(self.writes())
+        self.assertGreater(min(n for n, ln in enumerate(log) if ln.startswith("APPLY ")), 2)
+        self.assertNotIn("after_check", [k for k, v in self.row(BREW).items() if v is None])
+
+    def came_back_after(self, how):
+        self.away(back=f"1:{how}")
+        rc, em = self.apply(BREW)
+        self.assertEqual((rc, em.final["other"]["result"]), (0, "updated"), em.final)
+        self.assertEqual((self.reaches(), len(self.waiting(em))), ([0, 1], 1))
+        return self.waiting(em)[0]["log"]
+
+    def test_a_name_that_cannot_be_looked_up_yet_is_waited_for(self):
+        self.assertIn("Temporary failure in name resolution", self.came_back_after("dns"))
+
+    def test_a_refused_connection_is_waited_for(self):
+        self.assertIn("Connection refused", self.came_back_after("refused"))
+
+    def test_the_words_that_are_waited_for_and_the_ones_that_are_not(self):
+        for line in ("ssh: connect to host mac port 22: Connection timed out",
+                     "ssh: connect to host mac port 22: Operation timed out",
+                     "Connection timed out during banner exchange",
+                     "ssh: connect to host 203.0.113.9 port 22: No route to host",
+                     "ssh: connect to host mac port 22: Network is unreachable",
+                     "ssh: Could not resolve hostname mac: Name or service not known",
+                     "ssh: Could not resolve hostname mac: Temporary failure in name resolution",
+                     "ssh: connect to host mac port 22: Connection refused",
+                     "ssh: connect to host mac port 22: Host is down"):
+            self.assertTrue(MA.NOT_YET_RE.search(line), line)
+            self.assertEqual(M.classify(255, line, {}, "mac", 5)[0], "unreachable", line)
+        for line in ("me@mac: Permission denied (publickey,password).", "Host key verification failed.",
+                     "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!", "Connection closed by 203.0.113.7 port 22",
+                     "Connection reset by 203.0.113.7 port 22", "client_loop: send disconnect: Broken pipe",
+                     "kex_exchange_identification: read: Connection reset by peer", "Timeout, server mac not responding.", ""):
+            self.assertFalse(MA.NOT_YET_RE.search(line), line)
+
+    def test_a_connection_that_was_open_and_then_cut_is_not_waited_for(self):
+        self.away(back="1:closed")
+        rc, em = self.apply(BREW)
+        self.assertEqual((self.reaches(), self.waiting(em)), ([0], []))
+        self.assertEqual(em.final["other"]["result"], "updated")        # the run went on and said the rest itself
+
+    def test_a_refused_key_is_not_waited_for(self):
+        self.collect()
+        self.world.write_text(json.dumps({"mac_away": 1, "keyless": True}))     # one "Permission denied", then it answers
+        MA.LINK_WAIT_S, MA.LINK_STEPS_S = 5.0, (0.02,)
+        rc, em = self.apply(BREW)
+        self.assertEqual((self.reaches(), self.waiting(em)), ([0], []))
+
+    def test_a_machine_that_stays_away_ends_as_it_always_did_after_a_bounded_wait(self):
+        self.away(wait=0.3)
+        t0 = time.monotonic()
+        rc, em = self.apply(BREW)
+        self.assertLess(time.monotonic() - t0, 20)
+        self.assertEqual((rc, em.final["other"]["result"]), (1, "failed"))
+        self.assertRegex(em.final["summary"], r"could not reach MacBook over ssh \(connect to host laptop port 22: "
+                                              r"Operation timed out\); nothing was changed")
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(len(self.waiting(em)), 1)
+        tries = len(self.reaches())
+        self.assertTrue(2 <= tries <= 40, tries)
+        self.assertEqual(self.row(BREW)["action"], "update")
+        rc, em = self.apply(BREW)                                       # the next row of the same run does not wait again
+        self.assertEqual((rc, len(self.reaches()), self.waiting(em)), (1, tries, []))
+
+    def test_one_that_answered_is_not_asked_again_by_the_same_run(self):
+        self.collect()
+        self.apply(BREW)
+        n = len(self.reaches())
+        self.world.unlink()
+        self.collect()
+        MA._silent.clear()
+        rc, em = self.apply(BREW)
+        self.assertEqual((rc, len(self.reaches())), (0, 0))             # collect() emptied the log; no new question
+        self.assertEqual(n, 1)
+
+    def test_no_wait_at_all_when_it_is_switched_off(self):
+        self.away(wait=0)
+        rc, em = self.apply(BREW)
+        self.assertEqual((rc, self.reaches(), self.waiting(em)), (1, [0], []))
+
+    def test_the_tailscale_switch_stays_one_ssh_session(self):
+        os.environ["FAKE_SSH_TS"] = "off"
+        rows = self.collect()
+        if rows.get(TS, {}).get("action") != "turn_on":
+            self.skipTest("no switch row in this fixture")
+        rc, em = self.apply(TS)
+        self.assertEqual(self.reaches(), [])
+
+    def test_a_refusal_still_opens_no_ssh_session(self):
+        self.collect()
+        self.tamper(BREW, action="copy")
+        self.refused(BREW, r"no Update button")
+
+    def test_the_wait_only_ever_sends_the_one_printf(self):
+        import inspect
+        src = inspect.getsource(MA.wait_for_link)
+        self.assertEqual(src.count("ssh_argv("), 1)
+        self.assertIn("ssh_argv(ssh, host, REACH_SCRIPT, [])", src)
+        self.assertNotIn("remote(", src)
+        self.assertNotIn("MP.", src)                                    # the password is not its business
+
+
 class WriteCommands(unittest.TestCase):
     """The complete list of things the apply scripts may start on another machine. A new command
     in a script fails here until it is added on purpose."""
@@ -824,7 +980,7 @@ class WriteCommands(unittest.TestCase):
              "pmset": ("-g",), "ps": ("-axo",), "sysctl": ("-n",), "uname": ("-m",), "id": ("-un",), "grep": None,
              '"$SUDO_ASKPASS"': None,
              '"$B"': ("services", "missing", "linkage", "info")}
-    READ_ONLY = ("brew-check", "apt-check", "brew-look", "history")
+    READ_ONLY = ("brew-check", "apt-check", "brew-look", "history", "reach")
     KEYWORDS = ("if", "then", "else", "fi", "do", "done", "!")
 
     def segments(self, script: str) -> list[list[str]]:
@@ -856,7 +1012,8 @@ class WriteCommands(unittest.TestCase):
                 self.assertNotIn(key, self.READ_ONLY, f"{key} is a check and must not write: {line}")
                 seen.add(line)
         self.assertEqual(seen, self.WRITES)
-        self.assertEqual(sorted(MA.SCRIPTS), ["apt", "apt-check", "brew", "brew-check", "tailscale-auto"])
+        self.assertEqual(sorted(MA.SCRIPTS), ["apt", "apt-check", "brew", "brew-check", "reach", "tailscale-auto"])
+        self.assertEqual(MA.REACH_SCRIPT.strip(), 'printf "@@RIVET begin\\n"')     # the whole of it
         self.assertEqual(sorted(MR.SCRIPTS), ["brew-look", "brew-remove"])
         self.assertEqual(sorted(MAP.SCRIPTS), ["history", "install"])
         self.assertEqual(sorted(MM.SCRIPTS), ["restart"])
