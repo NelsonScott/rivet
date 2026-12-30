@@ -804,16 +804,19 @@ def leftovers_bridge():
         wait_for(lambda: "progress" in types(out) and not b.busy, 5000)
         b.handle(json.dumps({"cmd": "runSeen", "id": b._run["id"] if b._run else None}))
     check(calls() == ["plan dnf:htop leftovers:dnf", "plan leftovers:undo"], "both ids reach rivet-apply in the one plan, as they were sent (%s)" % calls())
-    for m in ({"id": "evince-libs.x86_64", "on": True}, {"id": "libsigc++20.x86_64", "on": False}):
+    for m in ({"cmd": "leftoverKeep", "id": "evince-libs.x86_64", "on": True}, {"cmd": "leftoverKeep", "id": "libsigc++20.x86_64", "on": False},
+              {"cmd": "leftoverProgram", "id": "mercurial.x86_64", "on": True}, {"cmd": "leftoverProgram", "id": "mercurial.x86_64", "on": False}):
         out.clear()
-        b.handle(json.dumps(dict(m, cmd="leftoverKeep")))
+        b.handle(json.dumps(m))
         wait_for(lambda: "state" in types(out), 4000)
-    check(calls()[2:] == ["--leftover-keep evince-libs.x86_64", "--leftover-keep libsigc++20.x86_64 --off"], "Keep it and Offer it again (%s)" % calls()[2:])
+    check(calls()[2:4] == ["--leftover-keep evince-libs.x86_64", "--leftover-keep libsigc++20.x86_64 --off"], "Keep it and Offer it again (%s)" % calls()[2:4])
+    check(calls()[4:] == ["--leftover-program mercurial.x86_64", "--leftover-program mercurial.x86_64 --off"], "Remove it too and Leave it (%s)" % calls()[4:])
     check("state" in types(out) and b._answers == 0, "and the page gets the state after")
     for bad in ({"id": "evince-libs.x86_64"}, {"id": "evince-libs.x86_64", "on": 1}, {"id": "--off", "on": True}, {"id": "a b.noarch", "on": True},
                 {"id": "x.x86_64\n", "on": True}, {"id": None, "on": True}, {"id": ["x.noarch"], "on": True}, {"id": "../x.noarch", "on": True}):
         b.handle(json.dumps(dict(bad, cmd="leftoverKeep")))
-    check(len(calls()) == 4 and b._answers == 0, "only true or false and a plain package name are passed on (%s)" % calls()[4:])
+        b.handle(json.dumps(dict(bad, cmd="leftoverProgram")))
+    check(len(calls()) == 6 and b._answers == 0, "only true or false and a plain package name are passed on (%s)" % calls()[6:])
     if keep is None:
         os.environ.pop("RIVET_APPLY_CMD")
     else:

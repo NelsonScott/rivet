@@ -121,8 +121,8 @@ if "--other-remove" in sys.argv and not any(a.startswith("machine:") for a in sy
 
 if os.environ.get("RIVET_FAKE_SCENARIO") == "leftovers":
     # Leftovers (2026-12-30): the REAL rivet-apply on a made-up PC (backend/fixtures/fake_leftovers.py), one story per
-    # run: dnf wants one package more than planned; the password prompt is cancelled; it stops half way; one came back
-    # needed and the rest goes; put back. What the daemon was asked to do goes to leftovers-tx.log.
+    # run: dnf wants one package more than planned; the password prompt is cancelled; it stops half way; one
+    # is in use since the page showed it and the rest goes; put back. What the daemon was asked to do goes to leftovers-tx.log.
     backend = os.path.join(HERE, "..", "..", "backend")
     sys.path[:0] = [backend, os.path.join(backend, "fixtures")]
     import fake_leftovers
@@ -142,7 +142,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "leftovers":
         elif nth == 3:
             box.stop_after = 12
         elif nth == 4:
-            box.needed_again("poppler-cpp.x86_64", "papers.x86_64")
+            box.runs("wireplumber", "pipewire-codec-aptx.x86_64")      # headphones were connected after the check
     rc = rivet_apply.main(sys.argv[1:])
     with open(os.path.join(sd, "leftovers-tx.log"), "a") as fh:
         fh.writelines("%s %d\n" % (mode, len(specs)) for mode, specs in box.transactions)

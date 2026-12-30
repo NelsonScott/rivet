@@ -319,7 +319,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   if [ "$SC" = leftovers ]; then
     # 2026-12-30: who needs a package, and the row of packages nothing needs any more (qa/driver-leftovers.js): the
     # REAL rivet-collect and rivet-apply on the made-up PC of backend/fixtures/fake_leftovers.py, one story per run
-    DRIVER=$HERE/qa/driver-leftovers.js; LIMIT=130; ENVX="RIVET_CLAUDE_BIN=$QAHOME/no-such-claude"
+    DRIVER=$HERE/qa/driver-leftovers.js; LIMIT=160; ENVX="RIVET_CLAUDE_BIN=$QAHOME/no-such-claude"
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=leftovers QA_COLLECT_S=0.1 python3 "$HERE/qa/fake-collect.py"
   fi
   if [ "$SC" = other ] || [ "$SC" = elsewhere ]; then
@@ -708,10 +708,10 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   if [ "$SC" = leftovers ]; then
     # what the daemon was asked to do, in order: nothing for the refused run, never a removal of more than was planned
     got=$(tr '\n' '|' < "$QAHOME/.local/state/rivet/leftovers-tx.log" 2>/dev/null)
-    want='Upgrade 5|Remove 35|Remove 35|Remove 22|Install 34|'
+    want='Upgrade 5|Remove 29|Remove 29|Remove 15|Install 27|'
     echo "$SC: transactions: ${got:-none}"; [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
-    got=$(grep -o 'machine answer: .*' "$LOG" | sed 's/.*--leftover-keep/keep/' | tr '\n' '|')
-    echo "$SC: answers: $got"; [ "$got" = 'keep evince-libs.x86_64|keep evince-libs.x86_64 --off|' ] || EXTRA=bad
+    got=$(grep -o 'machine answer: .*' "$LOG" | sed 's/.*--leftover-//' | tr '\n' '|'); P='program subversion.x86_64'
+    echo "$SC: answers: $got"; [ "$got" = "$P|$P --off|$P|keep evince-libs.x86_64|keep evince-libs.x86_64 --off|" ] || EXTRA=bad
   fi
   if [ "$SC" = other-local ]; then
     # the script ran once per Continue (4), never for a Not now, always with 0 arguments; ruff went before the plug

@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 927 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 952 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells; the backend tests in one process
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -294,9 +294,12 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   QA: `test_lanes` (three writers at once), selftest `side_by_side`, e2e `other-lanes-after`, `other-lanes` (`qa/lanes-times.py` prints
   both times; `kill -9` on the page half way).
 - Who needs a package, and the leftovers (2026-12-30 d, `backend/rpm_facts.py` reads, `leftovers.py` has every rule,
-  `leftovers_apply.py` removes and puts back; CONTRACT.md "Leftovers"): facts from the rpm database, never the model, never
-  "you never use this". A new reason to leave a package alone goes in `leftovers.FAMILIES` / `why_stays()` with its test in
-  `test_leftovers.ItStays`; unknown means it stays. Only its own tick removes (`leftovers:dnf` in the plan): keep it out of
+  `in_use.py` what runs right now, `leftovers_apply.py` removes and puts back; CONTRACT.md "Leftovers"): facts from the rpm database, never the model, never
+  "you never use this". A new reason to leave a package alone goes in `leftovers.FAMILIES` / `why_stays()` / `_work_out()` with its test in
+  `test_leftovers.ItStays`; unknown means it stays. What runs, which services are on and the wallpaper (e) are read fresh at
+  every check and right before dnf, never from `rpm-facts.json`; a made-up PC brings its own (`facts["machine"]`), and
+  `test_leftovers.Base` fails a test that reads this PC's. A package with a command or a launcher is a program: only
+  "Remove it too" (`leftovers-programs.json`, broken = no) puts it in the tick. Only its own tick removes (`leftovers:dnf` in the plan): keep it out of
   every bulk select, the counts and the routine. The transaction is refused unless it is exactly the planned names, and the
   rpm database says what happened. A leftover that uses one that stays, stays too: dnf5daemon always takes a removed package's
   own unneeded dependencies along and an unprivileged session cannot turn that off. A test or QA script that starts the real

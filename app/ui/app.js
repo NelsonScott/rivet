@@ -65,7 +65,7 @@
     ewRestartAsk: null,         // the row id whose "Restart Home Assistant?" confirm is open
     leftTick: false,            // 2026-12-30: "remove the packages nothing needs any more" is ticked; only a direct click ticks it
     leftOpen: false,            // and its details are open
-    leftKeeping: null,          // "name.arch": Keep it / Offer it again was clicked, the fresh state has not come yet
+    leftKeeping: null,          // "name.arch" (Keep it / Offer it again) or "p:name.arch" (Remove it too / Leave it) was clicked, the fresh state has not come yet
     ewTicked: new Set(),        // Other-software row ids ticked for Update now (2026-11-10): only a direct click ticks one
     localAsk: null,             // 2026-12-29: {id, name, text, label}: a local action waits for Continue / Not now
     mgChanged: new Set(),       // 2026-12-27 r: machine ids whose "What changed" is open
@@ -1127,7 +1127,7 @@
   function leftovers() { const l = state.doc && state.doc.leftovers; return l && typeof l === 'object' && l.status === 'ok' ? l : null; }
   function leftCount() { const l = leftovers(); return l ? (l.members || []).length : 0; }
   function leftOn() { return state.leftTick && leftCount() > 0; }
-  function leftShown() { const l = leftovers(); return !!l && (leftCount() > 0 || !!l.undo || (l.kept || []).length > 0); }
+  function leftShown() { const l = leftovers(); return !!l && (leftCount() > 0 || !!l.undo || (l.kept || []).length > 0 || (l.programs || []).length > 0); }
   // an update of a package nothing needs: the row says so and points here (not while the owner keeps it)
   function isLeftover(it) { return !!(it.needs && it.needs.leftover) && ((leftovers() || {}).members || []).some(m => m.name === it.name); }
   function leftTag(items) {
@@ -1139,22 +1139,27 @@
   function renderLeftovers(q) {
     const l = leftovers();
     if (!leftShown()) return '';
-    const hit = (m) => !q || `${m.name} ${m.summary || ''} ${m.why || ''}`.toLowerCase().includes(q);
-    const members = (l.members || []).filter(hit), kept = (l.kept || []).filter(hit), stays = (l.stays || []).filter(hit), n = leftCount(), u = l.undo;
-    if (q && !members.length && !kept.length && !stays.length) return '';
-    const more = n + (l.kept || []).length + (l.stays || []).length > 0;       // something to open the row for
+    const hit = (m) => !q || `${m.name} ${m.summary || ''} ${m.why || ''} ${(m.starts || []).join(' ')}`.toLowerCase().includes(q);
+    const members = (l.members || []).filter(hit), kept = (l.kept || []).filter(hit), stays = (l.stays || []).filter(hit), progs = (l.programs || []).filter(hit), n = leftCount(), u = l.undo, np = (l.programs || []).length;
+    if (q && !members.length && !kept.length && !stays.length && !progs.length) return '';
+    const more = n + np + (l.kept || []).length + (l.stays || []).length > 0;       // something to open the row for
     const on = leftOn(), open = more && (state.leftOpen || !!q), wait = leftWait(), off = wait || state.leftKeeping ? ` disabled title="${esc(wait || 'Saving your answer')}"` : '';
     const days = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
-    const names = (xs) => xs.map(m => `<div class="left-m quiet"><span class="name">${esc(m.name)}</span><span class="what">${esc((m.why || '').charAt(0).toUpperCase() + (m.why || '').slice(1))}</span></div>`).join('');
+    // a program with a command or a launcher (2026-12-30 e): in the tick only after "Remove it too"; "Leave it" takes that back
+    const progBtn = (m, go) => `<button class="btn small ghost" data-action="left-program" data-id="${esc(m.id)}" data-on="${go ? 1 : 0}" aria-label="${go ? `Remove ${esc(m.name)} too` : `Leave ${esc(m.name)}`}"${off || ` title="${go ? `List ${esc(m.name)} with the others; it goes when you tick them` : `Not with the others: ${esc(m.name)} stays`}"`}>${state.leftKeeping === 'p:' + m.id ? 'Saving…' : go ? 'Remove it too' : 'Leave it'}</button>`;
+    const names = (xs) => xs.map(m => `<div class="left-m quiet"><span class="name">${esc(m.name)}</span><span class="what">${esc((m.why || '').replace(/^(it|its|you|your|no|several|the)\b/, w => w.charAt(0).toUpperCase() + w.slice(1)))}</span>${m.chosen ? progBtn(m, false) : ''}</div>`).join('');
+    const some = (xs) => andList(xs.slice(0, 3).map(m => m.name).concat(xs.length > 3 ? [`${xs.length - 3} more`] : []));
+    const starts = (m) => { const s = m.starts || []; return s.length > 4 ? `${s.slice(0, 3).join(', ')} and ${s.length - 3} more` : andList(s); };
     let html = `<div class="group-h left-h"><span class="group-title">NOT NEEDED ANY MORE${n ? `<span class="n">${n}</span>` : ''}</span></div><div class="card left-card">`;
     html += `<div class="row left-row ${open ? 'open' : ''}"${more ? ` data-action="left-expand" role="button" aria-expanded="${open}"` : ''}>
       ${n ? `<span class="cb ${on ? 'on' : ''}" data-action="left-tick" role="checkbox" aria-checked="${on}" aria-label="Remove them in this run" tabindex="0" title="Remove them in this run, after the updates"></span>` : ''}
       <div class="body"><div class="hd"><span class="name">${esc(n ? l.summary : 'Nothing to remove now')}</span></div>
-        <div class="verdict">${n ? 'They came along with something that no longer uses them. Tick to remove them; you can put them back for 30 days.' : (l.kept || []).length ? `You keep ${esc(andList((l.kept || []).slice(0, 3).map(m => m.name)))}${l.kept.length > 3 ? ` and ${l.kept.length - 3} more` : ''}.` : (l.stays || []).length ? 'What nothing needs stays for a reason: open this to see it.' : 'Every package on this PC is used by something, or was installed by you.'}</div></div>${more ? svgChev : ''}</div>`;
+        <div class="verdict">${n ? 'They came along with something that no longer uses them. Tick to remove them; you can put them back for 30 days.' : np ? `No package needs ${esc(some(l.programs))}, but you may be starting ${np === 1 ? 'it' : 'them'} yourself. Open this to decide.` : (l.kept || []).length ? `You keep ${esc(some(l.kept))}.` : (l.stays || []).length ? 'What nothing needs stays for a reason: open this to see it.' : 'Every package on this PC is used by something, or was installed by you.'}</div></div>${more ? svgChev : ''}</div>`;
     if (open) {
       html += `<div class="left-d">
-        ${n ? `<p class="left-p">dnf, Fedora’s package tool, says no installed package needs these, and nobody asked for them by name. Rivet looks again right before it removes them and stops if dnf wants to touch anything else. What nobody can see from here: a program you built yourself might use one.</p>` : ''}
-        ${members.map(m => `<div class="left-m"><span class="name">${esc(m.name)}</span><span class="what" title="${esc(m.summary || '')}">${esc(m.summary || '')}</span><span class="size">${fmtBytes(m.size_bytes)}</span><button class="btn small ghost" data-action="left-keep" data-id="${esc(m.id)}" data-on="1" aria-label="Keep ${esc(m.name)}"${off || ` title="Never offer to remove ${esc(m.name)} again"`}>${state.leftKeeping === m.id ? 'Keeping…' : 'Keep it'}</button></div>`).join('')}
+        ${n ? `<p class="left-p">No installed package needs these, and nobody asked for them by name. No program you have running now has them loaded, and none of them has a service switched on. Rivet looks again right before it removes them and stops if dnf wants to touch anything else. What nobody can see from here: a program you built yourself might use one.</p>` : ''}
+        ${members.map(m => `<div class="left-m"><span class="name">${esc(m.name)}</span><span class="what" title="${esc(m.summary || '')}">${esc(m.summary || '')}</span><span class="size">${fmtBytes(m.size_bytes)}</span>${m.chosen ? progBtn(m, false) : ''}<button class="btn small ghost" data-action="left-keep" data-id="${esc(m.id)}" data-on="1" aria-label="Keep ${esc(m.name)}"${off || ` title="Never offer to remove ${esc(m.name)} again"`}>${state.leftKeeping === m.id ? 'Keeping…' : 'Keep it'}</button></div>`).join('')}
+        ${progs.length ? `<h4>PROGRAMS NOTHING NEEDS</h4><p class="left-p">No package needs these${n ? ' either' : ''}, but you may be starting them yourself, so they are not part of the tick.</p>${progs.map(m => `<div class="left-m prog"><span class="name">${esc(m.name)}</span><span class="what" title="${esc(m.summary || '')}">${esc(m.summary || '')}<span class="cmd" title="${esc((m.starts || []).join(', '))}">You start it with: <b>${esc(starts(m))}</b></span></span><span class="size">${fmtBytes(m.size_bytes)}</span>${progBtn(m, true)}</div>`).join('')}` : ''}
         ${kept.length ? `<h4>YOU KEEP</h4>${kept.map(m => `<div class="left-m"><span class="name">${esc(m.name)}</span><span class="what">Nothing needs it, and Rivet leaves it alone.</span><button class="btn small ghost" data-action="left-keep" data-id="${esc(m.id)}" data-on="0" aria-label="Offer ${esc(m.name)} again"${off || ' title="List it with the others again"'}>Offer it again</button></div>`).join('')}` : ''}
         ${stays.length ? `<h4>LEFT ALONE BY RIVET</h4>${names(stays)}` : ''}</div>`;
     }
@@ -3078,6 +3083,11 @@
       state.leftKeeping = t.dataset.id;
       send({ cmd: 'leftoverKeep', id: t.dataset.id, on: t.dataset.on === '1' });
     },
+    'left-program': (t) => {
+      if (!t.dataset.id || state.leftKeeping || leftWait()) return;
+      state.leftKeeping = 'p:' + t.dataset.id;
+      send({ cmd: 'leftoverProgram', id: t.dataset.id, on: t.dataset.on === '1' });
+    },
     // the click is the consent, as a tick is; the selection stays as it was
     'left-undo': () => {
       if (!(leftovers() || {}).undo || leftWait() || state.view === 'applying') return;
@@ -3641,6 +3651,11 @@
       case 'leftoverKeep': mockMachines(d => { const l = d.leftovers; if (!l) return;
         const [from, to] = msg.on ? [l.members, l.kept] : [l.kept, l.members], i = from.findIndex(m => m.id === msg.id);
         if (i >= 0) to.push(from.splice(i, 1)[0]);
+        l.count = l.members.length; l.size_bytes = l.members.reduce((n, m) => n + (m.size_bytes || 0), 0);
+        l.summary = `${plural(l.count, 'package')} nothing needs any more (${fmtBytes(l.size_bytes)})`; }); break;
+      case 'leftoverProgram': mockMachines(d => { const l = d.leftovers; if (!l) return;
+        const [from, to] = msg.on ? [l.programs, l.members] : [l.members, l.programs], i = from.findIndex(m => m.id === msg.id);
+        if (i >= 0) { const m = from.splice(i, 1)[0]; if (msg.on) m.chosen = true; else delete m.chosen; to.push(m); }
         l.count = l.members.length; l.size_bytes = l.members.reduce((n, m) => n + (m.size_bytes || 0), 0);
         l.summary = `${plural(l.count, 'package')} nothing needs any more (${fmtBytes(l.size_bytes)})`; }); break;
       case 'restartApp': later(300, () => { if (mockVersion.disk) { mockVersion.queued = msg.when_done === true && !!restartWait(); receive({ type: 'version', version: clone(mockVersion) }); if (!mockVersion.queued) toast('(mock) Rivet would restart here.', false, 3000); } }); break;

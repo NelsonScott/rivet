@@ -2060,10 +2060,17 @@ class Bridge:
 
     def cmd_leftoverKeep(self, msg):
         """{id: "evince-libs.x86_64", on: bool}: never offer to remove this package of this PC (on: false: offer it again)."""
+        return self._leftover_answer(msg, "--leftover-keep")
+
+    def cmd_leftoverProgram(self, msg):
+        """{id: "mercurial.x86_64", on: bool}: this program no package needs may go with the leftovers (on: false: leave it)."""
+        return self._leftover_answer(msg, "--leftover-program")
+
+    def _leftover_answer(self, msg, arg):
         if not isinstance(msg.get("on"), bool) or not self.LEFTOVER_RE.match(str(msg.get("id") or "")):
-            log("leftoverKeep refused: on=%r" % (msg.get("on"),))
+            log("%s refused: on=%r" % (msg.get("cmd"), msg.get("on")))
             return False
-        return self._save_answer(["--leftover-keep", str(msg["id"])] + ([] if msg["on"] else ["--off"]))
+        return self._save_answer([arg, str(msg["id"])] + ([] if msg["on"] else ["--off"]))
 
     def _machine_answer(self, msg, args):
         if not self.MACHINE_ID_RE.match(str(msg.get("id") or "")):

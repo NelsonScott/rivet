@@ -42,6 +42,8 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "leftovers":
     sys.path[:0] = [backend, os.path.join(backend, "fixtures")]
     import fake_leftovers
     box = fake_leftovers.Box(os.path.join(sd, "box.json"))
+    if not box.path.exists():
+        box.programs()
     box.save()
     json.dump(fake_leftovers.collect_fixture(box), open(os.path.join(sd, "fixture.json"), "w"))
     env = dict(os.environ, RIVET_RPM_FACTS=os.path.join(sd, "box.json"), RIVET_NO_NOTIFY="1", RIVET_NO_HEALTH="1", RIVET_NO_RELEASE="1")

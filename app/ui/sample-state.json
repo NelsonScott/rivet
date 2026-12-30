@@ -1153,9 +1153,9 @@
     "status": "ok",
     "why": null,
     "checked_at": "2026-09-15T09:41:02-04:00",
-    "count": 4,
-    "size_bytes": 18314895,
-    "summary": "4 packages nothing needs any more (18 MB)",
+    "count": 3,
+    "size_bytes": 11034766,
+    "summary": "3 packages nothing needs any more (11 MB)",
     "members": [
       {
         "id": "f43-backgrounds-base.noarch",
@@ -1167,15 +1167,6 @@
         "used_by": [
           "f43-backgrounds-gnome"
         ]
-      },
-      {
-        "id": "flashrom.x86_64",
-        "name": "flashrom",
-        "arch": "x86_64",
-        "evr": "1.6.0-5.fc44",
-        "size_bytes": 7280129,
-        "summary": "Simple program for reading/writing flash chips content",
-        "used_by": []
       },
       {
         "id": "evince-libs.x86_64",
@@ -1208,8 +1199,24 @@
         "id": "kmodtool.noarch",
         "name": "kmodtool",
         "why": "it belongs to the kernel and its modules"
+      },
+      {
+        "id": "pipewire-codec-aptx.x86_64",
+        "name": "pipewire-codec-aptx",
+        "why": "wireplumber is using it right now"
       }
     ],
-    "undo": null
+    "undo": null,
+    "programs": [
+      {
+        "id": "flashrom.x86_64",
+        "name": "flashrom",
+        "size_bytes": 7280129,
+        "summary": "Simple program for reading/writing flash chips content",
+        "starts": [
+          "flashrom"
+        ]
+      }
+    ]
   }
 }
