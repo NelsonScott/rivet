@@ -43,6 +43,7 @@ from common import STATE_PATH, now_iso, state_lock, write_json_atomic
 SAFE_NAME = re.compile(r"^[@A-Za-z0-9][@A-Za-z0-9._/:+-]*$")
 RUN_TIMEOUT_S = 1200                 # cargo install compiles; npm/pipx take seconds
 AFTER_UPDATE_TIMEOUT_S = 900         # a follow-up step (know.py after_update): a service drain can take minutes
+RETRY_MAX_S = 300                    # the longest wait before its one retry (after_update `retry_s`)
 HA_POLL_S = float(os.environ.get("RIVET_HA_POLL_S", "3"))
 HA_TIMEOUT_S = float(os.environ.get("RIVET_HA_TIMEOUT_S", "1200"))
 HA_GONE_S = float(os.environ.get("RIVET_HA_GONE_S", "90"))   # unreachable this long mid-install = failed
@@ -165,7 +166,7 @@ def updated_row(it: dict, now: str | None, *, result: str, note: str | None) -> 
 
 
 # --------------------------------------------------------------------------- local run
-def _post_update(em, it: dict, stream) -> str | None:
+def _post_update(em, it: dict, stream, sleep=time.sleep) -> str | None:
     """The follow-up a tool needs once its new version is on disk (a schema migration, a service
     restart), from `after_update` in the local overrides (know.py); the returned note joins the
     row and the summary. A failed follow-up never fails the update itself: the new version IS
@@ -186,6 +187,13 @@ def _post_update(em, it: dict, stream) -> str | None:
     except (TypeError, ValueError):
         timeout = AFTER_UPDATE_TIMEOUT_S
     rc, last = stream(argv, em, STEP, timeout=timeout)
+    wait = spec.get("retry_s")
+    if rc not in (0, 124) and type(wait) in (int, float) and 0 < wait <= RETRY_MAX_S:
+        # a daemon that sees its files replaced restarts itself; a step that ran in that gap fails for nothing
+        em.emit(STEP, "progress", 95, f"The follow-up step for {it['name']} did not finish. Trying it once more in {wait:g} seconds…",
+                f"exited {rc}: {last}" if last else f"exited {rc}")
+        sleep(wait)
+        rc, last = stream(argv, em, STEP, timeout=timeout)
     if rc != 0:
         why = "timed out and was killed" if rc == 124 else f"exited {rc}"
         return f"Updated, but its follow-up step {why}" + (f": {last[:160]}" if last else "") + hint + "."

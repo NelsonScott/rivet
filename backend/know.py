@@ -82,7 +82,7 @@ STATEFUL_APPS: set[str] = set()          # local overrides only
 # app -> (title, url) of its runbook, the "Open runbook" button (local overrides only)
 RUNBOOKS: dict[str, tuple[str, str]] = {}
 # "<source>:<name>" -> a follow-up command rivet-apply runs after that tool updated (local
-# overrides only): {"argv": [...], "label"?, "ok"?, "hint"?, "timeout"?}
+# overrides only): {"argv": [...], "label"?, "ok"?, "hint"?, "timeout"?, "retry_s"?}
 AFTER_UPDATE: dict[str, dict] = {}
 
 # ---- local overrides (git-ignored) ----------------------------------------------------------
@@ -97,7 +97,9 @@ AFTER_UPDATE: dict[str, dict] = {}
 #                                        "hint": "run `some-tool migrate` by hand", "timeout": 900}}}
 # after_update is for a tool that needs a step of its own once the new version is on disk (a
 # schema migration, a service restart). argv is run as is, never through a shell; "{prefix}" is
-# the install prefix of the row. Only this file can name one: nothing in state.json or the UI can.
+# the install prefix of the row. "retry_s": 30 tries a failed step once more after that many seconds,
+# for a daemon that restarts itself when its files change (the step can land in that gap). Only this
+# file can name one: nothing in state.json or the UI can.
 LOCAL_PATH = Path(os.environ.get("RIVET_KNOW_LOCAL") or Path(__file__).with_name("know.local.json"))
 
 

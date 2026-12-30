@@ -977,6 +977,33 @@ class OtherUpdate(unittest.TestCase):
             know.AFTER_UPDATE.clear()
             know.AFTER_UPDATE.update(saved)
 
+    def test_a_failed_follow_up_step_is_tried_once_more_only_when_the_entry_asks(self):
+        """2026-12-29: a gateway saw its files replaced and restarted itself; its migration step ran in
+        that gap, failed, and the row said so though nothing was wrong."""
+        import know
+        prefix = Path(tempfile.mkdtemp(prefix="rivet-au-")) / "pfx"
+        (prefix / "bin").mkdir(parents=True)
+        (prefix / "bin/some-daemon").write_text("#!/bin/sh\n")
+        it, saved = {"source": "npm", "name": "some-daemon", "prefix": str(prefix)}, dict(know.AFTER_UPDATE)
+
+        def run(answers, **extra):
+            know.AFTER_UPDATE["npm:some-daemon"] = {"argv": ["{prefix}/bin/some-daemon"], "ok": "Migrated.", **extra}
+            left, slept = list(answers), []
+            note = EA._post_update(FakeEm(), it, lambda argv, em, step, timeout: left.pop(0), sleep=slept.append)
+            return note, slept, len(answers) - len(left)
+        try:
+            self.assertEqual(run([(1, "restarting"), (0, "")], retry_s=30), ("Migrated.", [30], 2))
+            note, slept, ran = run([(1, "restarting"), (1, "still broken"), (0, "")], retry_s=30)
+            self.assertIn("exited 1: still broken", note)
+            self.assertEqual((slept, ran), ([30], 2), "once more, never a loop")
+            self.assertEqual(run([(0, "")], retry_s=30), ("Migrated.", [], 1))
+            self.assertEqual(run([(124, ""), (0, "")], retry_s=30)[1:], ([], 1), "a timeout is not tried again")
+            for bad in (None, 0, -5, "30", True, 9999):
+                self.assertEqual(run([(1, "x"), (0, "")], retry_s=bad)[1:], ([], 1), bad)
+        finally:
+            know.AFTER_UPDATE.clear()
+            know.AFTER_UPDATE.update(saved)
+
     def test_after_update_entries_are_read_from_the_local_file_only_when_well_formed(self):
         import know
         f = Path(tempfile.mkdtemp(prefix="rivet-know-")) / "know.local.json"
