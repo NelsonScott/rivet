@@ -23,6 +23,8 @@ left off until Fix it puts it right (a check in between must keep showing it).
 RIVET_FAKE_SCENARIO=machines-routine (2026-12-27 s): a Mac with "apply": true and no answer about routine
 work, yellow for one new major version (ffmpeg), with an app Homebrew dropped. After every check the REAL `rivet-apply --routine` starts
 on its own (qa/fake-apply.py), as rivet-routine.service does; the answer stays in the scratch config.
+RIVET_FAKE_SCENARIO=leftovers (2026-12-30): the REAL rivet-collect on the made-up PC of fake_leftovers.py (box.json in
+the scratch state dir, where qa/fake-apply.py changes it): pending updates that went in are gone, so are leftovers.
 RIVET_FAKE_SCENARIO=lanes (2026-12-30): machines-apply and haos in one state.json, for a run on all of them at once.
 """
 import json, os, subprocess, sys, time
@@ -36,6 +38,18 @@ p = os.path.join(os.environ.get("RIVET_STATE_DIR") or os.path.expanduser("~/.loc
 os.makedirs(os.path.dirname(p), exist_ok=True)
 with open(os.path.join(os.path.dirname(p), "fake-collect.calls"), "a") as _fh:   # qa-e2e "steam" counts these
     _fh.write(" ".join(sys.argv) + "\n")
+
+if os.environ.get("RIVET_FAKE_SCENARIO") == "leftovers":
+    backend, sd = os.path.join(here, "..", "..", "backend"), os.path.dirname(p)
+    sys.path[:0] = [backend, os.path.join(backend, "fixtures")]
+    import fake_leftovers
+    box = fake_leftovers.Box(os.path.join(sd, "box.json"))
+    if not box.path.exists():
+        box.programs()
+    box.save()
+    json.dump(fake_leftovers.collect_fixture(box), open(os.path.join(sd, "fixture.json"), "w"))
+    env = dict(os.environ, RIVET_RPM_FACTS=os.path.join(sd, "box.json"), RIVET_NO_NOTIFY="1", RIVET_NO_HEALTH="1", RIVET_NO_RELEASE="1")
+    os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_collect.py"), "--no-llm", "--quiet", "--fixture", os.path.join(sd, "fixture.json")], env)
 
 if os.environ.get("RIVET_FAKE_SCENARIO") == "big":        # 2026-12-30: 300 updates, 60 rows on three machines; a check drops what was updated
     sys.path.insert(0, here)

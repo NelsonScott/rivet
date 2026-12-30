@@ -17,9 +17,13 @@
                                           # machines_routine.py; started after the hourly check)
     rivet-apply --machine-routine MACHINE --on | --off   # store that answer in machines.json
     rivet-apply --machine-keep MACHINE --package cask:NAME   # "Keep it": never ask to remove it again
+    rivet-apply --leftover-keep NAME.ARCH [--off]   # "Keep it": never offer to remove that package (--off: offer it again)
+    rivet-apply --leftover-program NAME.ARCH [--off]   # "Remove it too": that program may go with the leftovers (--off: "Leave it")
     rivet-apply --release-reboot VERSION   # restart into the downloaded release upgrade (see below)
 
 plan.json: {"items": ["dnf:kernel", "flatpak:runtime/org.gnome.Platform/x86_64/50", ...]}
+"leftovers:dnf" in it removes the packages nothing needs any more, "leftovers:undo" puts them back: step `leftovers`,
+after the system updates, its own dnf5daemon transaction (2026-12-30, leftovers_apply.py).
 
 One event per line on stdout:
   {"ts","step":"download|install|akmod|verify|flatpak|fwupd|done",
@@ -1302,10 +1306,12 @@ def run_release_reboot(em: Emitter, version: int) -> int:
 def run_real(em: Emitter, plan_ids: list[str], *, resolve_only: bool,
              state: dict | None = None) -> int:
     state = load_state() if state is None else state
-    items, missing = resolve_plan(plan_ids, state)
+    import leftovers as L                # the packages nothing needs any more: one id in the plan (2026-12-30)
+    left_ids = [i for i in dict.fromkeys(plan_ids) if i in (L.REMOVE_ID, L.UNDO_ID)]
+    items, missing = resolve_plan([i for i in plan_ids if i not in left_ids], state)
     for pid in missing:
         em.emit("install", "skip", None, f"{pid} is not in state.json — skipped.", None)
-    if not items:
+    if not items and not left_ids:
         em.done("fail", reboot_required=False, kmod_verified=None,
                 summary="Nothing to do: no plan item matched state.json.",
                 cause="None of the selected updates is in the current update list; check again.")
@@ -1399,6 +1405,18 @@ def run_real(em: Emitter, plan_ids: list[str], *, resolve_only: bool,
             ok = False
             causes.append("fwupd could not stage "
                           + ", ".join(results["fwupd"]["failed_names"][:4]) + ".")
+    left_res = None
+    if left_ids:
+        import leftovers_apply
+        left_res = leftovers_apply.run(em, left_ids[0], state, ok=ok, has_release=bool(rel_items), resolve_only=resolve_only)
+        results["leftovers"] = left_res
+        if left_res["status"] == "fail" and not items:
+            ok = False
+            causes.append(left_res["cause"])
+            error = error or left_res["error"]
+        elif left_res["status"] in ("fail", "warn"):
+            # the updates are in: leftovers that would not go are a warning beside them, never a failed update
+            warnings.append(left_res["cause"])
     release_res = None
     if rel_items:
         # last of all, and never on top of a failed rpm transaction
@@ -1430,6 +1448,9 @@ def run_real(em: Emitter, plan_ids: list[str], *, resolve_only: bool,
         parts.append(f"{results['fwupd']['ok']} firmware update(s)")
     if release_res and release_res["downloaded"]:
         parts.append(f"Fedora {release_res['version']} downloaded")
+    if left_res and left_res["done"]:
+        n = left_res["done"]
+        parts.append(f"{n} leftover(s) " + ("removed" if left_res["kind"] == "remove" else "put back"))
     # 2026-11-01 abuse pass: "a reboot is needed" only for what actually landed (a cancelled
     # password prompt planned a kernel, installed nothing, and still said "restart to finish")
     if reboot and not resolve_only:
@@ -1443,17 +1464,19 @@ def run_real(em: Emitter, plan_ids: list[str], *, resolve_only: bool,
     if resolve_only:
         summary = "Resolved (nothing installed): " + ", ".join(parts) + "."
     elif status == "fail":
-        summary = "Finished with errors: " + ", ".join(parts) + ". " + " ".join(causes)
+        summary = "Finished with errors: " + ", ".join(parts) + ". " + " ".join(causes) if items else causes[0]
         v = results.get("dnf") or {}
         if v.get("missing"):
             summary += " Not installed: " + ", ".join(v["missing"][:8]) + (
                 f" and {len(v['missing']) - 8} more." if len(v["missing"]) > 8 else ".")
-        if error:
+        if error and items:
             summary += f" First error: {error.rstrip('.')}."
     else:
-        summary = "Applied " + ", ".join(parts) + "."
+        summary = "Applied " + ", ".join(parts) + "." if parts else ""
         if warnings:
-            summary += " " + " ".join(warnings)
+            summary = f"{summary} {' '.join(warnings)}".strip()
+    if left_res and left_res["status"] in ("ok", "skip"):        # its own sentence; a warning or a failure is in there already
+        summary = left_res["msg"] if not items else f"{summary} {left_res['msg']}"
     same = (results.get("flatpak") or {}).get("unchanged") or []
     if same and not resolve_only:
         summary += (" Nothing changed for " + ", ".join(same[:4])
@@ -1480,7 +1503,8 @@ def run_dry(em: Emitter, plan_ids: list[str], *, fast: bool = False) -> int:
     pause = (lambda s: None) if fast else time.sleep
     state = load_state()
     items, _ = resolve_plan(plan_ids, state) if plan_ids else ([], [])
-    if not items:
+    left = next((i for i in plan_ids or [] if i.startswith("leftovers:")), None)
+    if not items and not left:
         items = [
             {"id": "dnf:kernel", "source": "dnf", "name": "kernel",
              "display_name": "kernel", "to": "7.2.5-200.fc44",
@@ -1592,6 +1616,12 @@ def run_dry(em: Emitter, plan_ids: list[str], *, fast: bool = False) -> int:
         em.emit("release", "ok", 100, f"Fedora {v} is downloaded (3.1 GiB). Restart to install it.", None)
         release = {"version": v, "downloaded": True, "status": "ok", "size": "3.1 GiB", "nvidia": needs_kmod or akmod_installed()}
 
+    left_msg = None
+    if left:
+        em.emit("leftovers", "start", 0, "Looking again at what nothing needs…", None)
+        pause(0.3)
+        left_msg = "Demo: no leftover was touched."
+        em.emit("leftovers", "ok", 100, left_msg, None)
     reboot = any(i.get("requires_reboot") for i in items)
     parts = []
     if dnf_items:
@@ -1603,7 +1633,7 @@ def run_dry(em: Emitter, plan_ids: list[str], *, fast: bool = False) -> int:
         parts.append(f"{len(fw_items)} firmware update(s)")
     if release:
         parts.append(f"Fedora {release['version']} downloaded")
-    summary = "Applied " + ", ".join(parts) + "."
+    summary = " ".join((["Applied " + ", ".join(parts) + "."] if parts else []) + ([left_msg] if left_msg else []))
     skipped = [i for i in fp_items if i.get("blocked_by")]
     if skipped:
         summary += f" {len(skipped)} skipped while Steam is running."
@@ -1685,8 +1715,16 @@ def main(argv=None) -> int:
     ap.add_argument("--on", action="store_true", help="with --machine-routine")
     ap.add_argument("--off", action="store_true", help="with --machine-routine")
     ap.add_argument("--machine-keep", metavar="MACHINE", help="with --package: keep a package Homebrew no longer offers there")
+    ap.add_argument("--leftover-keep", metavar="NAME.ARCH", help="never offer to remove this package of this PC (with --off: offer it again)")
+    ap.add_argument("--leftover-program", metavar="NAME.ARCH", help="this program no package needs may go with the leftovers (with --off: leave it)")
     args = ap.parse_args(argv)
 
+    if args.leftover_keep is not None or args.leftover_program is not None:      # an answer, written down; nothing is removed or installed
+        import leftovers
+        ok, msg = (leftovers.keep(args.leftover_keep, not args.off) if args.leftover_keep is not None
+                   else leftovers.choose(args.leftover_program, not args.off))
+        quiet_emitter(log=False).done(ok, reboot_required=False, kmod_verified=None, summary=msg, **({} if ok else {"cause": msg}))
+        return 0 if ok else 2
     if args.fix_tool:                        # inside a Fix it run, which holds the lock
         import other_fix
         return other_fix.tool_main(args.fix_tool[0], args.fix_tool[1])

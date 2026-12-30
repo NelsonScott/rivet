@@ -121,10 +121,12 @@ class DnfDaemon:
 
     # ---------------------------------------------------------------- session
 
-    def open(self) -> str:
+    def open(self, *, available: bool = True) -> str:
+        """`available=False`: only what is installed. A removal needs no repository, and without one the
+        solver has nothing it could install (2026-12-30)."""
         opts = {
             "load_system_repo": GLib.Variant("b", True),
-            "load_available_repos": GLib.Variant("b", True),
+            "load_available_repos": GLib.Variant("b", available),
         }
         (path,) = self._call(I_SESSION, "open_session", GLib.Variant("(a{sv})", (opts,)),
                              "(o)", path=ROOT_PATH, timeout=180_000)
@@ -299,6 +301,15 @@ class DnfDaemon:
             GLib.Variant("(asa{sv})", (specs, {})),
             None, timeout=300_000,
         )
+
+    def remove(self, specs: list[str]) -> None:
+        """Mark for removal; leftovers_apply.py looks at what resolve() makes of it before anything runs."""
+        self._call(I_RPM, "remove", GLib.Variant("(asa{sv})", (specs, {})), None, timeout=300_000)
+
+    def install(self, specs: list[str]) -> None:
+        """Mark for installation; a name no repository has is left out instead of failing the rest."""
+        self._call(I_RPM, "install", GLib.Variant("(asa{sv})", (specs, {"skip_unavailable": GLib.Variant("b", True)})),
+                   None, timeout=300_000)
 
     # resolve() items are (object_type, action, reason, extra{}, package{}) --
     # the PACKAGE attrs (full_nevra, download_size, name, evr, repo_id, ...) are

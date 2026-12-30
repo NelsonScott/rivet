@@ -783,6 +783,46 @@ def page_queue():
     check(n == len(sent) and pq.waiting, "a page that died: its late answer does not count for the new one")
 
 
+def leftovers_bridge():
+    """The leftovers (2026-12-30): one id in the plan of the system part of a run, and Keep it goes to rivet-apply."""
+    print("\nleftovers: the packages nothing needs any more:")
+    keep, log_, fake = os.environ.get("RIVET_APPLY_CMD"), os.path.join(TMP, "leftovers.log"), os.path.join(TMP, "fake-leftovers.py")
+    with open(fake, "w") as fh:
+        fh.write("import json, sys\na = sys.argv[1:]\n"
+                 "said = 'plan ' + ' '.join(json.load(open(a[1]))['items']) if a[0] == '--plan' else ' '.join(a)\n"
+                 "open(%r, 'a').write(said + '\\n')\n"
+                 "print(json.dumps({'step': 'done', 'status': 'ok', 'summary': 'said', 'reboot_required': False, 'kmod_verified': None}))\n" % log_)
+    os.environ["RIVET_APPLY_CMD"] = "%s %s" % (sys.executable, fake)
+    calls = lambda: open(log_).read().split("\n")[:-1] if os.path.exists(log_) else []
+    U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0}, "leftovers": {"status": "ok", "members": []}})
+    out = []
+    b = U.Bridge(out.append)
+    b.cmd_refresh = lambda *_a, **_k: True
+    for items in (["dnf:htop", "leftovers:dnf"], ["leftovers:undo"]):
+        out.clear()
+        b.handle(json.dumps({"cmd": "apply", "items": items, "then": []}))
+        wait_for(lambda: "progress" in types(out) and not b.busy, 5000)
+        b.handle(json.dumps({"cmd": "runSeen", "id": b._run["id"] if b._run else None}))
+    check(calls() == ["plan dnf:htop leftovers:dnf", "plan leftovers:undo"], "both ids reach rivet-apply in the one plan, as they were sent (%s)" % calls())
+    for m in ({"cmd": "leftoverKeep", "id": "evince-libs.x86_64", "on": True}, {"cmd": "leftoverKeep", "id": "libsigc++20.x86_64", "on": False},
+              {"cmd": "leftoverProgram", "id": "mercurial.x86_64", "on": True}, {"cmd": "leftoverProgram", "id": "mercurial.x86_64", "on": False}):
+        out.clear()
+        b.handle(json.dumps(m))
+        wait_for(lambda: "state" in types(out), 4000)
+    check(calls()[2:4] == ["--leftover-keep evince-libs.x86_64", "--leftover-keep libsigc++20.x86_64 --off"], "Keep it and Offer it again (%s)" % calls()[2:4])
+    check(calls()[4:] == ["--leftover-program mercurial.x86_64", "--leftover-program mercurial.x86_64 --off"], "Remove it too and Leave it (%s)" % calls()[4:])
+    check("state" in types(out) and b._answers == 0, "and the page gets the state after")
+    for bad in ({"id": "evince-libs.x86_64"}, {"id": "evince-libs.x86_64", "on": 1}, {"id": "--off", "on": True}, {"id": "a b.noarch", "on": True},
+                {"id": "x.x86_64\n", "on": True}, {"id": None, "on": True}, {"id": ["x.noarch"], "on": True}, {"id": "../x.noarch", "on": True}):
+        b.handle(json.dumps(dict(bad, cmd="leftoverKeep")))
+        b.handle(json.dumps(dict(bad, cmd="leftoverProgram")))
+    check(len(calls()) == 6 and b._answers == 0, "only true or false and a plain package name are passed on (%s)" % calls()[6:])
+    if keep is None:
+        os.environ.pop("RIVET_APPLY_CMD")
+    else:
+        os.environ["RIVET_APPLY_CMD"] = keep
+
+
 def machine_answers():
     """machineRoutine / machineKeep (2026-12-27 s): the answers go to rivet-apply, and the page gets the state after."""
     print("\nother machines: may Rivet do the routine things by itself, and Keep it:")
@@ -1828,6 +1868,7 @@ def run():
     never_stuck()
     page_queue()
     machine_answers()
+    leftovers_bridge()
     side_by_side(rows, core, mbrew, mapt)
     del os.environ["RIVET_COLLECT_CMD"]
     print("\nother software: a single integration install is followed by one HA restart; otherFix:")

@@ -66,12 +66,12 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-lanes-after other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small big big-stop buttons buttons-dark buttons-run buttons-fix"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local leftovers other-lanes other-lanes-after other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small big big-stop buttons buttons-dark buttons-run buttons-fix"
 # driven with a real mouse and a real window manager (qa/hands.py): they get qa/driver-lib.js in front of their driver
-WINDOW_SCENARIOS="flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small big big-stop buttons buttons-dark buttons-run buttons-fix"
+WINDOW_SCENARIOS="leftovers flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small big big-stop buttons buttons-dark buttons-run buttons-fix"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small big big-stop buttons buttons-dark buttons-run buttons-fix steam newer newer-died held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real leftovers flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small big big-stop buttons buttons-dark buttons-run buttons-fix steam newer newer-died held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
   [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
@@ -316,6 +316,12 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     DRIVER=$HERE/qa/driver-local.js; LIMIT=100; APPLY_SC=other-local
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" python3 "$HERE/qa/local_state.py"
   fi
+  if [ "$SC" = leftovers ]; then
+    # 2026-12-30: who needs a package, and the row of packages nothing needs any more (qa/driver-leftovers.js): the
+    # REAL rivet-collect and rivet-apply on the made-up PC of backend/fixtures/fake_leftovers.py, one story per run
+    DRIVER=$HERE/qa/driver-leftovers.js; LIMIT=160; ENVX="RIVET_CLAUDE_BIN=$QAHOME/no-such-claude"
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=leftovers QA_COLLECT_S=0.1 python3 "$HERE/qa/fake-collect.py"
+  fi
   if [ "$SC" = other ] || [ "$SC" = elsewhere ]; then
     # 2026-10-31: the Other software section from sample-state.json (qa/driver-other.js);
     # its buttons run qa/fake-apply.py --other-update, never a real npm / podman / HA call
@@ -355,7 +361,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   case "$SC" in buttons|buttons-dark|buttons-run)
     # 2026-12-30: every button and link of every screen is pressed once (qa/driver-buttons.js); buttons-fix: on a failed update and in Fix it
     if [ "$SC" = buttons-run ]; then APPLY_SC=lanes; else APPLY_SC=machines-apply; fi
-    DRIVER=$HERE/qa/driver-buttons.js; LIMIT=130; ENVX="RIVET_HEALTH_SCENARIO=portal-stale QA_LANES_SYS=4 QA_LANES_SSH_SLOW=0.4 QA_COLLECT_S=1"
+    DRIVER=$HERE/qa/driver-buttons.js; LIMIT=240; ENVX="RIVET_HEALTH_SCENARIO=portal-stale QA_LANES_SYS=4 QA_LANES_SSH_SLOW=0.4 QA_COLLECT_S=1"
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=$APPLY_SC \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py" ;;
   buttons-fix)
@@ -699,6 +705,16 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     echo "$SC: flatpak kill calls: $k (want 2)"; [ "$k" = 2 ] || EXTRA=bad
     grep -q '\[QA\] steam: FAIL' "$LOG" && EXTRA=bad
     python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print('$SC: state.json on disk: steam_running=%s blocked_count=%s checked_at=%s' % (d['flags']['steam_running'], d['flags']['blocked_count'], d['checked_at']))" "$QAHOME/.local/state/rivet/state.json"
+  fi
+  if [ "$SC" = leftovers ]; then
+    # what the daemon was asked to do, in order: nothing for the refused run, never a removal of more than was planned
+    got=$(tr '\n' '|' < "$QAHOME/.local/state/rivet/leftovers-tx.log" 2>/dev/null)
+    want='Upgrade 5|Remove 29|Remove 29|Remove 15|Install 27|'
+    echo "$SC: transactions: ${got:-none}"; [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
+    got=$(grep -o 'machine answer: .*' "$LOG" | sed 's/.*--leftover-//' | tr '\n' '|'); P='program subversion.x86_64'
+    K() { printf 'keep %s.x86_64|keep %s.x86_64 --off|' "$1" "$1"; }      # Keep it, then Offer it again
+    want="$(K vpnc)$P|$(K subversion)$P|$(K evince-libs)"
+    echo "$SC: answers: $got"; [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
   fi
   if [ "$SC" = other-local ]; then
     # the script ran once per Continue (4), never for a Not now, always with 0 arguments; ruff went before the plug

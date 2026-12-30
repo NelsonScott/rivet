@@ -888,6 +888,29 @@ class Privilege(unittest.TestCase):
         self.assertEqual(re.findall(r"MA\.(?:run|ask|remote)\(.*", src), ["MA.ask(ssh, m, LOOK_SCRIPT, [m.get(\"busy_file\") or \"\"], LOOK_TIMEOUT_S)",
                                                                        "MA.run(tap, row, state, confirmed=False, only=p[\"only\"])"])
 
+    def test_the_leftovers_go_through_dnf5daemon_only(self):
+        """leftovers.py / leftovers_apply.py / rpm_facts.py (2026-12-30): no root here. The one way to change
+        anything is the daemon's transaction (its own polkit action); what they start is read-only looks, each pinned."""
+        for name in ("leftovers.py", "leftovers_apply.py", "rpm_facts.py", "in_use.py"):
+            src = (BACKEND / name).read_text()
+            self.assertNotRegex(src, r"\bsudo\b(?!-)|\bpkexec\b|\bdoas\b|root_prefix|\bsu -", name)
+            self.assertNotRegex(src, r"LineStream|sh_run|subprocess|os\.system|Popen|os\.exec|stream_cmd|stream_lines", name)
+        src = (BACKEND / "leftovers_apply.py").read_text()
+        self.assertEqual(len(re.findall(r"\.do_transaction\(", src)), 1)
+        self.assertEqual(re.findall(r"common\.run\((.{0,30})", (BACKEND / "rpm_facts.py").read_text()),
+                         ["cmd, timeout=TIMEOUT_S)", '[sys.executable or "python3", '])
+        import rpm_facts
+        for cmd in (rpm_facts.UNNEEDED_CMD, rpm_facts.EXTRAS_CMD):
+            self.assertEqual(cmd[:2], ["dnf5", "repoquery"])
+        import in_use
+        self.assertEqual(re.findall(r"common\.run\((.{0,40})", (BACKEND / "in_use.py").read_text()), ["UNITS_CMD[scope] + ask, timeout=TIMEOUT_S)"[:40], "cmd, timeout=TIMEOUT_S)"])
+        show = ["show", "--property=Id,Names,ActiveState,UnitFileState", "--"]          # `--`: a unit's name is never an option
+        self.assertEqual(in_use.UNITS_CMD, {"system": ["systemctl", *show], "user": ["systemctl", "--user", *show]})
+        for cmd in in_use.WALLPAPER_CMDS:
+            self.assertEqual(cmd[:2], ["gsettings", "list-recursively"])
+        for name in ("leftovers.py", "leftovers_apply.py"):
+            self.assertNotIn("common.run(", (BACKEND / name).read_text(), name)
+
     def test_a_local_action_never_escalates_and_starts_only_its_script(self):
         """local_actions.py (2026-12-29): no root, no shell; the one thing it starts is the script its own look at
         local-actions.json found, by its path alone."""
