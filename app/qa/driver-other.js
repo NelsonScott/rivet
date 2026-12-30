@@ -1188,6 +1188,9 @@
         window.rivet.receive({ type: 'run', run: null });
         window.rivet.receive({ type: 'error', msg: 'The updates could not start: No space left on device. Nothing was changed.' });
         check(st().view === 'updates' && /No space left/.test(txt('.toast')) && !st().starting && st().ewTicked.size === 2, 'it could not start after the password: one line over the list, the ticks stay');
+        const lane = { id: 'pc', kind: 'pc', label: 'This PC', ids, now: null, over: true, ran: ids, refused: [], skipped: [], held: [], left: [], done: [], waits: null };
+        window.rivet.receive({ type: 'other', event: { step: 'batch', status: 'done', batch: { ids, later: ['npm:x', 'npm:y'], ran: ids, refused: [], ticked: true, stopped: false, lanes: [lane] } } });
+        check(/One run takes 2 rows\. 2 more wait for the next run; they stay ticked\.$/.test(txt('.toast')), 'more rows than one run takes: ' + txt('.toast'));
       }, 2);
       then(() => q('[data-action="update-now"]').click(), 1);
       until(() => q('.ew-bulk-run'), 'the ticked rows start in place', () => {

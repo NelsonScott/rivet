@@ -2173,10 +2173,12 @@ class Bridge:
 
     TICK_WAIT_MS = 30000
 
+    RUN_ROWS = 50                        # Other-software rows in one run; more wait for the next one, and the page says so
+
     @staticmethod
     def _row_ids(ids):
         out = []
-        for rid in (ids if isinstance(ids, list) else [])[:50]:
+        for rid in (ids if isinstance(ids, list) else [])[:1000]:
             rid = str(rid or "")
             if rid and len(rid) <= 300 and rid not in out:
                 out.append(rid)
@@ -2216,7 +2218,10 @@ class Bridge:
     # the plan, and the whole story again (`replay`) when it loads or asks (runState).
     def _run_begin(self, items, ids, ticked):
         self._run_seq += 1
-        run = {"id": self._run_seq, "phase": "asking", "ticked": ticked, "items": items, "ids": ids,
+        ids, later = ids[:self.RUN_ROWS], ids[self.RUN_ROWS:]
+        if later:
+            log("%d rows are more than one run takes; they stay ticked" % len(later))
+        run = {"id": self._run_seq, "phase": "asking", "ticked": ticked, "items": items, "ids": ids, "later": later,
                "stop": False, "refresh": False, "lanes": [], "rows": {}, "events": {}, "restart": None,
                "system": {"steps": {}, "log": [], "done": None}, "started_at": datetime.now().astimezone().isoformat(timespec="seconds")}
         self._run, self._last_run = run, None
@@ -2449,7 +2454,7 @@ class Bridge:
         if run["ids"]:
             def every(key):
                 return [rid for x in run["lanes"] for rid in x[key]]
-            self._push_batch({"ids": run["ids"], "ran": every("ran"), "refused": every("refused"), "skipped": every("skipped"),
+            self._push_batch({"ids": run["ids"], "later": run["later"], "ran": every("ran"), "refused": every("refused"), "skipped": every("skipped"),
                               "held": every("held"), "ticked": run["ticked"], "stopped": bool(run["stop"] and every("queue")),
                               "lanes": [self._lane_view(run, x) for x in run["lanes"]]})
         self._flush_pending_state()
@@ -2475,7 +2480,7 @@ class Bridge:
         if run is None:
             self.push({"type": "run", "run": None})
             return
-        view = {k: run[k] for k in ("id", "phase", "ticked", "items", "ids", "stop", "restart", "started_at")}
+        view = {k: run[k] for k in ("id", "phase", "ticked", "items", "ids", "later", "stop", "restart", "started_at")}
         view["lanes"] = [self._lane_view(run, x) for x in run["lanes"]]
         msg = {"type": "run", "run": view}
         if replay:

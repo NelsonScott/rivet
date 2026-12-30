@@ -536,7 +536,16 @@ def never_stuck():
         ev = m["replay"]["system"][-1]
         check(m["run"]["restart"] == "restart" and ev["kmod_verified"] is True and ev["status"] == status and "do not reboot" not in str(ev.get("cause")),
               "the re-check lifts it: a page loaded again may restart%s" % (", and what else failed stays failed" if error else ""))
-    # @@MORE@@
+    # 8. more ticked rows than one run takes: nothing is dropped without a word
+    quiet(b)
+    many = [row("npm:p%d" % i) for i in range(55)]
+    state(*many)
+    b, got = begin()
+    b._other_spawn = lambda msg, flag, at=None, **k: (b._other_push_done(msg["id"], "x", at=at), False)[1]
+    go(b, cmd="otherUpdateMany", ids=[r["id"] for r in many], ticked=True)
+    first = next(m["run"] for m in got if m.get("type") == "run")
+    check(len(first["ids"]) == 50 and first["later"] == batch(got)["later"] == ["npm:p%d" % i for i in range(50, 55)] and len(batch(got)["ran"]) == 50,
+          "55 ticked: 50 run, and the page is told which 5 wait for the next run")
     for k, v in keep.items():
         os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 

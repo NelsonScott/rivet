@@ -402,6 +402,7 @@
     state.starting = false;
     if (run.phase === 'asking') { render(); return; }
     if (rp || !old || old.id !== run.id || old.phase === 'asking') beginRun(run, rp);
+    if (!rp && (!old || old.id !== run.id || old.phase === 'asking') && (run.later || []).length && !run.items.length) toast(laterWords(run), false, 8000);
     const a = state.apply && state.apply.runId === run.id ? state.apply : null, over = run.phase === 'over';
     const was = state.ewBatch ? state.ewBatch.done : [];
     state.ewBatch = over || !run.ids.length ? null
@@ -430,6 +431,7 @@
     _quiet = true;
     try {
       if (run.ticked) for (const l of run.lanes) for (const id of l.ids) if (!l.ran.includes(id) || l.now === id) state.ewTicked.add(id);
+      for (const id of run.later || []) state.ewTicked.add(id);
       for (const ev of rp.system || []) onProgress(ev);
       if (a) a.log = (rp.log || []).map(line => ({ line: String(line), cls: '' }));
       for (const ev of rp.other || []) onOther(ev);
@@ -443,6 +445,11 @@
     if (l.kind === 'pc' || l.kind === 'local') return 'this PC';
     if (l.kind === 'ha') return l.label;
     return /^[A-Z0-9]/.test(l.label) && !/['’]s?\s|^(The|My)\s/.test(l.label) ? 'the ' + l.label : l.label;
+  }
+  // more rows than one run takes (Bridge.RUN_ROWS): said while it runs and at its end
+  function laterWords(run) {
+    const n = (run.later || []).length;
+    return !n ? '' : `One run takes ${run.ids.length} rows. ${n === 1 ? '1 more waits for the next run' : `${n} more wait for the next run`}${run.ticked ? `; ${n === 1 ? 'it stays' : 'they stay'} ticked` : ''}.`;
   }
   // why the buttons of the result screen are grey, by name (2026-12-30 b): never a grey button without a word
   function runWaits() {
@@ -1981,8 +1988,8 @@
       else if (info.ticked && state.view !== 'done') {     // the result screen says it per row; the list gets one line
         const ls = (info.lanes || []).filter(l => l.ids.length);
         const places = new Set(ls.map(l => l.kind === 'local' ? 'pc' : l.id)).size;   // your own scripts run on this PC
-        toast(places > 1 ? ls.map(l => `${l.kind === 'local' ? 'Your scripts' : l.label}: ${ewTally(l.ids).join(', ')}`).join(' · ') + '.'
-          : `Other software: ${ewTally(info.ids || []).join(', ') || 'nothing ran'}.`, false, places > 1 ? 9000 : 5000);
+        toast((places > 1 ? ls.map(l => `${l.kind === 'local' ? 'Your scripts' : l.label}: ${ewTally(l.ids).join(', ')}`).join(' · ') + '.'
+          : `Other software: ${ewTally(info.ids || []).join(', ') || 'nothing ran'}.`) + (info.later && info.later.length ? ' ' + laterWords(info) : ''), false, places > 1 || (info.later || []).length ? 9000 : 5000);
       }
       render();
       return;
@@ -2544,7 +2551,8 @@
     const run = state.run && state.run.id === a.runId ? state.run : null, ids = a.then || [];
     if (!ids.length || !a.thenState || !(run || a.lanes)) return '';
     const lanes = a.lanes = run ? run.lanes : a.lanes, b = state.ewBatch, held = a.held || [];
-    const heldLine = held.length ? `<div class="then-held">${esc(`The ${plural(held.length, 'ticked Other software update')} ${held.length === ids.length ? '' : 'of this PC '}did not run because the system update failed. ${held.length === 1 ? 'It is' : 'They are'} still ticked.`)}</div>` : '';
+    const more = run ? (a.later = laterWords(run)) : a.later || '';
+    const heldLine = (more ? `<div class="then-held then-later">${esc(more)}</div>` : '') + (held.length ? `<div class="then-held">${esc(`The ${plural(held.length, 'ticked Other software update')} ${held.length === ids.length ? '' : 'of this PC '}did not run because the system update failed. ${held.length === 1 ? 'It is' : 'They are'} still ticked.`)}</div>` : '');
     const cards = lanes.map(l => ({ l, rows: l.ids.filter(id => !held.includes(id)).map(id => (a.thenRows || {})[id] || ewItemById(id)).filter(Boolean) })).filter(c => c.rows.length);
     if (!cards.length) return heldLine;
     const many = cards.length > 1, n = cards.reduce((x, c) => x + c.rows.length, 0), going = a.thenState === 'running';
