@@ -2098,7 +2098,7 @@ class Bridge:
 
     @classmethod
     def ha_last(cls, it):
-        return cls.HA_LAST.get(it.get("kind"), 0) if it and it.get("source") == "ha" else 0
+        return cls.HA_LAST.get(it.get("kind"), 0) if it and it.get("source") == "ha" and it.get("action") == "ha_install" else 0
 
     @staticmethod
     def is_core(it):
