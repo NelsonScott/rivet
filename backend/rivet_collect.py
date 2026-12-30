@@ -30,6 +30,7 @@ again when the model answers. A model that fails, hangs or is killed leaves the 
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import json
 import os
 import platform
@@ -131,10 +132,74 @@ def carry_doc(prev: dict | None, *, status: str, error: str | None, host: dict) 
     return doc
 
 
+def on_disk(fallback: dict | None) -> dict | None:
+    """What state.json holds at this moment, or `fallback` when it cannot be read. For a document that
+    carries the list on: a copy read a moment ago may miss a row a run has corrected since."""
+    cur = read_prev()
+    return cur if isinstance(cur, dict) else fallback
+
+
 def write_checking(prev: dict | None, host: dict | None = None) -> None:
     """Stub document so the app/extension can show a spinner immediately."""
-    write_json_atomic(STATE_PATH, carry_doc(prev, status="checking", error=None,
-                                            host=host or host_facts()))
+    host = host or host_facts()
+    with state_lock():
+        write_json_atomic(STATE_PATH, carry_doc(on_disk(prev), status="checking", error=None, host=host))
+
+
+def _later(stamp, since: str) -> bool:
+    try:
+        return _dt.datetime.fromisoformat(str(stamp)) > _dt.datetime.fromisoformat(since)
+    except (TypeError, ValueError):
+        return False
+
+
+def keep_newer_runs(ours: dict | None, disk: dict | None, since: str) -> int:
+    """Other software rows that a run finished AFTER this check began keep the run's version.
+
+    A check reads each machine and tool at some moment after `since`. An update that ended later knows
+    more about its own row than this check does (it read the version back), and until 2026-12-30 an hourly
+    check that was under way when the update started wrote "still behind" over "updated", for up to an
+    hour. `last_run.at` is the run's stamp (elsewhere_apply.updated_row). A row this check no longer has
+    stays gone: then it was read after the run. Edits `ours` in place, counts again, returns how many."""
+    if not isinstance(ours, dict) or not isinstance(disk, dict):
+        return 0
+    newer = {i.get("id"): i for i in disk.get("items") or []
+             if isinstance(i, dict) and _later((i.get("last_run") or {}).get("at"), since)}
+    items, kept = ours.get("items") or [], set()
+    for n, it in enumerate(items):
+        if isinstance(it, dict) and it.get("id") in newer:
+            items[n] = newer[it["id"]]
+            kept.add(it.get("source"))
+    if not kept:
+        return 0
+    ours["counts"] = {
+        "stale": sum(1 for i in items if i.get("status") == "ok"),
+        "failed": sum(1 for i in items if i.get("status") == "failed"),
+        "cant_check": sum(1 for i in items if i.get("status") == "cant_check"),
+    }
+    for s in ours.get("sources") or []:
+        if isinstance(s, dict) and s.get("id") in kept:
+            s["stale"] = sum(1 for i in items if i.get("source") == s["id"] and i.get("status") == "ok")
+    return len([1 for i in items if isinstance(i, dict) and newer.get(i.get("id")) is i])
+
+
+def write_list(doc: dict, *, began: str, late: bool, quiet: bool = True) -> None:
+    """The finished list goes to disk, under the lock and after a look at what is there (review of
+    2026-12-30: this was the one write of the whole file that took no lock and looked at nothing).
+    `late`: Other software is still being read, so its part is what is on disk NOW, not the copy from
+    when this check began."""
+    with state_lock():
+        disk = read_prev()
+        there = disk.get("elsewhere") if isinstance(disk, dict) else None
+        if isinstance(there, dict):
+            if late:
+                doc["elsewhere"] = there
+            else:
+                kept = keep_newer_runs(doc.get("elsewhere"), there, began)
+                if kept:
+                    log(f"{kept} Other software row(s) were updated while this check ran: the run's result stays",
+                        quiet=quiet)
+        write_json_atomic(STATE_PATH, doc)
 
 
 class Interrupt:
@@ -207,7 +272,8 @@ class Interrupt:
             pass
         if self.armed:
             try:
-                write_json_atomic(STATE_PATH, carry_doc(self.prev, status="error",
+                # no lock here: the thread this handler interrupts may hold it
+                write_json_atomic(STATE_PATH, carry_doc(on_disk(self.prev), status="error",
                                                         error="interrupted", host=self.host))
             except Exception:
                 pass
@@ -399,6 +465,7 @@ def main(argv=None) -> int:
     host = host_facts()
     guard = Interrupt(prev, host, quiet=args.quiet)
     guard.install()
+    began = now_iso()                # nothing has been read yet: a run that ends after this knows more (keep_newer_runs)
 
     try:
         write_checking(prev, host)
@@ -476,7 +543,7 @@ def main(argv=None) -> int:
             late = True
             if (prev or {}).get("elsewhere"):
                 doc["elsewhere"] = prev["elsewhere"]      # last run's, until this one lands
-        write_json_atomic(STATE_PATH, doc)
+        write_list(doc, began=began, late=late, quiet=args.quiet)
         guard.armed = False          # the result is on disk; a late signal must not replace it
         log(f"list written ({time.monotonic()-t0:.1f}s)"
             + (f"; {len(todo)} rows still to be read by the model" if todo else ""), quiet=args.quiet)
@@ -496,6 +563,7 @@ def main(argv=None) -> int:
 
         def put_elsewhere(new: dict):
             def change(d: dict) -> bool:
+                keep_newer_runs(new, d.get("elsewhere"), began)
                 d["elsewhere"] = new
                 return True
             return change
@@ -579,9 +647,10 @@ def main(argv=None) -> int:
         import traceback
 
         log("collect failed:\n" + traceback.format_exc(), quiet=False)
-        doc = carry_doc(prev, status="error", error=f"{type(exc).__name__}: {exc}"[:500], host=host)
         try:
-            write_json_atomic(STATE_PATH, doc)
+            with state_lock():
+                write_json_atomic(STATE_PATH, carry_doc(on_disk(prev), status="error",
+                                                        error=f"{type(exc).__name__}: {exc}"[:500], host=host))
             guard.armed = False
         except Exception:
             pass
