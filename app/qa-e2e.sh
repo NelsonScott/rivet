@@ -711,7 +711,9 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     want='Upgrade 5|Remove 29|Remove 29|Remove 15|Install 27|'
     echo "$SC: transactions: ${got:-none}"; [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
     got=$(grep -o 'machine answer: .*' "$LOG" | sed 's/.*--leftover-//' | tr '\n' '|'); P='program subversion.x86_64'
-    echo "$SC: answers: $got"; [ "$got" = "$P|$P --off|$P|keep evince-libs.x86_64|keep evince-libs.x86_64 --off|" ] || EXTRA=bad
+    K() { printf 'keep %s.x86_64|keep %s.x86_64 --off|' "$1" "$1"; }      # Keep it, then Offer it again
+    want="$(K vpnc)$P|$(K subversion)$P|$(K evince-libs)"
+    echo "$SC: answers: $got"; [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
   fi
   if [ "$SC" = other-local ]; then
     # the script ran once per Continue (4), never for a Not now, always with 0 arguments; ruff went before the plug

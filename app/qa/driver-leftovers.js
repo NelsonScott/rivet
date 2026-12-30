@@ -1,6 +1,6 @@
 /* Driver for qa-e2e.sh leftovers (2026-12-30): every row says who needs the package, and ONE row offers to remove what
  * nothing needs any more. The REAL rivet-collect and rivet-apply on a made-up PC: dnf lists 35, six of them are
- * programs a person can start and three only those use, so 26 are in the tick. Remove it too and Leave it; its tick is never
+ * programs a person can start and three only those use, so 26 are in the tick. Remove it too, and Keep it on a program; its tick is never
  * set by Select all / Safe only / Security only; Keep it and Offer it again; then one story per run: dnf would take one more
  * (refused, the updates are in), the password prompt cancelled, stopped half way, one in use by now, put back. */
 (function () {
@@ -35,17 +35,24 @@
     const block = () => q('.left-m.prog') && q('.left-m.prog').parentNode, progs = () => qa('.left-m.prog .name').map(e => txt(e)).join();
     await click(row());
     check(progs() === 'mercurial,flashrom,subversion,nm-connection-editor,vpnc,libjcat' && /PROGRAMS NOTHING NEEDS\s*No package needs these either, but you may be starting them yourself, so they are not part of the tick\./.test(txt(block())), 'six programs in their own block: ' + progs());
-    check(/You start it with: hg and hg-ssh/.test(txt(qa('.left-m.prog')[0])) && qa('.left-m.prog button').every(b => txt(b) === 'Remove it too'), 'each with its commands and one button');
+    check(/You start it with: hg and hg-ssh/.test(txt(qa('.left-m.prog')[0])) && qa('.left-m.prog').every(r => qa('button', r).map(b => txt(b)).join() === 'Remove it too,Keep it'), 'each with its commands and two answers');
     check(/No program you have running now has them loaded/.test(txt('.left-p')) && !/heuristic|\blane|candidate/i.test(txt('.left-d')), 'and the card says what was looked at');
     show(q('.left-m.prog')); await both('programs');
-    await click('.left-m.prog [data-id="subversion.x86_64"]');
+    // Keep it on a program: an answer too, so the card stops asking about it
+    await click('.left-m.prog [data-action="left-keep"][data-id="vpnc.x86_64"]');
+    await until(() => /YOU KEEP\s*vpnc/i.test(txt('.left-d')) && !/vpnc/.test(progs()) && /^26 /.test(name()), 'Keep it on a program: under "You keep", out of the block, still 26');
+    await click('.left-m [data-on="0"][data-id="vpnc.x86_64"]');
+    await until(() => /vpnc/.test(progs()) && !/YOU KEEP/i.test(txt('.left-d')), 'Offer it again: back in the block');
+    await click('.left-m.prog [data-action="left-program"][data-id="subversion.x86_64"]');
     await until(() => /^29 /.test(name()) && !/subversion/.test(progs()), 'Remove it too: 29 now, what only it used comes along');
-    const line = () => (q('.left-m [data-action="left-program"][data-on="0"]') || document.body).closest('.left-m');
-    check(line() && qa('button', line()).map(b => txt(b)).join() === 'Leave it,Keep it' && !st().leftTick, 'it is one of them, with Leave it and Keep it, and nothing got ticked');
+    const line = () => (q('.left-m [data-action="left-keep"][data-on="1"][data-id="subversion.x86_64"]') || document.body).closest('.left-m');
+    check(line() && !line().classList.contains('prog') && qa('button', line()).map(b => txt(b)).join() === 'Keep it' && !st().leftTick, 'it is one of them, with the one button they all have, and nothing got ticked');
     show(line()); await both('program-chosen');
     await click(qa('button', line())[0]);
-    await until(() => /^26 /.test(name()) && /subversion/.test(progs()), 'Leave it: 26 again');
-    await click('.left-m.prog [data-id="subversion.x86_64"]');
+    await until(() => /^26 /.test(name()) && /YOU KEEP\s*subversion/i.test(txt('.left-d')), 'Keep it takes the choice back: 26 again, and you keep it');
+    await click('.left-m [data-on="0"][data-id="subversion.x86_64"]');
+    await until(() => /subversion/.test(progs()) && !/YOU KEEP/i.test(txt('.left-d')) && /^26 /.test(name()), 'Offer it again: a program in its block, not chosen');
+    await click('.left-m.prog [data-action="left-program"][data-id="subversion.x86_64"]');
     await until(() => /^29 /.test(name()), 'and once more Remove it too');
     await click(row());
     const tag = q('.left-tag');
@@ -58,7 +65,7 @@
     for (const a of ['select-security', 'select-safe', 'select-all-global', 'select-all-global']) { const b = q(`[data-action="${a}"]`); if (b && !off(b)) await click(b); check(!st().leftTick, a + ' leaves it alone'); }
     // the details
     await click(row());
-    check(qa('.left-m [data-action="left-keep"][data-on="1"]').length === 29 && /Common Trace Format Babel Tower/.test(txt('.left-d')), '29 packages, each with what it is and Keep it');
+    check(qa('.left-m:not(.prog) [data-action="left-keep"][data-on="1"]').length === 29 && qa('.left-m.prog [data-action="left-keep"]').length === 5 && /Common Trace Format Babel Tower/.test(txt('.left-d')), '29 packages, each with what it is and Keep it; the 5 programs left have it too');
     show(q('.left-h')); await both('row-open');
     await click('.left-m [data-id="evince-libs.x86_64"]');
     await until(() => /YOU KEEP\s*evince-libs/i.test(txt('.left-d')), 'Keep it: it is under "You keep"');

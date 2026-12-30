@@ -699,7 +699,9 @@ in the list only. The file broken or unreadable: no program goes. The answer is 
 Keep it. In use or a service on beats the answer: the package is in `stays` with `chosen`, and goes when that ends.
 
 On the page: one card, "Not needed any more", before Other software. Under its members a block of its own, "Programs
-nothing needs", one button each: Remove it too; on the member it becomes, Leave it stands beside Keep it. The update of a leftover is not skipped; its row says
+nothing needs", two buttons each: Remove it too, and Keep it (an answer too: the card stops asking about that program). The member it becomes has the
+one button every member has, Keep it, which also takes the choice back; Leave it shows only on a chosen program that stays
+for a reason of its own. The update of a leftover is not skipped; its row says
 "Nothing needs this any more" and links to that card.
 
 ## Held back (Flatpak refs pinned with `flatpak mask`), added 2026-09-21

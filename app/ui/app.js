@@ -1145,8 +1145,11 @@
     const more = n + np + (l.kept || []).length + (l.stays || []).length > 0;       // something to open the row for
     const on = leftOn(), open = more && (state.leftOpen || !!q), wait = leftWait(), off = wait || state.leftKeeping ? ` disabled title="${esc(wait || 'Saving your answer')}"` : '';
     const days = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
-    // a program with a command or a launcher (2026-12-30 e): in the tick only after "Remove it too"; "Leave it" takes that back
+    // a program with a command or a launcher (2026-12-30 e): in the tick only after "Remove it too". Once it is there it is a
+    // package like the others (one button, Keep it); "Leave it" shows only where a chosen one stays for a reason of its own
     const progBtn = (m, go) => `<button class="btn small ghost" data-action="left-program" data-id="${esc(m.id)}" data-on="${go ? 1 : 0}" aria-label="${go ? `Remove ${esc(m.name)} too` : `Leave ${esc(m.name)}`}"${off || ` title="${go ? `List ${esc(m.name)} with the others; it goes when you tick them` : `Not with the others: ${esc(m.name)} stays`}"`}>${state.leftKeeping === 'p:' + m.id ? 'Saving…' : go ? 'Remove it too' : 'Leave it'}</button>`;
+    // "Keep it": on a package in the tick and on a program in its block. It also takes back "Remove it too".
+    const keepBtn = (m) => `<button class="btn small ghost" data-action="left-keep" data-id="${esc(m.id)}" data-on="1" aria-label="Keep ${esc(m.name)}"${off || ` title="Never offer to remove ${esc(m.name)} again"`}>${state.leftKeeping === m.id ? 'Keeping…' : 'Keep it'}</button>`;
     const names = (xs) => xs.map(m => `<div class="left-m quiet"><span class="name">${esc(m.name)}</span><span class="what">${esc((m.why || '').replace(/^(it|its|you|your|no|several|the)\b/, w => w.charAt(0).toUpperCase() + w.slice(1)))}</span>${m.chosen ? progBtn(m, false) : ''}</div>`).join('');
     const some = (xs) => andList(xs.slice(0, 3).map(m => m.name).concat(xs.length > 3 ? [`${xs.length - 3} more`] : []));
     const starts = (m) => { const s = m.starts || []; return s.length > 4 ? `${s.slice(0, 3).join(', ')} and ${s.length - 3} more` : andList(s); };
@@ -1158,8 +1161,8 @@
     if (open) {
       html += `<div class="left-d">
         ${n ? `<p class="left-p">No installed package needs these, and nobody asked for them by name. No program you have running now has them loaded, and none of them has a service switched on. Rivet looks again right before it removes them and stops if dnf wants to touch anything else. What nobody can see from here: a program you built yourself might use one.</p>` : ''}
-        ${members.map(m => `<div class="left-m"><span class="name">${esc(m.name)}</span><span class="what" title="${esc(m.summary || '')}">${esc(m.summary || '')}</span><span class="size">${fmtBytes(m.size_bytes)}</span>${m.chosen ? progBtn(m, false) : ''}<button class="btn small ghost" data-action="left-keep" data-id="${esc(m.id)}" data-on="1" aria-label="Keep ${esc(m.name)}"${off || ` title="Never offer to remove ${esc(m.name)} again"`}>${state.leftKeeping === m.id ? 'Keeping…' : 'Keep it'}</button></div>`).join('')}
-        ${progs.length ? `<h4>PROGRAMS NOTHING NEEDS</h4><p class="left-p">No package needs these${n ? ' either' : ''}, but you may be starting them yourself, so they are not part of the tick.</p>${progs.map(m => `<div class="left-m prog"><span class="name">${esc(m.name)}</span><span class="what" title="${esc(m.summary || '')}">${esc(m.summary || '')}<span class="cmd" title="${esc((m.starts || []).join(', '))}">You start it with: <b>${esc(starts(m))}</b></span></span><span class="size">${fmtBytes(m.size_bytes)}</span>${progBtn(m, true)}</div>`).join('')}` : ''}
+        ${members.map(m => `<div class="left-m"><span class="name">${esc(m.name)}</span><span class="what" title="${esc(m.summary || '')}">${esc(m.summary || '')}</span><span class="size">${fmtBytes(m.size_bytes)}</span>${keepBtn(m)}</div>`).join('')}
+        ${progs.length ? `<h4>PROGRAMS NOTHING NEEDS</h4><p class="left-p">No package needs these${n ? ' either' : ''}, but you may be starting them yourself, so they are not part of the tick.</p>${progs.map(m => `<div class="left-m prog"><span class="name">${esc(m.name)}</span><span class="what" title="${esc(m.summary || '')}">${esc(m.summary || '')}<span class="cmd" title="${esc((m.starts || []).join(', '))}">You start it with: <b>${esc(starts(m))}</b></span></span><span class="size">${fmtBytes(m.size_bytes)}</span>${progBtn(m, true)}${keepBtn(m)}</div>`).join('')}` : ''}
         ${kept.length ? `<h4>YOU KEEP</h4>${kept.map(m => `<div class="left-m"><span class="name">${esc(m.name)}</span><span class="what">Nothing needs it, and Rivet leaves it alone.</span><button class="btn small ghost" data-action="left-keep" data-id="${esc(m.id)}" data-on="0" aria-label="Offer ${esc(m.name)} again"${off || ' title="List it with the others again"'}>Offer it again</button></div>`).join('')}` : ''}
         ${stays.length ? `<h4>LEFT ALONE BY RIVET</h4>${names(stays)}` : ''}</div>`;
     }
@@ -3649,8 +3652,9 @@
       case 'machineRoutine': mockMachines(d => { const m = ((d.elsewhere || {}).machines || []).find(x => x.id === msg.id); if (m) m.routine = msg.on === true ? 'on' : 'off'; }); break;
       case 'machineKeep': mockMachines(d => { for (const it of ((d.elsewhere || {}).items || [])) if (it.machine === msg.id) for (const p of (it.members || [])) if ((p.cask ? 'cask:' : 'formula:') + p.name === msg.package) { p.kept = true; delete p.remove; } }); break;
       case 'leftoverKeep': mockMachines(d => { const l = d.leftovers; if (!l) return;
-        const [from, to] = msg.on ? [l.members, l.kept] : [l.kept, l.members], i = from.findIndex(m => m.id === msg.id);
-        if (i >= 0) to.push(from.splice(i, 1)[0]);
+        const inProgs = msg.on && (l.programs || []).some(m => m.id === msg.id);
+        const [from, to] = inProgs ? [l.programs, l.kept] : msg.on ? [l.members, l.kept] : [l.kept, l.members], i = from.findIndex(m => m.id === msg.id);
+        if (i >= 0) { const m = from.splice(i, 1)[0]; delete m.chosen; to.push(m); }
         l.count = l.members.length; l.size_bytes = l.members.reduce((n, m) => n + (m.size_bytes || 0), 0);
         l.summary = `${plural(l.count, 'package')} nothing needs any more (${fmtBytes(l.size_bytes)})`; }); break;
       case 'leftoverProgram': mockMachines(d => { const l = d.leftovers; if (!l) return;
