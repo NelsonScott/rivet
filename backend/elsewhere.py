@@ -662,6 +662,16 @@ def parse_ha_states(states: list) -> tuple[int, list]:
 
 # update.* entity features (homeassistant.components.update.UpdateEntityFeature)
 HA_INSTALL, HA_SPECIFIC_VERSION, HA_BACKUP = 1, 2, 8
+# 2026-12-29: the three kinds beside core that Home Assistant can install (ha_system.py runs them).
+# `risk` + `reason` of a row that has the INSTALL feature: the colour is fixed, the sentence says what it costs.
+HA_SYSTEM = ("os", "supervisor", "firmware")
+HA_SYSTEM_FACTS = {
+    "os": {"risk": "yellow",
+           "reason": "Installing reboots the Home Assistant VM, about 5 minutes without your automations."},
+    "supervisor": {"risk": "yellow",
+                   "reason": "Installing restarts the Supervisor for a minute or two; your automations keep running."},
+    "firmware": {"reason": "Installing restarts the device, which is away until it is done."},
+}
 # HACS puts this in an integration's release_summary once it has downloaded a version that
 # only loads after a core restart (and files a `restart_required` repair). 2026-11-01:
 # Alexa Media Player sat at "v5.18.0 downloaded, 5.15.7 running" because of it.
@@ -796,7 +806,7 @@ def ha_used_by(kind: str, title: str, a: dict, entity_id: str, info: dict) -> st
     if kind == "os":
         return "The HA VM's operating system. Installing reboots the VM."
     if kind == "supervisor":
-        return "The HA VM's supervisor (it also updates itself)."
+        return "The HA VM's supervisor. It also updates itself."
     if kind == "firmware":
         if int(a.get("supported_features") or 0) & HA_INSTALL:
             return "On the device itself; Home Assistant can install it."
@@ -866,8 +876,9 @@ def collect_ha(ctx: Ctx) -> dict:
                 or a.get("friendly_name") or eid)
         name = re.sub(r" Update$", "", name)
         # 2026-11-10: core is installable too (after its release notes are investigated, see
-        # ha_core.py); OS, supervisor and firmware stay Open in HA
-        installable = kind in ("addon", "integration", "core") and int(a.get("supported_features") or 0) & HA_INSTALL
+        # ha_core.py); 2026-12-29: OS, supervisor and firmware too, wherever the entity can install
+        installable = kind in ("addon", "integration", "core", *HA_SYSTEM) \
+            and int(a.get("supported_features") or 0) & HA_INSTALL
         extra = ha_addon_facts(kind, name, dev, info, base)
         if kind == "integration" and HA_RESTART_RE.search(str(a.get("release_summary") or "")):
             extra["restart_pending"] = True
@@ -875,9 +886,11 @@ def collect_ha(ctx: Ctx) -> dict:
             extra["ha_link"] = f"{base}/config/updates"
             if a.get("release_summary"):
                 extra["release_summary"] = re.sub(r"<[^>]+>", "", str(a["release_summary"]))[:600]
+        if installable and kind in HA_SYSTEM:
+            extra.update(HA_SYSTEM_FACTS[kind], ha_link=f"{base}/config/updates")
         items.append(row("ha", name, a.get("installed_version"), a.get("latest_version"),
-                         key=eid, link=f"{base}/config/updates" if kind in ("os", "supervisor", "firmware")
-                         or (kind == "core" and not installable)       # an Open in HA button: the updates page
+                         key=eid, link=f"{base}/config/updates"
+                         if kind in ("core", *HA_SYSTEM) and not installable   # an Open in HA button: the updates page
                          else (a.get("release_url") or f"{base}/config/updates"),
                          hint="Update in Home Assistant: Settings › System › Updates",
                          used_by=ha_used_by(kind, name, a, eid, info),
@@ -1277,8 +1290,8 @@ def _parse_iso(s) -> float | None:
         return None
 
 
-ROW_VERSION = 3     # bump when collectors add row facts, so a reused result is not missing them
-                    # (3, 2026-11-01: container rows compare versions, not digests)
+ROW_VERSION = 4     # bump when collectors add row facts, so a reused result is not missing them
+                    # (3, 2026-11-01: container rows compare versions, not digests; 4, 2026-12-29: HA OS installable)
 
 
 def _reuse(prev: dict | None, sid: str, min_interval: float) -> tuple[dict, list] | None:
@@ -1403,8 +1416,10 @@ def decide_action(it: dict) -> dict:
     """Which button a row gets (CONTRACT.md "Other software"):
     update      npm / pipx / uv / cargo / podman pull: rivet-apply --other-update ID
     ha_install  HA add-ons + HACS integrations: update.install over the REST API;
-                HA core (2026-11-10): the same, after check_config, and always asks first
-    open        HA OS / supervisor / firmware, GNOME extensions: the link
+                HA core (2026-11-10): the same, after check_config, and always asks first;
+                HA OS / supervisor / firmware (2026-12-29) when Home Assistant can install them:
+                never asks, the click or the tick is the consent
+    open        what Home Assistant only reports (no INSTALL feature), GNOME extensions: the link
     copy        what is left to run by hand (podman auto-update, a restart after a pull)
     runbook     a container that holds data (2026-11-01): its runbook link, never Update;
                 with no runbook known, no button (the row carries `manual` instead)
@@ -1430,7 +1445,7 @@ def decide_action(it: dict) -> dict:
                 else "restart_update" if (it.get("apple") or {}).get("restart") else "update"
         elif src == "machine" and it.get("manual") and not it.get("command"):
             act = None              # 2026-12-27 c: done at that machine (macOS, Tailscale's own menu): no button
-        elif src == "ha" and it.get("installable") and it.get("kind") in ("addon", "integration", "core"):
+        elif src == "ha" and it.get("installable") and it.get("kind") in ("addon", "integration", "core", *HA_SYSTEM):
             act = "ha_install"
         elif it.get("link") and src in ("ha", "gnome-ext"):
             act = "open"
@@ -1445,6 +1460,8 @@ def decide_action(it: dict) -> dict:
     # release-notes verdict), never mind the severity
     it["confirm"] = act in ("update", "ha_install") and (
         it.get("severity") == "major" or (it.get("source") == "ha" and it.get("kind") == "core"))
+    if it.get("source") == "ha" and it.get("kind") in HA_SYSTEM:
+        it["confirm"] = False           # 2026-12-29: not even a major one; its line says what it costs
     if it.get("source") == "machine":
         it["confirm"] = act in ("update", "restart_update") and it.get("ask") is True
     return it
