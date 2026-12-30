@@ -1227,6 +1227,8 @@
           log('fail: h1="' + txt('main h1') + '" then="' + txt('.then-held') + '" buttons=' + heroBtns().map(b => b.textContent.trim() + (b.disabled ? '(disabled)' : '')).join('|'));
           check(/fail/i.test(txt('main h1')) && st().apply.held.join() === ids[0], 'the system run failed');
           check(txt('.then-held') === 'The 1 ticked Other software update of this PC did not run because the system update failed. It is still ticked.', 'one plain line says this PC\'s row did not run');
+          check(heroBtns().every(b => b.disabled) && txt('.then-note') === 'The buttons below work when Home Assistant is finished.', 'Fix it, Check again and Back are grey, and one line says what they wait for: ' + txt('.then-note'));
+          shot(SC + '-waits-' + theme());
         }, 2);
         until(() => st().run && st().run.phase === 'over', 'Home Assistant finishes on its own', () => {
           check(Object.keys(st().ewRuns).join() === ids[1] && qa('.ew-then .ew-row').map(r => r.dataset.id).join() === ids[1] && runOf(ids[1]).classList.contains('ok'), 'Home Assistant\'s row ran and is on the result screen');
@@ -1248,7 +1250,7 @@
           check(/^Updating 1 of 1/.test(txt('.ew-then [data-place="pc"] .ew-bulk-run')) && qa('.ew-then [data-action="ew-bulk-stop"]').length === 1, 'This PC\'s card says Updating 1 of 1, and there is one Stop');
           check(qa('.ew-then .ew-row').map(r => r.dataset.id).join() === ids.join(), 'it lists exactly the ticked rows, in order');
           check(heroBtns().length > 0 && heroBtns().every(b => b.disabled && /still updating/.test(b.title)), 'Done / Restart now are disabled with the reason meanwhile');
-          check(/wait until these finish/.test(txt('.then-note')), 'and a line says so');
+          check(txt('.then-note') === 'The buttons below work when this PC is finished.', 'and a line says what for: ' + txt('.then-note'));
           shot(SC + '-running-' + theme());
         });
         until(() => st().apply && st().apply.thenState === 'done', 'the ticked rows finish', () => {

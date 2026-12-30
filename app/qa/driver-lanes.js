@@ -80,7 +80,7 @@
       words();
       check(txt('main h1') === 'System updates are done', 'title: ' + txt('main h1'));
       check(btns().length > 1 && btns().every(b => b.disabled && /still updating/.test(b.title)), 'Restart now waits for the others');
-      check(/^Updating /.test(txt('#brand-sub')) && /wait until these finish/.test(txt('.then-note')), 'and the page says what it waits for');
+      check(/^Updating /.test(txt('#brand-sub')) && /^The buttons below work when .*the MacBook.* finished\.$/.test(txt('.then-note')), 'and the page says what it waits for');
       post({ cmd: 'restart' });                     // a page that asks anyway is refused
     });
     until(() => /^Not yet: /.test((st().toast || {}).msg || ''), 'a restart asked for too early is refused by the bridge', () => {

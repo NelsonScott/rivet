@@ -444,6 +444,11 @@
     if (l.kind === 'ha') return l.label;
     return /^[A-Z0-9]/.test(l.label) && !/['’]s?\s|^(The|My)\s/.test(l.label) ? 'the ' + l.label : l.label;
   }
+  // why the buttons of the result screen are grey, by name (2026-12-30 b): never a grey button without a word
+  function runWaits() {
+    const names = [...new Set(state.run.lanes.filter(l => !l.over).map(l => l.kind === 'local' ? 'your own scripts' : placeName(l)))];
+    return names.length ? `The buttons below work when ${andList(names)} ${names.length > 1 || names[0] === 'your own scripts' ? 'are' : 'is'} finished.` : 'The buttons below work in a moment.';
+  }
   function runWords() {
     const run = state.run;
     if (runAsks()) return 'Waiting for a password';
@@ -2503,7 +2508,7 @@
     // 2026-11-10: while the ticked Other-software rows run, nothing here may restart or leave the screen
     // 2026-12-30: and not while another machine or Home Assistant still works
     const hold = runOn();
-    const held = hold ? ' disabled title="Wait: Other software is still updating"' : '';
+    const waits = hold ? runWaits() : '', held = hold ? ` disabled title="Wait: Other software is still updating. ${esc(waits)}"` : '';
     const fixBtn = (cls) => noClaude() ? noClaudeNote() : `<button class="btn ${cls}" data-action="fix-it"${held || ' title="Ask Claude to look into it and propose a fix"'}>Fix it</button>`;
     const restartBtns = `<button class="btn primary" data-action="restart-now" ${rel ? `data-release="${esc(rel.version)}"` : ''} ${kmodBad ? 'disabled title="Blocked: the NVIDIA module was not verified"' : hold ? held : rel ? `title="Restart into the Fedora ${esc(rel.version)} installer"` : ''}>Restart now</button><button class="btn" data-action="restart-later"${held}>Later</button>`;
     const actions = failed && rel
@@ -2525,6 +2530,7 @@
       ${missing ? `<div class="missing">${esc(missing)}</div>` : ''}
       ${rb ? `<div class="rebootline ${rbCls}">${esc(rb)}</div>` : ''}
       ${renderThen(a)}
+      ${waits ? `<p class="then-note" role="status">${esc(waits)}</p>` : ''}
       <div class="actions">${actions}</div>
       ${failed || warned || a.details ? details : ''}
     </div></div>`;
@@ -2552,7 +2558,6 @@
       ${cards.map(({ l, rows }) => { const m = l.kind === 'machine';
         return `<div class="ew-group${m ? ' machine' : ''}" data-place="${esc(l.id)}">${many || m ? `<div class="ew-sub"><span class="ew-sub-t">${esc(title(l))}</span>${many ? state1(l) : ''}</div>` : ''}
         <div class="card ew-card ${m ? 'machine' : 'pc'}">${rows.map(it => m ? mgRow(it, false) : renderEwRow(it, 'pc', false)).join('')}</div></div>`; }).join('')}
-      ${going && state.view === 'done' ? '<p class="then-note">The buttons below wait until these finish.</p>' : ''}
     </div>${heldLine}`;
   }
 

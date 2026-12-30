@@ -294,7 +294,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     # otherUpdateMany ticked:true -> fake-apply.py --other-update, patching the scratch state.json
     DRIVER=$HERE/qa/driver-other.js; LIMIT=110
     [ "$SC" = other-tick-fail ] && APPLY_SC=fail
-    [ "$SC" = other-tick ] && ENVX="${ENVX:-} FAKE_APPLY_SLOW=4"       # long enough to be seen running on a busy box
+    [ "$SC" != other-tick-only ] && ENVX="${ENVX:-} FAKE_APPLY_SLOW=4"       # long enough to be seen running on a busy box
     mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json" ;;
   esac
   if [ "$SC" = other-local ]; then

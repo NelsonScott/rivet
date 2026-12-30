@@ -593,7 +593,8 @@ input{font-family:var(--font)}
 .hero.result .inner:has(.ew-then){max-width:780px;width:100%}
 .hero .ew-then .btn.small{height:30px;padding:0 12px;font-size:12px}
 .then-sum{margin-left:auto;font-size:12px;font-weight:600;color:var(--fg-2)}
-.then-note{margin:8px 2px 0;font-size:12px;color:var(--fg-3)}
+.then-note{margin:18px 2px 0;font-size:13px;color:var(--fg-2)}
+.then-note + .actions{margin-top:10px}
 .hero .then-held{margin:14px auto 0;padding:9px 14px;border-radius:10px;font-size:13px;line-height:1.45;color:var(--fg-2);
   background:var(--card);border:1px solid var(--card-line)}
 
