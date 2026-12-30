@@ -46,8 +46,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import app_version  # noqa: E402
 import elsewhere as elsewhere_mod  # noqa: E402
 import holds  # noqa: E402
+import leftovers  # noqa: E402
 import notify  # noqa: E402
 import release as release_mod  # noqa: E402
+import rpm_facts  # noqa: E402
 import rules  # noqa: E402
 import sources  # noqa: E402
 import triage as triage_mod  # noqa: E402
@@ -127,8 +129,9 @@ def carry_doc(prev: dict | None, *, status: str, error: str | None, host: dict) 
             {"id": g, "title": t, "subtitle": s, "items": []} for g, t, s in GROUPS
         ],
     }
-    if base.get("elsewhere"):
-        doc["elsewhere"] = base["elsewhere"]
+    for key in ("elsewhere", "leftovers"):
+        if base.get(key):
+            doc[key] = base[key]
     return doc
 
 
@@ -375,8 +378,9 @@ def collect_all(fixture: dict | None, *, quiet: bool):
 
 # Optional item keys (contract amendment 2026-09-21): written only when set.
 # `release` (2026-11-03): the facts behind the newer-Fedora row (release.py).
+# `needs` (2026-12-30): who needs an installed package and what it is (leftovers.py).
 # `scope` on every Flatpak row and `scopes` (2026-12-29): the installation(s) the update is for.
-OPTIONAL_ITEM_KEYS = ["op", "scope", "scopes", "origin", "release", "build"]
+OPTIONAL_ITEM_KEYS = ["op", "scope", "scopes", "origin", "release", "build", "needs"]
 # Group `held` (contract amendment 2026-09-21b): refs pinned with `flatpak mask`.
 HELD_GROUP = ("held", "Held back", "pinned")
 HELD_ITEM_KEYS = ["held", "hold_state", "hold_reason", "held_since", "good_version",
@@ -396,6 +400,44 @@ def strip_private(item: dict) -> dict:
     out["size_bytes"] = int(out.get("size_bytes") or 0)
     out["notes_excerpt"] = (out.get("notes_excerpt") or "")[:600]
     return out
+
+
+class FactsRun:
+    """rpm_facts.read() beside dnf: 0.1 s from the kept answer, 2 to 14 s on the first check after something was
+    installed (the box's speed). The list never waits for it: GRACE_S after everything else is read it goes out
+    without, and the rows get their "needed by" when it lands (2026-12-30, the rule of triage)."""
+
+    GRACE_S = 0.2
+    JOIN_S = 2 * rpm_facts.TIMEOUT_S + 10
+
+    def __init__(self):
+        self.facts: dict | None = None
+        self.thread = threading.Thread(target=self._run, name="rpm-facts", daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        self.facts = rpm_facts.read()
+
+    def ready(self) -> bool:
+        self.thread.join(self.GRACE_S)
+        return not self.thread.is_alive()
+
+    def wait(self) -> dict | None:
+        self.thread.join(self.JOIN_S)
+        return self.facts
+
+
+def put_facts(doc: dict, facts: dict | None) -> bool:
+    """`needs` on the dnf rows and the `leftovers` row. Never raises: the list is complete without them."""
+    try:
+        for g in doc.get("groups") or []:
+            if g.get("id") == "dnf":
+                leftovers.put_needs(g.get("items") or [], facts)
+        doc["leftovers"] = leftovers.section(facts)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log(f"leftovers: {type(exc).__name__}: {exc}", quiet=True)
+        return False
 
 
 class ElsewhereRun:
@@ -476,6 +518,9 @@ def main(argv=None) -> int:
         if (fixture is None and not args.no_elsewhere
                 and os.environ.get("RIVET_NO_ELSEWHERE") != "1"):
             ew = ElsewhereRun(prev, quiet=args.quiet).start()
+        # with a fixture only a made-up rpm database is read (RIVET_RPM_FACTS), never this PC's own
+        facts_run = (FactsRun() if (fixture is None or os.environ.get("RIVET_RPM_FACTS")) and os.environ.get("RIVET_NO_LEFTOVERS") != "1"
+                     else None)
         dnf_i, fp_i, fw_i, steam = collect_all(fixture, quiet=args.quiet)
         # Held-back refs are shown, never offered: not counted, not selected, not triaged,
         # not part of the pending set that drives the notification.
@@ -533,6 +578,12 @@ def main(argv=None) -> int:
             },
             "groups": groups,
         }
+        # What needs each package, and the leftovers: top-level and additive too, in no count.
+        facts_late = facts_run is not None and not facts_run.ready()
+        if facts_run is not None and not facts_late:
+            put_facts(doc, facts_run.facts)
+        elif facts_late and (prev or {}).get("leftovers"):
+            doc["leftovers"] = prev["leftovers"]
         # Elsewhere is additive and top-level: not a group, not counted, not notified.
         late = False
         if fixture is not None and isinstance(fixture.get("elsewhere"), dict):
@@ -558,6 +609,10 @@ def main(argv=None) -> int:
                     log("health: " + ", ".join(c["id"] for c in hdoc["checks"]), quiet=args.quiet)
             except Exception as exc:  # noqa: BLE001
                 log(f"health: {type(exc).__name__}: {exc}", quiet=args.quiet)
+        if facts_late:
+            facts = facts_run.wait()
+            doc = update_state(doc, lambda d: put_facts(d, facts))
+            log(f"needed-by and leftovers came after the list ({time.monotonic()-t0:.1f}s)", quiet=args.quiet)
         if todo:
             doc = ask_model(doc, items, todo, quiet=args.quiet, force=args.force_triage)
 

@@ -888,6 +888,21 @@ class Privilege(unittest.TestCase):
         self.assertEqual(re.findall(r"MA\.(?:run|ask|remote)\(.*", src), ["MA.ask(ssh, m, LOOK_SCRIPT, [m.get(\"busy_file\") or \"\"], LOOK_TIMEOUT_S)",
                                                                        "MA.run(tap, row, state, confirmed=False, only=p[\"only\"])"])
 
+    def test_the_leftovers_go_through_dnf5daemon_only(self):
+        """leftovers.py / leftovers_apply.py / rpm_facts.py (2026-12-30): no root here. The one way to change
+        anything is the daemon's transaction (its own polkit action); what they start is three read-only looks."""
+        for name in ("leftovers.py", "leftovers_apply.py", "rpm_facts.py"):
+            src = (BACKEND / name).read_text()
+            self.assertNotRegex(src, r"\bsudo\b(?!-)|\bpkexec\b|\bdoas\b|root_prefix|\bsu -", name)
+            self.assertNotRegex(src, r"LineStream|sh_run|subprocess|os\.system|Popen|os\.exec|stream_cmd|stream_lines", name)
+        src = (BACKEND / "leftovers_apply.py").read_text()
+        self.assertEqual(len(re.findall(r"\.do_transaction\(", src)), 1)
+        self.assertEqual(re.findall(r"common\.run\((.{0,30})", (BACKEND / "rpm_facts.py").read_text()),
+                         ["cmd, timeout=TIMEOUT_S)", '[sys.executable or "python3", '])
+        import rpm_facts
+        for cmd in (rpm_facts.UNNEEDED_CMD, rpm_facts.EXTRAS_CMD):
+            self.assertEqual(cmd[:2], ["dnf5", "repoquery"])
+
     def test_a_local_action_never_escalates_and_starts_only_its_script(self):
         """local_actions.py (2026-12-29): no root, no shell; the one thing it starts is the script its own look at
         local-actions.json found, by its path alone."""
