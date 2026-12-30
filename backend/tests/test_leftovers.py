@@ -3,7 +3,8 @@
 
     python3 backend/tests/test_leftovers.py
 
-Everything runs on fixtures/fake_leftovers.Box: no rpm, no dnf, no D-Bus, nothing is removed.
+Everything runs on fixtures/fake_leftovers.Box: no rpm, no dnf, no D-Bus, nothing is removed. What runs and which
+services are on is the box's too; were a test to look at this PC's own, Base's guard would fail it.
 """
 import datetime as dt
 import importlib
@@ -24,10 +25,15 @@ sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(BACKEND / "fixtures"))
 
 import common  # noqa: E402
+import in_use  # noqa: E402
 import leftovers as L  # noqa: E402
 import leftovers_apply as LA  # noqa: E402
 import rpm_facts as F  # noqa: E402
 from fake_leftovers import LEFT, Box, collect_fixture  # noqa: E402
+
+
+def not_this_pc(*_a, **_k):
+    raise AssertionError("a test looked at what runs on this PC")
 
 
 class Base(unittest.TestCase):
@@ -39,7 +45,8 @@ class Base(unittest.TestCase):
         for p in (mock.patch.object(common, "STATE_DIR", self.dir), mock.patch.object(common, "STATE_PATH", self.dir / "state.json"),
                   mock.patch.object(F, "gather", F.gather), mock.patch.object(F, "stamp", F.stamp),
                   mock.patch.object(L, "PROTECTED_CONF", [str(self.dir / "dnf.conf")]), mock.patch.object(L, "PROTECTED_DIR", str(self.dir / "protected.d/*.conf")),
-                  mock.patch.object(L, "VERSIONLOCK", self.dir / "versionlock.toml"), mock.patch.dict(os.environ)):
+                  mock.patch.object(L, "VERSIONLOCK", self.dir / "versionlock.toml"), mock.patch.object(L, "ROOT", self.dir),
+                  *(mock.patch.object(in_use, f, not_this_pc) for f in ("running", "units", "wallpapers")), mock.patch.dict(os.environ)):
             p.start()
             self.addCleanup(p.stop)
         os.environ.pop("RIVET_RPM_FACTS", None)
@@ -51,6 +58,9 @@ class Base(unittest.TestCase):
 
     def why(self, na):
         return L.split(self.box.facts())[1].get(na)
+
+    def section(self):
+        return L.section(self.box.facts())
 
     def state(self):
         return {"groups": [], "leftovers": L.section(self.box.facts())}
@@ -234,6 +244,261 @@ class ItStays(Base):
         unknown("rpm database")
 
 
+    # -- rule A: in use right now
+    APTX, FREE = "pipewire-codec-aptx.x86_64", "libfreeaptx.x86_64"
+
+    def test_a_program_has_it_loaded(self):
+        """The Bluetooth codec of 2026-12-30: opened by its path, so no package says it needs it."""
+        self.box.runs("wireplumber", self.APTX)
+        self.assertEqual(self.why(self.APTX), "wireplumber is using it right now")
+        self.assertEqual(self.why(self.FREE), "pipewire-codec-aptx uses it and stays")
+        s = self.section()
+        self.assertEqual((s["count"], [x["name"] for x in s["stays"]]), (33, ["libfreeaptx", "pipewire-codec-aptx"]))
+        self.box.runs("pipewire", self.APTX)
+        self.box.runs("pipewire", self.APTX)
+        self.assertEqual(self.why(self.APTX), "pipewire and wireplumber are using it right now")
+
+    def test_a_running_file_an_update_replaced(self):
+        f = self.box.doc["files"][self.APTX]
+        self.box.runs("wireplumber", self.APTX, f[-1] + " (deleted)")
+        self.assertIn("wireplumber", self.why(self.APTX))
+        self.box.doc["machine"]["running"].pop()
+        f.append("/usr/lib64/libaptx.so.1.2.4")
+        f.append("/usr/lib64/libaptx.so.1")
+        self.box.runs("wireplumber", self.APTX, "/usr/lib64/libaptx.so.1.2.3 (deleted)")      # the old version's own name
+        self.assertIn("wireplumber", self.why(self.APTX))
+        self.box.doc["machine"]["running"][-1][1] = ["/usr/lib64/libaptx.so.2.0 (deleted)", "/usr/lib64/libaptx.so.1.2.3"]
+        self.assertIsNone(self.why(self.APTX))
+
+    def test_real_paths_are_compared(self):
+        (self.dir / "usr/lib64").mkdir(parents=True)
+        (self.dir / "usr/lib64/x.so.1.2").write_text("")
+        (self.dir / "usr/lib64/x.so.1").symlink_to("x.so.1.2")
+        (self.dir / "lib64").symlink_to("usr/lib64")
+        self.box.doc["files"][self.APTX] = [f"{self.dir}/lib64/x.so.1"]                       # rpm: the short way, a link
+        self.box.runs("wireplumber", self.APTX, f"{self.dir}/usr/lib64/x.so.1.2")             # /proc: the file itself
+        self.assertIn("wireplumber", self.why(self.APTX))
+
+    def test_the_wallpaper(self):
+        self.box.wallpaper("f44-backgrounds-base.noarch")
+        self.assertEqual(self.why("f44-backgrounds-base.noarch"), "your wallpaper is one of its pictures")
+        self.assertEqual(self.why("f44-backgrounds-gnome.noarch"), "it uses f44-backgrounds-base, which stays")
+
+    # -- rule B: a service of it is on
+    def test_a_service_that_is_on(self):
+        for unit, state, says in (("svnserve.service", {"enabled": True}, "its service svnserve is switched on"),
+                                  ("svnserve.service", {"active": True}, "its service svnserve is running"),
+                                  ("svn@.service", {"enabled": True}, "its service svn is switched on"),
+                                  ("svn.timer", {"active": True}, "its timer svn is switched on"),
+                                  ("svn.socket", {"enabled": True, "active": True}, "its socket svn is switched on"),
+                                  ("svnserve.service", {}, None)):
+            for scope in ("system", "user"):
+                self.box = Box()
+                self.box.unit("subversion.x86_64", unit, scope, **state)
+                self.assertEqual(self.why("subversion.x86_64"), says, unit)
+                self.assertEqual("subversion.x86_64" in self.go(), says is None)
+
+    # -- rule C: a program
+    PROGRAMS = ["flashrom", "libjcat", "mercurial", "nm-connection-editor", "subversion", "vpnc"]
+
+    def test_a_program_stays_until_its_owner_says_so(self):
+        self.box.programs()
+        s = self.section()
+        self.assertEqual(sorted(p["name"] for p in s["programs"]), self.PROGRAMS)
+        self.assertEqual({p["name"]: p["starts"] for p in s["programs"]}["mercurial"], ["hg", "hg-ssh"])
+        self.assertEqual(self.why("mercurial.x86_64"), "you may be starting it yourself (hg and hg-ssh)")
+        self.assertEqual(self.why("subversion.x86_64"), "you may be starting it yourself (svn, svnadmin, svndumpfilter and 6 more)")
+        self.assertEqual(self.why("subversion-libs.x86_64"), "subversion uses it and stays")
+        self.assertEqual({x["name"] for x in s["stays"]} & set(self.PROGRAMS), set())          # listed once
+        self.assertEqual((s["count"], len(s["members"])), (len(self.go()), len(self.go())))
+        self.assertEqual(s["size_bytes"], sum(m["size_bytes"] for m in s["members"]))
+        was = s["count"]
+
+        ok, msg = L.choose("subversion.x86_64", facts=self.box.facts())
+        self.assertTrue(ok, msg)
+        s = self.section()
+        self.assertEqual(s["count"], was + 3)                                                  # subversion-libs and libserf come along
+        self.assertTrue({m["name"]: m.get("chosen") for m in s["members"]}["subversion"])
+        self.assertNotIn("subversion", [p["name"] for p in s["programs"]])
+        self.assertTrue(L.choose("subversion.x86_64", False, facts=self.box.facts())[0])
+        self.assertEqual(self.section()["count"], was)
+
+    def test_a_launcher_is_a_program_too(self):
+        na, desktop = "gspell.x86_64", "/usr/share/applications/org.example.Spell.desktop"
+        self.box.doc["files"][na].append(desktop)
+        self.assertEqual(self.why(na), "you may be starting it yourself (org.example.Spell)")   # its file cannot be read
+        self.box.doc["files"][na].append("/usr/sbin/spell")
+        self.assertEqual(self.why(na), "you may be starting it yourself (spell)")
+        (self.dir / desktop.lstrip("/")).parent.mkdir(parents=True)
+        (self.dir / desktop.lstrip("/")).write_text("[Desktop Entry]\nName[de]=Rechtschreibung\nName=Spelling\n[Desktop Action x]\nName=Other\n")
+        self.assertEqual(self.why(na), "you may be starting it yourself (Spelling)")
+
+    def test_what_is_no_program(self):
+        self.box.doc["files"]["gspell.x86_64"] += ["/usr/lib64/gspell/bin/helper", "/usr/share/doc/gspell/bin/x", "/usr/libexec/gspell", "/usr/bin/x/y",
+                                                   "/usr/share/applications/sub/x.desktop"]
+        self.assertIn("gspell.x86_64", self.go())
+
+    def test_the_order_of_the_rules(self):
+        """In use and a service that is on come before "a program", and before "Remove it too"."""
+        self.box.programs()
+        for na in ("vpnc.x86_64", "mercurial.x86_64", "flashrom.x86_64"):
+            self.assertTrue(L.choose(na, facts=self.box.facts())[0])
+        self.assertLessEqual({"vpnc.x86_64", "mercurial.x86_64", "flashrom.x86_64"}, self.go())
+        self.box.runs("hg", "mercurial.x86_64", "/usr/bin/hg")
+        self.box.unit("vpnc.x86_64", "vpnc@.service", enabled=True)
+        self.box.runs("svnserve", "subversion.x86_64", "/usr/bin/svnserve")                     # not chosen
+        s = self.section()
+        self.assertEqual({x["name"]: (x["why"], x.get("chosen")) for x in s["stays"] if x["name"] in self.PROGRAMS},
+                         {"mercurial": ("hg is using it right now", True), "vpnc": ("its service vpnc is switched on", True),
+                          "subversion": ("svnserve is using it right now", None)})
+        self.assertEqual([p["name"] for p in s["programs"]], ["nm-connection-editor", "libjcat"])
+        ok, msg = L.choose("mercurial.x86_64", facts=self.box.facts())
+        self.assertEqual((ok, msg), (True, "mercurial stays for now: hg is using it right now."))
+        self.assertTrue(L.keep("mercurial.x86_64", facts=self.box.facts())[0])                  # Keep it beats all, and is the newer answer
+        self.assertEqual(self.why("mercurial.x86_64"), "you keep it")
+        self.assertNotIn("mercurial.x86_64", L.load_chosen())
+
+    def test_a_broken_answer_never_widens_the_removal(self):
+        self.box.programs()
+        n = len(self.go())
+        for text in ("{broken", "[]", '{"mercurial.x86_64": true}'):
+            L.chosen_path().write_text(text)
+            s = self.section()
+            self.assertEqual((s["status"], s["count"], len(s["programs"])), ("ok", n, 6), text)
+            self.assertFalse(L.choose("mercurial.x86_64", facts=self.box.facts())[0])
+            self.assertEqual(L.chosen_path().read_text(), text)                                # never written over
+
+    def test_choose_refuses_what_is_not_such_a_program(self):
+        self.box.programs()
+        self.box.unit("vpnc.x86_64", "vpnc.service", active=True)
+        for na in ("bash.x86_64", "gspell.x86_64", "vpnc.x86_64", "../x", "", "--off", "a b.x86_64"):
+            self.assertFalse(L.choose(na, facts=self.box.facts())[0], na)
+        self.assertFalse(L.chosen_path().exists())
+
+    def test_what_runs_cannot_be_read(self):
+        for key, says in (("running", "running programs"), ("units", "which services")):
+            self.box = Box()
+            self.box.unit("vpnc.x86_64", "vpnc.service")
+            self.box.doc["machine"][key] = None
+            s = self.section()
+            self.assertEqual((s["status"], s["count"], s["members"]), ("unknown", 0, []))
+            self.assertIn(says, s["why"])
+        self.box = Box()
+        self.box.doc["files"]["vpnc.x86_64"] = None
+        self.assertIn("cannot see which files", self.why("vpnc.x86_64"))
+        self.box.doc["files"] = None
+        self.assertIn("files of the leftovers", self.section()["why"])
+
+    def test_the_line_on_an_update_of_a_program(self):
+        self.box.programs()
+        items = collect_fixture()["dnf"]
+        L.put_needs(items, self.box.facts())
+        n = {i["name"]: i["needs"] for i in items}
+        self.assertEqual((n["subversion"]["line"], n["subversion"]["leftover"]),
+                         ("No package needs it. You may be starting it yourself (svn, svnadmin, svndumpfilter and 6 more).", False))
+        self.assertEqual(n["subversion-libs"]["line"], "Needed by subversion.")
+        L.choose("subversion.x86_64", facts=self.box.facts())
+        L.put_needs(items, self.box.facts())
+        self.assertEqual((items[3]["needs"]["line"], items[3]["needs"]["leftover"]), ("Nothing needs it any more.", True))
+
+
+class InUse(unittest.TestCase):
+    """in_use.py's own reading, on a made-up /proc and with fake answers of systemctl and gsettings."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="rivet-inuse-"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.asked, self.answers = [], {}
+
+        def run(cmd, timeout=0, **_kw):
+            self.asked.append(cmd)
+            rc, out = self.answers.get((cmd[0], "--user" in cmd), (127, ""))
+            return mock.Mock(returncode=rc, stdout=out, stderr="boom" if rc else "")
+        for p in (mock.patch.object(in_use, "PROC", self.dir / "proc"), mock.patch.object(common, "run", run),
+                  mock.patch.object(in_use, "LINK_DIRS", {"system": [str(self.dir / "sys")], "user": [str(self.dir / "user")]})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.proc(1, "systemd", None, None)
+        self.proc(7, "bash", "/usr/bin/bash", ["/usr/lib64/libc.so.6"])
+
+    def proc(self, pid, comm, exe, maps, root="/", mounts="mnt:[1]"):
+        d = self.dir / "proc" / str(pid)
+        d.mkdir(parents=True)
+        (d / "comm").write_text(comm + "\n")
+        if exe:
+            (d / "exe").symlink_to(exe)
+        if maps is not None:
+            (d / "maps").write_text("".join(f"7f00-7f01 r-xp 00000000 00:2a 1234                       {m}\n" for m in maps) + "7ff0-7ff1 rw-p 00000000 00:00 0  [stack]\n7ff2-7ff3 rw-p 0 00:00 0\n")
+        (d / "root").symlink_to(root)
+        (d / "ns").mkdir()
+        (d / "ns/mnt").symlink_to(mounts)
+        if not (self.dir / "proc/self").exists():
+            (self.dir / "proc/self").symlink_to(str(pid))
+
+    def test_exe_maps_and_what_cannot_be_read(self):
+        self.proc(8, "wireplumber", "/usr/bin/wireplumber", ["/usr/lib64/spa/libaptx.so", "/usr/lib64/spa/with a space.so (deleted)"])
+        self.assertEqual(in_use.look({"a.x86_64": ["/usr/lib64/spa/libaptx.so"], "b.x86_64": ["/usr/bin/wireplumber"], "c.x86_64": ["/usr/bin/other"],
+                                      "d.x86_64": ["/usr/lib64/spa/with a space.so"], "e.x86_64": ["/usr/bin/systemd"]}),
+                         {k: "wireplumber is using it right now" for k in ("a.x86_64", "b.x86_64", "d.x86_64")})
+        self.assertFalse([c for c in self.asked if c[0] == "systemctl"])          # no unit among them: not asked
+
+    def test_a_container_has_its_own_files(self):
+        self.proc(9, "svn", "/usr/bin/svn", ["/usr/lib64/libsvn.so"], root=str(self.dir), mounts="mnt:[2]")
+        self.assertEqual(in_use.look({"a.x86_64": ["/usr/bin/svn"]}), {})
+        self.proc(10, "browser", "/usr/bin/b", ["/usr/lib64/b.so"], root=str(self.dir))       # its sandbox: another root, this PC's files
+        self.proc(11, "hardened", "/usr/bin/h", ["/usr/lib64/h.so"], mounts="mnt:[3]")
+        self.assertEqual(in_use.look({"b.x86_64": ["/usr/lib64/b.so"], "h.x86_64": ["/usr/lib64/h.so"]}),
+                         {"b.x86_64": "browser is using it right now", "h.x86_64": "hardened is using it right now"})
+
+    def test_nothing_readable_is_unknown(self):
+        for pid in ("7", "1"):
+            shutil.rmtree(self.dir / "proc" / pid)
+            with self.assertRaises(in_use.Unknown):
+                in_use.look({"a.x86_64": ["/x"]})
+        shutil.rmtree(self.dir / "proc")
+        with self.assertRaises(in_use.Unknown):
+            in_use.look({"a.x86_64": ["/x"]})
+
+    def show(self, *units):
+        return 0, "\n".join(f"Id={i}\nNames={n or i}\nActiveState={a}\nUnitFileState={e}\n" for i, n, a, e in units)
+
+    def test_one_question_for_all_units(self):
+        self.answers[("systemctl", False)] = self.show(("a.service", "", "inactive", "enabled"), ("b.socket", "", "listening", "disabled"), ("c.service", "", "inactive", "static"),
+                                                       ("real.service", "real.service alias.service", "active", "disabled"), ("t@one.service", "", "activating", "disabled"))
+        self.answers[("systemctl", True)] = self.show(("u.timer", "", "inactive", "enabled-runtime"))
+        d = "/usr/lib/systemd/system/"
+        got = in_use.look({"a.x86_64": [d + "a.service"], "b.x86_64": ["/lib/systemd/system/b.socket"], "c.x86_64": [d + "c.service", d + "x.wants/a.service"],
+                           "l.x86_64": [d + "alias.service"], "t.x86_64": [d + "t@.service"], "u.x86_64": ["/usr/lib/systemd/user/u.timer"]})
+        self.assertEqual(got, {"a.x86_64": "its service a is switched on", "b.x86_64": "its socket b is switched on", "l.x86_64": "its service alias is running",
+                               "t.x86_64": "its service t is running", "u.x86_64": "its timer u is switched on"})
+        asked = [c for c in self.asked if c[0] == "systemctl"]
+        self.assertEqual(sorted(len(c) for c in asked), [len(in_use.UNITS_CMD["user"]) + 1, len(in_use.UNITS_CMD["system"]) + 5])
+        self.assertTrue(any("t@*.service" in c for c in asked))
+
+    def test_an_instance_that_is_switched_on_and_not_loaded(self):
+        self.answers[("systemctl", False)] = 0, ""
+        files = {"vpnc.x86_64": ["/usr/lib/systemd/system/vpnc@.service"]}
+        self.assertEqual(in_use.look(files), {})
+        (self.dir / "sys/multi-user.target.wants").mkdir(parents=True)
+        (self.dir / "sys/multi-user.target.wants/vpnc@home.service").symlink_to("/nowhere")
+        self.assertEqual(in_use.look(files), {"vpnc.x86_64": "its service vpnc is switched on"})
+
+    def test_systemctl_fails(self):
+        files = {"a.x86_64": ["/usr/lib/systemd/system/a.service"]}
+        for answer in ((1, ""), (127, ""), (124, "Id=a.service\n"), (0, "")):
+            self.answers[("systemctl", False)] = answer
+            with self.assertRaises(in_use.Unknown):
+                in_use.look(files)
+
+    def test_wallpaper(self):
+        files = {"w.noarch": ["/usr/share/backgrounds/a b.jxl"]}
+        self.answers[("gsettings", False)] = (0, "org.gnome.desktop.background picture-options 'zoom'\norg.gnome.desktop.background picture-uri-dark 'file:///usr/share/backgrounds/a%20b.jxl'\n")
+        self.assertEqual(in_use.look(files), {"w.noarch": "your wallpaper is one of its pictures"})
+        for answer in ((127, ""), (1, ""), (0, "org.gnome.desktop.background picture-uri ''\n")):
+            self.answers[("gsettings", False)] = answer
+            self.assertEqual(in_use.look(files), {})
+
+
 class Remove(Base):
     def test_35_go(self):
         rc, done = self.run_plan()
@@ -309,6 +574,42 @@ class Remove(Base):
         self.assertEqual((rc, done["status"]), (1, "fail"))
         self.assertEqual(done["summary"], "The administrator password prompt was cancelled or denied. No leftover was removed.")
         self.assertIsNone(L.undo_offer(set(self.box.doc["packages"])))
+        self.assertTrue(L.removed_path().exists())          # written before the question, and still no "Put them back"
+        self.assertIsNone(self.section()["undo"])
+        self.assertEqual(self.section()["count"], 35)
+
+    def test_started_between_the_look_and_the_removal(self):
+        state = self.state()
+        self.box.runs("wireplumber", "pipewire-codec-aptx.x86_64")
+        rc, done = self.run_plan(state=state)
+        r = done["results"]["leftovers"]
+        self.assertEqual((rc, r["done"], [s["name"] for s in r["stayed"]]), (0, 33, ["pipewire-codec-aptx", "libfreeaptx"]))
+        self.assertIn("pipewire-codec-aptx stays: wireplumber is using it right now. libfreeaptx stays: pipewire-codec-aptx uses it and stays.", done["summary"])
+
+    def test_many_stay(self):
+        state = self.state()
+        self.box.runs("evince", "libsigc++20.x86_64")
+        _rc, done = self.run_plan(state=state)
+        self.assertIn(" libsigc++20 stays: evince is using it right now. 5 more stay: ", done["summary"])
+
+    def test_the_answer_cannot_be_dropped_afterwards(self):
+        with mock.patch.object(L, "forget_chosen", side_effect=OSError("No space left on device")):
+            rc, done = self.run_plan()
+        self.assertEqual((rc, done["status"], done["results"]["leftovers"]["done"]), (0, "ok", 35))
+
+    def test_a_chosen_program_goes_and_comes_back(self):
+        self.box.programs()
+        L.choose("subversion.x86_64", facts=self.box.facts())
+        n = len(self.go())
+        _rc, done = self.run_plan()
+        self.assertEqual(done["results"]["leftovers"]["done"], n)
+        self.assertNotIn("subversion.x86_64", self.box.doc["packages"])
+        self.assertIn("mercurial.x86_64", self.box.doc["packages"])
+        self.assertEqual(L.load_chosen(), {})                # gone: the answer was for this once
+        self.assertIn("subversion", self.section()["undo"]["names"])
+        _rc, done = self.run_plan((L.UNDO_ID,))
+        self.assertIn("subversion.x86_64", self.box.doc["packages"])
+        self.assertEqual(done["status"], "ok")
 
     def test_a_script_that_failed_is_not_a_failed_removal(self):
         self.box.complains = "scriptlet failed for vpnc"
@@ -455,7 +756,7 @@ class Facts(Base):
         importlib.reload(F)
         self.addCleanup(importlib.reload, F)
         self.calls = []
-        self.answers = {"scan": (0, json.dumps({"a.x86_64": {"name": "a", "arch": "x86_64"}})), "--unneeded": (0, "a.x86_64\n\n"), "--extras": (0, "")}
+        self.answers = {"scan": (0, json.dumps({"a.x86_64": {"name": "a", "arch": "x86_64"}})), "--unneeded": (0, "a.x86_64\n\n"), "--extras": (0, ""), "--files": (0, json.dumps({"a.x86_64": ["/usr/lib64/a.so"]}))}
 
         def run(cmd, timeout=0, **_kw):
             key = next(k for k in self.answers if any(k in c for c in cmd))
@@ -474,15 +775,21 @@ class Facts(Base):
     def test_kept_until_the_database_changes(self):
         f = F.read()
         self.assertEqual((f["packages"]["a.x86_64"]["reason"], f["unneeded"], f["extras"]), ("Weak Dependency", ["a.x86_64"], []))
+        self.assertEqual(f["files"], {"a.x86_64": ["/usr/lib64/a.so"]})
+        self.assertNotIn("machine", json.loads(F.cache_path().read_text()))        # what runs is never kept
         F.read()
-        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(len(self.calls), 4)
         F.read(fresh=True)
-        self.assertEqual(len(self.calls), 6)
+        self.assertEqual(len(self.calls), 8)
         self.db.write_text("22")
         F.read()
-        self.assertEqual(len(self.calls), 9)
+        self.assertEqual(len(self.calls), 12)
 
     def test_a_broken_answer_is_not_kept(self):
+        good, self.answers["--files"] = self.answers["--files"], (1, "")
+        self.assertIsNone(F.read()["files"])
+        self.assertFalse(F.cache_path().exists())
+        self.answers["--files"] = good
         self.answers["--extras"] = (124, "")
         self.assertIsNone(F.read()["extras"])
         self.assertFalse(F.cache_path().exists())
@@ -499,7 +806,13 @@ class Facts(Base):
         F.read()
         F.cache_path().write_text("[1")
         self.assertIsNotNone(F.read())
-        self.assertEqual(len(self.calls), 6)
+        self.assertEqual(len(self.calls), 8)
+
+    def test_an_answer_of_the_version_before(self):
+        F.read()
+        F.cache_path().write_text(F.cache_path().read_text().replace('"version": 2', '"version": 1'))
+        F.read()
+        self.assertEqual(len(self.calls), 8)
 
     def test_rich_requirements(self):
         for req, want in (("libc.so.6()(64bit)", ["libc.so.6()(64bit)"]), ("(a or b)", ["a", "b"]), ("(a >= 1.2 if b)", ["a"]),
@@ -549,9 +862,9 @@ class Collect(Base):
             gate.wait(10)
             return self.box.facts()
 
-        def put(items, facts):
+        def put(items, facts, ans=None):
             seen.append(json.loads((self.dir / "state.json").read_text()))
-            return real(items, facts)
+            return real(items, facts, ans)
         with mock.patch.object(F, "read", slow), mock.patch.object(L, "put_needs", put):
             threading.Timer(1.0, gate.set).start()
             doc = self.collect()

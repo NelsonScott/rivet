@@ -7,10 +7,13 @@ of that):
   section(facts)             the top-level `leftovers` of state.json: ONE row, "35 packages nothing needs any more"
 
 dnf's own unneeded list (what `dnf autoremove` would take) is where the row starts; the rules in why_stays() and
-split() take packages out again. All rules are here, one test each in test_leftovers.ItStays, and anything
-unknown means "not this time". Removing them, and putting them back, is leftovers_apply.py.
+work_out() take packages out again. All rules are here (what is in use right now: in_use.py), one test each in
+test_leftovers.ItStays, and anything unknown means "not this time". Removing them, and putting them back, is
+leftovers_apply.py. A package with a command or a launcher is a "program": no package needs it, but the owner may
+start it, so it is listed apart and goes only after "Remove it too".
 
     leftovers-kept.json      {"evince-libs.x86_64": {"at": iso}}      "Keep it": never offered again
+    leftovers-programs.json  {"mercurial.x86_64": {"at": iso}}        "Remove it too": this program may go
     leftovers-removed.json   {"packages": [{name, arch, evr, size_bytes, summary, at}]}      for "Put them back"
 """
 from __future__ import annotations
@@ -22,11 +25,14 @@ import json
 import os
 import re
 import tomllib
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import common
+import in_use
 import lanes
 from common import now_iso, write_json_atomic
+from in_use import Unknown
 
 REMOVE_ID = "leftovers:dnf"             # in a plan: remove what the row lists
 UNDO_ID = "leftovers:undo"              # in a plan: put back what was removed
@@ -62,10 +68,7 @@ def family(name: str) -> str | None:
 PROTECTED_CONF = ["/etc/dnf/dnf.conf", "/etc/dnf/libdnf5.conf.d/*.conf", "/usr/share/dnf5/libdnf.conf.d/*.conf"]
 PROTECTED_DIR = "/etc/dnf/protected.d/*.conf"
 VERSIONLOCK = Path("/etc/dnf/versionlock.toml")
-
-
-class Unknown(Exception):
-    """Something a rule needs cannot be read: then nothing is offered."""
+ROOT = Path("/")                        # where a launcher is read
 
 
 def protected() -> list[str]:
@@ -124,17 +127,62 @@ def why_stays(na: str, p: dict | None, *, prot: list, pins: list, kept: dict, ex
     return None
 
 
-def split(facts: dict | None, kept: dict | None = None) -> tuple[list[str], dict[str, str]]:
+def starts(paths: list[str]) -> list[str]:
+    """How a person starts it: the names of its launchers, else its commands. [] = not a program."""
+    apps = [p for p in paths if re.match(r"^/usr/share/applications/[^/]+\.desktop\Z", p)]
+    cmds = {p.rsplit("/", 1)[1] for p in paths if re.match(r"^(?:/usr)?/s?bin/[^/]+\Z", p)}
+    named = list(dict.fromkeys(n for n in map(_launcher, apps) if n))
+    return named or sorted(cmds) or sorted(Path(p).stem for p in apps)
+
+
+def _launcher(path: str) -> str | None:
+    try:
+        m = re.search(r"(?m)^Name=(.+)$", (ROOT / path.lstrip("/")).read_text(errors="replace"))
+    except OSError:
+        return None
+    return m.group(1).strip() if m else None
+
+
+def maybe_yours(names: list[str]) -> str:
+    return f"you may be starting it yourself ({and_list(names[:3], len(names))})"
+
+
+@dataclass
+class Answer:
+    """What the rules say about dnf's unneeded list. `unknown`: a rule could not be answered, so nothing is offered."""
+    go: list = field(default_factory=list)
+    stays: dict = field(default_factory=dict)              # {na: why}, the programs too
+    programs: dict = field(default_factory=dict)           # {na: [how it starts]}: stays only because it is a program
+    kept: dict = field(default_factory=dict)
+    chosen: dict = field(default_factory=dict)             # programs with "Remove it too"
+    unknown: str | None = None
+
+
+def work_out(facts: dict | None) -> Answer:
+    """Everything, now: what runs and which services are on is read here, every time. Never raises."""
+    try:
+        return _work_out(facts)
+    except Unknown as exc:
+        return Answer(unknown=str(exc))
+
+
+def split(facts: dict | None) -> tuple[list[str], dict[str, str]]:
     """(what may go, {what stays: why}) of dnf's unneeded list. Raises Unknown when a rule cannot be answered."""
+    ans = _work_out(facts)
+    return ans.go, ans.stays
+
+
+def _work_out(facts: dict | None) -> Answer:
     if not facts:
         raise Unknown("the rpm database could not be read")
     if facts.get("unneeded") is None:
         raise Unknown("dnf did not say which packages nothing needs")
     if facts.get("extras") is None:
         raise Unknown("dnf did not say which packages could be put back")
-    kept = load_kept() if kept is None else kept
+    kept = load_kept()
     if kept is None:
         raise Unknown(f"{kept_path().name} cannot be read, so Rivet does not know what you want to keep")
+    chosen = load_chosen() or {}                           # unreadable: no program goes
     pkgs, unneeded = facts["packages"], list(dict.fromkeys(facts["unneeded"]))
     ctx = {"prot": protected(), "pins": pinned(), "kept": kept, "extras": facts["extras"]}
     stays: dict[str, str] = {}
@@ -142,6 +190,15 @@ def split(facts: dict | None, kept: dict | None = None) -> tuple[list[str], dict
         why = why_stays(na, pkgs.get(na), **ctx)
         if why:
             stays[na] = why
+    left = [na for na in unneeded if na not in stays]
+    files = facts.get("files") if left else {}
+    if files is None:
+        raise Unknown("the files of the leftovers could not be read")
+    stays.update({na: "Rivet cannot see which files it has" for na in left if not isinstance(files.get(na), list)})
+    left = [na for na in left if na not in stays]
+    stays.update(in_use.look({na: files[na] for na in left}, facts.get("machine")))
+    programs = {na: names for na in left if na not in stays and na not in chosen and (names := starts(files[na]))}
+    stays.update({na: maybe_yours(names) for na, names in programs.items()})
     go = [na for na in unneeded if na not in stays]
     # Until nothing changes: what is used by something that stays, stays; and what uses a leftover that stays, stays
     # too: dnf takes the no longer needed parts of a removed package along, and there is no unprivileged way to tell
@@ -160,7 +217,7 @@ def split(facts: dict | None, kept: dict | None = None) -> tuple[list[str], dict
                     if u in gone and u not in moved:
                         moved[u] = f"it uses {_name(na, pkgs)}, which stays"
         if not moved:
-            return go, stays
+            return Answer(go, stays, programs, kept, chosen)
         stays.update(moved)
         go = [na for na in go if na not in moved]
 
@@ -196,7 +253,7 @@ def row_words(n: int, bytes_: int) -> str:
     return f"{packages(n)} nothing needs any more ({size(bytes_)})"
 
 
-def needs_of(na: str, facts: dict, going: set | None = None) -> dict | None:
+def needs_of(na: str, facts: dict, going=(), programs: dict | None = None) -> dict | None:
     """`needs` of one package: {by, by_count, came, line, what, leftover}. None when the database has no such package."""
     pkgs = facts["packages"]
     p = pkgs.get(na)
@@ -210,12 +267,15 @@ def needs_of(na: str, facts: dict, going: set | None = None) -> dict | None:
     chosen = {_name(u, pkgs) for u in p.get("needed_by") or [] if (pkgs.get(u) or {}).get("reason") == "User"}
     by.sort(key=lambda n: (n not in chosen, n.lower()))
     came = {"User": "user", "Group": "group", "Dependency": "dependency", "Weak Dependency": "dependency"}.get(p.get("reason"), "unknown")
-    leftover = na in (going or ())
+    leftover = na in going
     how = {"user": "You installed it.", "group": "It is part of Fedora's base."}.get(came, "")
     if came == "user" and family(p["name"]) and not family(p["name"]).startswith("Rivet"):
         how = "It is part of Fedora's base."          # the installer writes the kernel and the like down as chosen
     if leftover:
         line = "Nothing needs it any more." + (f" Only other leftovers use it ({and_list(by[:SHOWN], len(by))})." if by else "")
+    elif na in (programs or {}):
+        line = (f"Only other leftovers use it ({and_list(by[:SHOWN], len(by))})." if by else "No package needs it.") \
+            + f" You{maybe_yours(programs[na])[3:]}."
     elif by:
         line = f"Needed by {and_list(by[:SHOWN], len(by))}." + (f" {how}" if how else "")
     elif how:
@@ -232,59 +292,54 @@ def needs_of(na: str, facts: dict, going: set | None = None) -> dict | None:
 # ---------------------------------------------------------------- the collector's side
 
 
-def going_now(facts: dict | None) -> set:
-    try:
-        return set(split(facts)[0])
-    except Unknown:
-        return set()
-
-
-def put_needs(items: list[dict], facts: dict | None) -> int:
+def put_needs(items: list[dict], facts: dict | None, ans: Answer | None = None) -> int:
     """`needs` on every dnf row the facts know. Without facts the rows stay as they are. Returns how many."""
     if not facts:
         return 0
-    going, n = going_now(facts), 0
+    ans, n = ans or work_out(facts), 0
+    going = set(ans.go)
     for it in items:
         if it.get("source") != "dnf" or it.get("op") == "release":
             continue
         name = str(it.get("name") or "")
         arch = str(it.get("ref") or "").rsplit(".", 1)[-1]
-        needs = next((x for x in (needs_of(f"{name}.{a}", facts, going) for a in (arch, "noarch", "x86_64")) if x), None)
+        needs = next((x for x in (needs_of(f"{name}.{a}", facts, going, ans.programs) for a in (arch, "noarch", "x86_64")) if x), None)
         if needs:
             it["needs"] = needs
             n += 1
     return n
 
 
-def section(facts: dict | None) -> dict:
+def section(facts: dict | None, ans: Answer | None = None) -> dict:
     """The top-level `leftovers` of state.json. Never raises: what cannot be known is `status: "unknown"` + why."""
     doc = {"status": "ok", "why": None, "checked_at": now_iso(), "count": 0, "size_bytes": 0, "summary": "", "members": [],
-           "kept": [], "stays": [], "undo": None}
-    try:
-        go, stays = split(facts)
-    except Unknown as exc:
-        doc.update(status="unknown", why=str(exc))
+           "programs": [], "kept": [], "stays": [], "undo": None}
+    ans = ans or work_out(facts)
+    if ans.unknown:
+        doc.update(status="unknown", why=ans.unknown)
         return doc
-    pkgs = facts["packages"]
+    pkgs, go = facts["packages"], ans.go
     gone = set(go)
 
     def member(na):
         p = pkgs[na]
-        return {"id": na, "name": p["name"], "arch": p["arch"], "evr": p["evrs"][0], "size_bytes": p["size"], "summary": p.get("summary") or "",
-                "used_by": sorted({_name(u, pkgs) for u in p.get("needed_by") or [] if u in gone})}
+        return {**({"chosen": True} if na in ans.chosen else {}), "id": na, "name": p["name"], "arch": p["arch"], "evr": p["evrs"][0], "size_bytes": p["size"],
+                "summary": p.get("summary") or "", "used_by": sorted({_name(u, pkgs) for u in p.get("needed_by") or [] if u in gone})}
     doc["members"] = sorted((member(na) for na in go), key=lambda m: (-m["size_bytes"], m["name"]))
     doc["count"] = len(go)
     doc["size_bytes"] = sum(m["size_bytes"] for m in doc["members"])
     doc["summary"] = row_words(doc["count"], doc["size_bytes"]) if go else ""
-    kept = load_kept() or {}
-    for na, why in sorted(stays.items()):
-        entry = {"id": na, "name": _name(na, pkgs), "why": why}
-        doc["kept" if na in kept else "stays"].append(entry)
+    doc["programs"] = sorted(({"id": na, "name": pkgs[na]["name"], "size_bytes": pkgs[na]["size"], "summary": pkgs[na].get("summary") or "",
+                               "starts": names} for na, names in ans.programs.items()), key=lambda m: (-m["size_bytes"], m["name"]))
+    for na, why in sorted(ans.stays.items()):
+        if na not in ans.programs:
+            entry = {"id": na, "name": _name(na, pkgs), "why": why, **({"chosen": True} if na in ans.chosen else {})}
+            doc["kept" if na in ans.kept else "stays"].append(entry)
     doc["undo"] = undo_offer(set(pkgs))
     return doc
 
 
-# ---------------------------------------------------------------- the two files
+# ---------------------------------------------------------------- the three files
 
 
 def kept_path() -> Path:
@@ -295,10 +350,23 @@ def removed_path() -> Path:
     return common.STATE_DIR / "leftovers-removed.json"
 
 
+def chosen_path() -> Path:
+    return common.STATE_DIR / "leftovers-programs.json"
+
+
 def load_kept() -> dict | None:
     """{} when there is none; None when it is there and is not what Rivet writes: then nothing is offered."""
+    return _load_answers(kept_path())
+
+
+def load_chosen() -> dict | None:
+    """The same for "Remove it too". None: no program goes."""
+    return _load_answers(chosen_path())
+
+
+def _load_answers(path: Path) -> dict | None:
     try:
-        doc = json.loads(kept_path().read_text())
+        doc = json.loads(path.read_text())
     except FileNotFoundError:
         return {}
     except (OSError, ValueError):
@@ -369,6 +437,43 @@ def keep(na: str, on: bool = True, *, facts: dict | None = None) -> tuple[bool, 
         else:
             doc.pop(na, None)
         write_json_atomic(kept_path(), doc)
+    if on:
+        forget_chosen({na})                  # the newer answer is the one that counts
     patch_state(section(facts))
     name = na.rsplit(".", 1)[0]
     return True, f"Rivet leaves {name} alone from now on." if on else f"{name} is offered again."
+
+
+def choose(na: str, on: bool = True, *, facts: dict | None = None) -> tuple[bool, str]:
+    """"Remove it too" / "Leave it" on a program nothing needs. Nothing is removed here. (ok, one sentence)."""
+    import rpm_facts
+    if not NA_RE.match(na or ""):
+        return False, "That is not a package name."
+    name = na.rsplit(".", 1)[0]
+    facts = facts or rpm_facts.read()
+    if on:
+        now = work_out(facts)
+        if na not in now.programs and na not in now.chosen:
+            return False, f"{name} is not one of the programs nothing needs now. Check again first."
+    with common.state_lock():
+        doc = load_chosen()
+        if doc is None:
+            return False, f"{chosen_path().name} cannot be read, so nothing was changed."
+        if on:
+            doc[na] = {"at": now_iso()}
+        else:
+            doc.pop(na, None)
+        write_json_atomic(chosen_path(), doc)
+    now = work_out(facts)
+    patch_state(section(facts, now))
+    if on and na not in now.go:
+        return True, f"{name} stays for now: {now.unknown or now.stays.get(na, 'it is not a leftover any more')}."
+    return True, f"{name} goes with the leftovers when you tick them." if on else f"{name} is left alone."
+
+
+def forget_chosen(ids: set) -> None:
+    """Removed, or kept after all: were it ever a leftover again, Rivet asks again."""
+    with common.state_lock():
+        doc = load_chosen()
+        if doc and ids & set(doc):
+            write_json_atomic(chosen_path(), {k: v for k, v in doc.items() if k not in ids})

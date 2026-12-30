@@ -1,14 +1,15 @@
 #!/usr/bin/python3
 """What the rpm database and dnf know about the installed packages (2026-12-30, CONTRACT.md "Leftovers").
 
-    facts = rpm_facts.read()          # {"packages": {...}, "unneeded": [...], "extras": [...]} or None
+    facts = rpm_facts.read()          # {"packages": {...}, "unneeded": [...], "extras": [...], "files": {...}} or None
 
 For every installed package: who needs it (packages that require something it provides, or one of its files), who
 recommends it, why it is here (dnf's own reason, packages.toml), its one-line summary and its size. Plus two lists
-only dnf can give: what it calls unneeded, and what no enabled repository has any more. All read-only, as the user.
+only dnf can give: what it calls unneeded, and what no enabled repository has any more. And the files of the
+unneeded ones (only those: mercurial alone has 1822). All read-only, as the user.
 
 A child process reads the database (`rpm_facts.py --scan`), never this one: a locked or broken rpm database would
-otherwise hold Python's lock and with it the whole collector. Three children side by side, about 1 s; the answer is
+otherwise hold Python's lock and with it the whole collector. Three children side by side, then the files, about 1 s; it is
 kept in rpm-facts.json until the rpm database or packages.toml changes, so an hourly check reads one file. The
 key is the database, not a package's version: who needs kmodtool changes when akmods goes, not when kmodtool does.
 """
@@ -26,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import common  # noqa: E402
 
-VERSION = 1
+VERSION = 2                    # 2: `files`
 TIMEOUT_S = 60
 MAX_AGE_S = 24 * 3600          # what the repositories still have changes without the rpm database changing
 RPMDB = [Path(p) / f for p in ("/usr/lib/sysimage/rpm", "/var/lib/rpm") for f in ("rpmdb.sqlite", "rpmdb.sqlite-wal")]
@@ -111,6 +112,19 @@ def scan() -> dict:
     return pkgs
 
 
+def files_of(nas: list[str]) -> dict[str, list[str]]:
+    """{"name.arch": every path the package lists, links and folders too}."""
+    import rpm
+    ts = rpm.TransactionSet("/", rpm._RPMVSF_NOSIGNATURES | rpm._RPMVSF_NODIGESTS)
+    out: dict[str, list[str]] = {}
+    for na in nas:
+        name, arch = na.rsplit(".", 1)
+        for h in ts.dbMatch("name", name):
+            if h[rpm.RPMTAG_ARCH] == arch:
+                out.setdefault(na, []).extend(h[rpm.RPMTAG_FILENAMES])
+    return out
+
+
 # ---------------------------------------------------------------- the parent's side
 
 
@@ -141,8 +155,8 @@ def _lines(cmd: list[str]) -> list[str] | None:
     return [ln.strip() for ln in cp.stdout.splitlines() if ln.strip()]
 
 
-def _scan_child() -> dict | None:
-    cp = common.run([sys.executable or "python3", str(Path(__file__).resolve()), "--scan"], timeout=TIMEOUT_S)
+def _scan_child(*args: str) -> dict | None:
+    cp = common.run([sys.executable or "python3", str(Path(__file__).resolve()), *(args or ["--scan"])], timeout=TIMEOUT_S)
     if cp.returncode != 0:
         common.log(f"rpm facts: the rpm database could not be read ({cp.stderr.strip()[-160:] or cp.returncode})", quiet=True)
         return None
@@ -174,7 +188,8 @@ def gather() -> dict | None:
         why = {}
     for na, p in pkgs.items():
         p["reason"] = why.get(na, "")
-    return {"packages": pkgs, "unneeded": unneeded, "extras": extras}
+    files = _scan_child("--files", *unneeded) if unneeded else {}
+    return {"packages": pkgs, "unneeded": unneeded, "extras": extras, "files": files}
 
 
 def read(*, fresh: bool = False) -> dict | None:
@@ -191,7 +206,7 @@ def read(*, fresh: bool = False) -> dict | None:
                 pass
         facts = gather()
         # kept only when it is whole, and when nothing changed while it was read
-        if facts and key and facts["unneeded"] is not None and facts["extras"] is not None and stamp() == key:
+        if facts and key and all(facts[k] is not None for k in ("unneeded", "extras", "files")) and stamp() == key:
             common.write_json_atomic(cache_path(), {"version": VERSION, "stamp": key, "at": time.time(), **facts})
         return facts
     except Exception as exc:  # noqa: BLE001 - nobody waits for this and nothing depends on it
@@ -200,6 +215,9 @@ def read(*, fresh: bool = False) -> dict | None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--scan"]:
-        sys.exit("usage: rpm_facts.py --scan")
-    json.dump(scan(), sys.stdout)
+    if sys.argv[1:] == ["--scan"]:
+        json.dump(scan(), sys.stdout)
+    elif sys.argv[1:2] == ["--files"]:
+        json.dump(files_of(sys.argv[2:]), sys.stdout)
+    else:
+        sys.exit("usage: rpm_facts.py --scan | --files NAME.ARCH ...")

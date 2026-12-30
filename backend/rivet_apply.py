@@ -18,6 +18,7 @@
     rivet-apply --machine-routine MACHINE --on | --off   # store that answer in machines.json
     rivet-apply --machine-keep MACHINE --package cask:NAME   # "Keep it": never ask to remove it again
     rivet-apply --leftover-keep NAME.ARCH [--off]   # "Keep it": never offer to remove that package (--off: offer it again)
+    rivet-apply --leftover-program NAME.ARCH [--off]   # "Remove it too": that program may go with the leftovers (--off: "Leave it")
     rivet-apply --release-reboot VERSION   # restart into the downloaded release upgrade (see below)
 
 plan.json: {"items": ["dnf:kernel", "flatpak:runtime/org.gnome.Platform/x86_64/50", ...]}
@@ -1715,11 +1716,13 @@ def main(argv=None) -> int:
     ap.add_argument("--off", action="store_true", help="with --machine-routine")
     ap.add_argument("--machine-keep", metavar="MACHINE", help="with --package: keep a package Homebrew no longer offers there")
     ap.add_argument("--leftover-keep", metavar="NAME.ARCH", help="never offer to remove this package of this PC (with --off: offer it again)")
+    ap.add_argument("--leftover-program", metavar="NAME.ARCH", help="this program no package needs may go with the leftovers (with --off: leave it)")
     args = ap.parse_args(argv)
 
-    if args.leftover_keep is not None:       # an answer, written down; nothing is removed or installed
+    if args.leftover_keep is not None or args.leftover_program is not None:      # an answer, written down; nothing is removed or installed
         import leftovers
-        ok, msg = leftovers.keep(args.leftover_keep, not args.off)
+        ok, msg = (leftovers.keep(args.leftover_keep, not args.off) if args.leftover_keep is not None
+                   else leftovers.choose(args.leftover_program, not args.off))
         quiet_emitter(log=False).done(ok, reboot_required=False, kmod_verified=None, summary=msg, **({} if ok else {"cause": msg}))
         return 0 if ok else 2
     if args.fix_tool:                        # inside a Fix it run, which holds the lock

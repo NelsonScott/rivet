@@ -4,8 +4,8 @@ A plan carries `leftovers:dnf` (remove) or `leftovers:undo` (put back) beside it
 calls run() after this PC's system updates. Both are one transaction of dnf5daemon, whose own polkit action asks,
 exactly like an update. Nothing here starts a process as root, and nothing is ever forced:
 
-  remove    the list is worked out again (the update before it may have changed it): only what the page showed AND
-            nothing needs now. dnf's resolved transaction must remove exactly those packages at exactly those
+  remove    the list is worked out again (the update before it may have changed it, a program may have started):
+            only what the page showed AND nothing needs or uses now. dnf's resolved transaction must remove exactly those packages at exactly those
             versions and do nothing else, or nothing runs.
   put back  an install of the names Rivet removed; anything that would remove, replace or change an installed
             package stops it.
@@ -145,7 +145,10 @@ def remove(em, state: dict, *, resolve_only: bool = False) -> dict:
     pkgs, now = facts["packages"], set(go)
     rows = [{"name": pkgs[na]["name"], "arch": pkgs[na]["arch"], "evr": pkgs[na]["evrs"][0], "size_bytes": pkgs[na]["size"],
              "summary": pkgs[na].get("summary") or ""} for na in shown if na in now]
-    res["stayed"] = [{"name": pkgs[na]["name"], "why": stays.get(na) or "something needs it again"} for na in shown if na not in now and na in pkgs]
+    # the reasons of their own first (a program that runs), then what stays because of those: the order of `stays`
+    order = {na: n for n, na in enumerate(stays)}
+    res["stayed"] = [{"name": pkgs[na]["name"], "why": stays.get(na) or "something needs it again"}
+                     for na in sorted(shown, key=lambda na: order.get(na, -1)) if na not in now and na in pkgs]
     # what the page showed could still pull a package along that it did not show: dnf's answer below decides
     stayed = _stayed_words(res["stayed"])
     if not rows:
@@ -178,6 +181,10 @@ def remove(em, state: dict, *, resolve_only: bool = False) -> dict:
         return _end(em, res, "fail", "The rpm database cannot be read, so Rivet does not know which leftovers are gone. Check again later.",
                     error=(r["errors"] or [None])[0])
     gone = [x for x in rows if not any(a == x["arch"] for _e, a in snap.get(x["name"], ()))]
+    try:
+        L.forget_chosen({f"{x['name']}.{x['arch']}" for x in gone})
+    except OSError as exc:                  # they are gone all the same, and that is what the result is about
+        common.log(f"leftovers: {L.chosen_path().name} could not be written ({exc})", quiet=True)
     res["failed"] = [x["name"] for x in rows if x not in gone]
     res["done"], res["size_bytes"] = len(gone), sum(x["size_bytes"] for x in gone)
     if res["failed"]:
@@ -198,9 +205,11 @@ def remove(em, state: dict, *, resolve_only: bool = False) -> dict:
 def _stayed_words(stayed: list[dict]) -> str:
     if not stayed:
         return ""
-    if len(stayed) == 1:
-        return f" {stayed[0]['name']} stays: {stayed[0]['why']}."
-    return f" {len(stayed)} stay, because something changed: {L.and_list([s['name'] for s in stayed[:4]], len(stayed))}."
+    said = f" {stayed[0]['name']} stays: {stayed[0]['why']}."
+    rest = stayed[1:]
+    if len(rest) == 1:
+        return said + f" {rest[0]['name']} stays: {rest[0]['why']}."
+    return said + (f" {len(rest)} more stay: {L.and_list([s['name'] for s in rest[:4]], len(rest))}." if rest else "")
 
 
 def put_back(em, state: dict, *, resolve_only: bool = False) -> dict:

@@ -427,13 +427,15 @@ class FactsRun:
         return self.facts
 
 
-def put_facts(doc: dict, facts: dict | None) -> bool:
-    """`needs` on the dnf rows and the `leftovers` row. Never raises: the list is complete without them."""
+def put_facts(doc: dict, facts: dict | None, ans=None) -> bool:
+    """`needs` on the dnf rows and the `leftovers` row. Never raises: the list is complete without them.
+    `ans`: leftovers.work_out(facts), when it was asked before (it looks at what runs, so not under the lock)."""
     try:
+        ans = ans or leftovers.work_out(facts)
         for g in doc.get("groups") or []:
             if g.get("id") == "dnf":
-                leftovers.put_needs(g.get("items") or [], facts)
-        doc["leftovers"] = leftovers.section(facts)
+                leftovers.put_needs(g.get("items") or [], facts, ans)
+        doc["leftovers"] = leftovers.section(facts, ans)
         return True
     except Exception as exc:  # noqa: BLE001
         log(f"leftovers: {type(exc).__name__}: {exc}", quiet=True)
@@ -611,7 +613,11 @@ def main(argv=None) -> int:
                 log(f"health: {type(exc).__name__}: {exc}", quiet=args.quiet)
         if facts_late:
             facts = facts_run.wait()
-            doc = update_state(doc, lambda d: put_facts(d, facts))
+            try:
+                ans = leftovers.work_out(facts)
+            except Exception:  # noqa: BLE001 - put_facts meets it again and says it
+                ans = None
+            doc = update_state(doc, lambda d: put_facts(d, facts, ans))
             log(f"needed-by and leftovers came after the list ({time.monotonic()-t0:.1f}s)", quiet=args.quiet)
         if todo:
             doc = ask_model(doc, items, todo, quiet=args.quiet, force=args.force_triage)

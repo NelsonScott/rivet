@@ -7,8 +7,13 @@
     box.stop_after = 3              # the transaction dies after three packages
     box.says_no = "Not authorized"  # the polkit question is cancelled
     box.needed_again("evince-libs.x86_64", "papers.x86_64")
+    box.programs()                  # six of the 35 have commands (mercurial: hg, hg-ssh)
+    box.runs("wireplumber", "pipewire-codec-aptx.x86_64")       # a process has its file loaded
+    box.unit("vpnc.x86_64", "vpnc@.service", enabled=True)      # it ships that unit, and it is switched on
+    box.wallpaper("f44-backgrounds-base.noarch")
 
-The file is what RIVET_RPM_FACTS wants, so the real rivet-collect reads the same box (e2e `leftovers`). Nothing
+What runs, which units are on and the wallpaper are the box's own too (`machine`, for in_use.look): with a box,
+nothing of this PC's /proc, systemd or settings is read. The file is what RIVET_RPM_FACTS wants, so the real rivet-collect reads the same box (e2e `leftovers`). Nothing
 here talks to D-Bus, rpm, dnf or polkit. Used by backend/tests/test_leftovers.py, app/qa/fake-apply.py, app/selftest.py.
 """
 from __future__ import annotations
@@ -22,7 +27,7 @@ LEFT = [
     ("mercurial", "x86_64", "7.2.6-1.fc45", 35002409, "Mercurial -- a distributed SCM", []),
     ("f44-backgrounds-base", "noarch", "44.0.0-2.fc45", 9812857, "Base images for Fedora Linux 44 default background", ["f44-backgrounds-gnome"]),
     ("flashrom", "x86_64", "1.6.0-6.fc45", 7280129, "Simple program for reading/writing flash chips content", []),
-    ("gtkmm3.0", "x86_64", "3.24.11-3.fc45", 5371881, "C++ interface for the GTK+ library", ["nm-connection-editor"]),
+    ("gtkmm3.0", "x86_64", "3.24.11-3.fc45", 5371881, "C++ interface for the GTK+ library", []),
     ("subversion", "x86_64", "1.15.0-2.fc45", 5362191, "A Modern Concurrent Version Control System", []),
     ("nm-connection-editor", "x86_64", "1.36.0-8.fc45", 5007377, "A network connection configuration editor for NetworkManager", []),
     ("subversion-libs", "x86_64", "1.15.0-2.fc45", 4673988, "Libraries for Subversion Version Control system", ["subversion"]),
@@ -42,7 +47,7 @@ LEFT = [
     ("drpm", "x86_64", "0.5.3-4.fc45", 134463, "A library for making, reading and applying deltarpm packages", []),
     ("poppler-cpp", "x86_64", "26.08.0-2.fc45", 133300, "Pure C++ wrapper for poppler", []),
     ("sudo-python-plugin", "x86_64", "1.9.17-19.p2.fc45", 106484, "Python plugin for sudo", []),
-    ("libjaylink", "x86_64", "0.5.0-1.fc45", 103798, "Library for SEGGER J-Link devices", ["flashrom"]),
+    ("libjaylink", "x86_64", "0.5.0-1.fc45", 103798, "Library for SEGGER J-Link devices", []),
     ("libsigc++20", "x86_64", "2.12.2-3.fc45", 94836, "Typesafe signal framework for C++", ["glibmm2.4", "cairomm"]),
     ("libspectre", "x86_64", "0.2.12-12.fc45", 91550, "A library for rendering PostScript(TM) documents", ["evince-libs"]),
     ("libftdi", "x86_64", "1.5-27.fc45", 91334, "Library to program and control the FTDI USB controller", ["flashrom"]),
@@ -71,6 +76,14 @@ AROUND = [
 # what an update would bring, for the list (rivet-collect --fixture)
 PENDING = [("kmodtool", "noarch", "1.2.1-3.fc45", 18000), ("curl", "x86_64", "8.18.0-10.fc45", 245961), ("htop", "x86_64", "3.5.1-1.fc45", 210000),
            ("subversion", "x86_64", "1.15.0-3.fc45", 1100000), ("subversion-libs", "x86_64", "1.15.0-3.fc45", 1500000)]
+# what a person can start in six of them, and the units two of them bring (the same Fedora)
+PROGRAMS = {"mercurial": ["hg", "hg-ssh"], "flashrom": ["flashrom"], "nm-connection-editor": ["nm-connection-editor"], "libjcat": ["jcat-tool"],
+            "subversion": ["svn", "svnadmin", "svndumpfilter", "svnfsfs", "svnlook", "svnrdump", "svnserve", "svnsync", "svnversion"],
+            "vpnc": ["cisco-decrypt", "vpnc", "vpnc-disconnect"]}
+
+
+def _files(name: str) -> list[str]:
+    return [f"/usr/share/doc/{name}", f"/usr/share/doc/{name}/README", f"/usr/lib64/rivet-box/{name}.so.1"]
 
 
 def _evr(v: str) -> str:
@@ -84,7 +97,9 @@ def default_doc() -> dict:
         name, a, v, size, what, users, reason = row
         pkgs[f"{name}.{a}"] = {"name": name, "arch": a, "evrs": [_evr(v)], "summary": what, "size": size, "reason": reason,
                                "needed_by": sorted(f"{u}.{arch.get(u, 'x86_64')}" for u in users), "recommended_by": []}
-    return {"packages": pkgs, "unneeded": [f"{n}.{a}" for n, a, *_ in LEFT], "extras": [], "removed": {}}
+    left = [f"{n}.{a}" for n, a, *_ in LEFT]
+    return {"packages": pkgs, "unneeded": left, "extras": [], "removed": {}, "files": {na: _files(na.rsplit(".", 1)[0]) for na in left},
+            "machine": {"running": [["gnome-shell", ["/usr/bin/gnome-shell", "/usr/lib64/libc.so.6"]]], "units": {"system": {}, "user": {}}, "wallpapers": []}}
 
 
 class Box:
@@ -111,7 +126,7 @@ class Box:
 
     # -- what the backend sees
     def facts(self):
-        return None if self.unreadable else json.loads(json.dumps({k: self.doc[k] for k in ("packages", "unneeded", "extras")}))
+        return None if self.unreadable else json.loads(json.dumps({k: self.doc[k] for k in ("packages", "unneeded", "extras", "files", "machine")}))
 
     def snapshot(self):
         snap: dict = {}
@@ -140,7 +155,25 @@ class Box:
         self.doc["packages"][na] = {"name": name, "arch": arch, "evrs": list(evrs), "summary": "", "size": 1000, "needed_by": [],
                                     "recommended_by": [], "reason": reason}
         self.doc["unneeded"].append(na)
+        self.doc["files"][na] = _files(name)
         return na
+
+    def programs(self):
+        for name, cmds in PROGRAMS.items():
+            self.doc["files"][f"{name}.x86_64"] += [f"/usr/bin/{c}" for c in cmds]
+        return self
+
+    def runs(self, comm: str, na: str, file: str | None = None):
+        """A process has a file of it loaded (or `file`)."""
+        self.doc["machine"]["running"].append([comm, [file or self.doc["files"][na][-1]]])
+
+    def unit(self, na: str, unit: str, scope: str = "system", **state):
+        self.doc["files"][na].append(f"/usr/lib/systemd/{scope}/{unit}")
+        self.doc["machine"]["units"][scope][unit] = state
+
+    def wallpaper(self, na: str):
+        self.doc["files"][na].append(f"/usr/share/backgrounds/{na}.jxl")
+        self.doc["machine"]["wallpapers"] = [f"/usr/share/backgrounds/{na}.jxl"]
 
     # -- what a transaction does
     def drop(self, na: str):
