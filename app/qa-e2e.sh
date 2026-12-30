@@ -44,6 +44,7 @@
 # checkout, commits there under the open window and restarts it for real (qa/driver-newer.js); "other-real" looks at THIS box's state.json, presses
 # nothing. other / other-row / other-bulk run with show_containers on in the scratch settings.json. "looks" picks every look x light/dark through Preferences > Look and scans the painted
 # text contrast (qa/driver-looks.js); "looks-real" shoots the looks on THIS box's state.json.
+# "other-local" (2026-12-29) runs a local action (the owner's script behind a firmware row) through the real backend (qa/driver-local.js).
 # "steam" (2026-11-10) drives the Steam-only re-check (qa/driver-steam.js): focus and Quit Steam
 # against qa/fake-flatpak.sh, and checks that the fake collector never ran. Every scenario gets
 # that fake as `flatpak` (Steam running unless the scratch state.json says otherwise), so no run
@@ -58,7 +59,7 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
 LONGEST_FIRST="looks looks-real steam newer held other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
@@ -293,6 +294,12 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     [ "$SC" = other-tick-fail ] && APPLY_SC=fail
     mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json" ;;
   esac
+  if [ "$SC" = other-local ]; then
+    # 2026-12-29: a local action on the smart plug's firmware row (qa/local_state.py: the config, the script
+    # and what the plug runs, all in the scratch HOME; the row gets its button from the REAL local_actions.offer)
+    DRIVER=$HERE/qa/driver-local.js; LIMIT=100; APPLY_SC=other-local
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" python3 "$HERE/qa/local_state.py"
+  fi
   if [ "$SC" = other ] || [ "$SC" = elsewhere ]; then
     # 2026-10-31: the Other software section from sample-state.json (qa/driver-other.js);
     # its buttons run qa/fake-apply.py --other-update, never a real npm / podman / HA call
@@ -593,6 +600,15 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     echo "$SC: flatpak kill calls: $k (want 2)"; [ "$k" = 2 ] || EXTRA=bad
     grep -q '\[QA\] steam: FAIL' "$LOG" && EXTRA=bad
     python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print('$SC: state.json on disk: steam_running=%s blocked_count=%s checked_at=%s' % (d['flags']['steam_running'], d['flags']['blocked_count'], d['checked_at']))" "$QAHOME/.local/state/rivet/state.json"
+  fi
+  if [ "$SC" = other-local ]; then
+    # the script ran once per Continue (4), never for a Not now, always with 0 arguments; ruff went before the plug
+    got=$(sort "$QAHOME/lamp/calls" 2>/dev/null | uniq -c | sed 's/^ *//')
+    echo "$SC: the script was run: ${got:-never}"
+    [ "$got" = "4 0|ha:update.smart_plug_firmware|Smart Plug Firmware|1.0.08|1.0.10" ] || EXTRA=bad
+    seq=$(grep -oE "\[rivet\] other update: .*--other-update .*" "$LOG" | sed 's/.*--other-update //' | tr '\n' '|')
+    P="ha:update.smart_plug_firmware --confirmed|"; want="uv:ruff|$P$P$P$P"
+    echo "$SC: bridge order: ${seq:-nothing}"; [ "$seq" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; }
   fi
   case "$SC" in other-tick|other-tick-fail|other-tick-only)
     # the order the bridge started things in: rivet-apply --plan first, then the ticked rows

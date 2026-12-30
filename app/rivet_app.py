@@ -182,6 +182,7 @@ class Bridge:
         self._pw = None              # for a ticked run: {machine id: password, or None = skipped}
         self._pw_why = {}            # and, where the check failed, the sentence for the row
         self._pw_retry = {}          # row id -> (msg, flag) of a run that ended "needs the password"
+        self._local_ask = None       # a local action's `before` on screen: {id, name, text, label, batch} (2026-12-29)
         self._answers = 0            # answers about another machine being written (2026-12-27 s)
         self._health = None          # the running `rivet-doctor health` process, if any
         self._steam = None           # the running Steam-only re-check, if any (2026-11-10)
@@ -498,6 +499,8 @@ class Bridge:
         self.push_state()
         self.check_version(push=False)
         self.push_version()
+        if self._local_ask:
+            self._push_local_ask()        # a page that was loaded again still has to answer it
         self._health_spawn()          # a fresh look (a stat + a systemctl call), result pushed
         self._refresh_if_pre_boot()
 
@@ -536,6 +539,8 @@ class Bridge:
         """Why the app must not restart now, or None. A restart drops the pipes of everything it started."""
         if self.applying or self._held_watch is not None or self._batch is not None or self._other is not None:
             return "an update is running"
+        if self._local_ask:
+            return "an update waits for your answer"
         if self._asking or self._pw is not None:
             # the box is open, or what was typed waits for its run (between the box and the first row)
             return "a password was asked for and its update has not run yet"
@@ -1668,10 +1673,60 @@ class Bridge:
     # `rivet-apply --other-update ID`. The UI sends only the row id; rivet-apply rebuilds
     # the command from state.json. Streamed as {"type":"other","event":ev}, own buffer.
     def cmd_otherUpdate(self, msg):
+        if self.is_local(self._row(msg.get("id"))):
+            return self._local_start(str(msg.get("id")))
         need = self._password_need(self._row(msg.get("id")))
         if need and self._batch is None:
             return self._with_password(msg, "--other-update", need)
         return self._other_spawn(msg, "--other-update")
+
+    # ---- local actions (2026-12-29, backend/local_actions.py): your own script behind a row ----
+    # Its optional `before` is not a confirmation (the click or the tick was that) but a step for the
+    # person: "plug it in". So it is asked when the row's turn comes, here and not on the page, and only
+    # its answer becomes --confirmed; rivet-apply refuses a script with a `before` without that.
+    @staticmethod
+    def is_local(it):
+        return bool(it) and it.get("source") != "machine" and it.get("status") == "ok" and it.get("action") == "local"
+
+    def _local_start(self, rid, batch=False):
+        """Run it, or ask first. In a batch the answer continues the batch. False: nothing started or asked."""
+        it = self._row(rid)
+        before = ((it or {}).get("local") or {}).get("before")
+        if not before or not self.is_local(it):
+            return self._other_spawn({"id": rid}, "--other-update")
+        if self.busy or self._local_ask or (self._batch is not None and not batch):
+            self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False)
+            return False
+        self._local_ask = {"id": rid, "name": str(it.get("name") or rid), "text": str(before)[:300],
+                           "label": str(it.get("button") or "Update"), "batch": batch}
+        log("local action %s: asking first" % rid)
+        self._push_local_ask()
+        return True
+
+    def _push_local_ask(self):
+        a = self._local_ask
+        self.push({"type": "local", "ask": {k: a[k] for k in ("id", "name", "text", "label")} if a else None})
+
+    def cmd_localAnswer(self, msg):
+        """Continue ({id, go: true}) or Not now. Not now skips this row; the rest of a batch goes on."""
+        a = self._local_ask
+        if not a or msg.get("id") != a["id"]:
+            return
+        self._local_ask = None
+        self._push_local_ask()
+        go = msg.get("go") is True
+        log("local action %s: %s" % (a["id"], "continue" if go else "not now"))
+        if go:
+            started = self._other_spawn({"id": a["id"], "confirmed": True}, "--other-update")
+        else:
+            started = False
+            self._other_push_done(a["id"], "Not now: nothing was started.", clear=False,
+                                  result="skipped" if a["batch"] else "cancelled")
+            if a["batch"] and a["id"] in self._batch["ran"]:
+                self._batch["ran"].remove(a["id"])
+                self._batch["skipped"].append(a["id"])
+        if a["batch"] and not started:
+            GLib.idle_add(self._batch_next)
 
     # ---- the password of another machine (2026-12-27 h) ----
     # Why a GTK box and not the page: the page is a web view that renders text from package lists,
@@ -2032,6 +2087,8 @@ class Bridge:
     # (restart_update) and a row that only removes things ("Clean up") are not.
     @staticmethod
     def other_tickable(it):
+        if Bridge.is_local(it):              # 2026-12-29: firmware included, its script is the owner's own
+            return True
         return bool(it) and (it.get("status") == "ok" and it.get("action") in ("update", "ha_install")
                              and it.get("button") != "Clean up")
 
@@ -2099,6 +2156,8 @@ class Bridge:
         b["last"] = [rid for rid in b["queue"] if self.ha_last(rows.get(rid))]
         b["core"] = [rid for rid in b["queue"] if self.is_core(rows.get(rid))]
         b["asked"] = [rid for rid in b["queue"] if self.is_machine(rows.get(rid)) and rows[rid].get("confirm") is True]
+        b["local"] = [rid for rid in b["queue"] if self.is_local(rows.get(rid))]
+        b["queue"].sort(key=b["local"].__contains__)     # 2026-12-29: your own scripts after everything else (stable sort)
         log("other update many%s: %d to run, %d refused" % (" (ticked)" if ticked else "", len(b["queue"]), len(b["refused"])))
         self._batch = b
         self._batch_next()
@@ -2107,6 +2166,8 @@ class Bridge:
         if self._batch is not None:
             log("other update many: stop after the current row (%d dropped)" % len(self._batch["queue"]))
             self._batch["stop"] = True
+            if self._local_ask:             # it waits for an answer, nothing runs: stopping is "not now"
+                self.cmd_localAnswer({"id": self._local_ask["id"]})
 
     def _push_batch(self, b):
         self.push({"type": "other", "event": {"ts": None, "step": "batch", "status": "done", "pct": 100,
@@ -2116,7 +2177,7 @@ class Bridge:
         b = self._batch
         if b is None:
             return False
-        last_next = bool(b["queue"]) and not b["stop"] and b["queue"][0] in (b.get("last") or [])
+        last_next = bool(b["queue"]) and not b["stop"] and b["queue"][0] in (b.get("last") or []) + (b.get("local") or [])
         if (b["stop"] or not b["queue"] or last_next) and b["restart"] and not b["restarted"] and not b["ha_down"]:
             # an integration from this run waits for a restart: ONE restart for the whole run
             b["restarted"] = True
@@ -2153,6 +2214,10 @@ class Bridge:
                 GLib.idle_add(self._batch_next)
                 return False
         b["ran"].append(rid)
+        if rid in (b.get("local") or []):
+            if not self._local_start(rid, batch=True):
+                GLib.idle_add(self._batch_next)
+            return False
         # the tick was the consent (2026-12-29): what asks when its own button is pressed gets --confirmed
         if not self._other_spawn({"id": rid, "confirmed": b.get("ticked") is True
                                   and rid in (b.get("core") or []) + (b.get("asked") or [])}, "--other-update", secret=secret):

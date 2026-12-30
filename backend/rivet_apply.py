@@ -192,13 +192,14 @@ def stream_cmd(cmd: list[str], em: Emitter, step: str, *, timeout=7200) -> int:
     return rc
 
 
-def stream_lines(cmd: list[str], em: Emitter, step: str, *, timeout: float) -> tuple[int, str]:
+def stream_lines(cmd: list[str], em: Emitter, step: str, *, timeout: float, **how) -> tuple[int, str]:
     """Run cmd under LineStream, one progress event per output line.
 
     Returns (rc, last non-empty line). rc 124 = killed at the deadline, 127 = could not
-    start (the "line" then says why). Emits no verdict: the caller owns ok/fail."""
+    start (the "line" then says why). Emits no verdict: the caller owns ok/fail. `how` goes to
+    LineStream (env, cwd, group)."""
     try:
-        ls = LineStream(cmd, timeout=timeout)
+        ls = LineStream(cmd, timeout=timeout, **how)
     except OSError as exc:
         return 127, f"cannot run {cmd[0]}: {exc}"
     last = ""

@@ -23,6 +23,35 @@
 > `rivet-apply --other-update ID` needs no `--confirmed` for them. Tickable, never in the safe set.
 > End of a batch: firmware, supervisor, core, OS. See "Home Assistant OS, the supervisor and
 > firmware" under Other software; it supersedes every "OS / supervisor / firmware … Open only" below.
+>
+> **Added 2026-12-29: local actions, your own script behind a row Rivet has no way to update (all additive;
+> `backend/local_actions.py`; for users: `docs/LOCAL-ACTIONS.md`).** Why: some updates can only be installed
+> by something Rivet will never know (a vendor's app, a cable). Rivet ships none of it; without the file
+> nothing changes.
+> - *Config*: `local-actions.json` in CONFIG_DIR, a list of `{match, label, script, before, minutes, says}`.
+>   `match` = the row id, or `{id | entity_id | source + name}` (all that is given must match). Missing, broken
+>   or odd = no local actions, never an error; an entry whose `before` is unusable is dropped whole.
+> - *Row*: `local_actions.offer(items)` runs after `decide_action`. A matching row with `status: "ok"` whose
+>   `action` runs nothing (`open`, `copy`, null) gets `action: "local"`, `button`, and `local: {before, minutes,
+>   says, script}` (`script` is for display only). Never a row Rivet runs itself, a machine row, or a container
+>   that holds data. `script_problem`: absolute, a regular file (no symlink) of this user, not writable by
+>   group or others, executable; otherwise the row stays as it was and collect.log says why.
+> - *Run*: `rivet-apply --other-update ID [--confirmed]`. The entry is looked up again in local-actions.json,
+>   never taken from state.json or the page. No shell, no arguments, no terminal, the script's folder as cwd, a
+>   small environment plus `RIVET_ROW_ID`, `RIVET_ROW_NAME`, `RIVET_FROM`, `RIVET_TO`. Never root. With a
+>   `before` it is refused (exit 2) unless `--confirmed`. After `minutes` (default 15, at most 240) the whole
+>   process group gets SIGTERM, and SIGKILL 15 s later (`common.LineStream(group=True)`).
+> - *Result*: exit 0 is only a claim. The collector's own check of that source runs again: gone or no longer
+>   behind = `updated`, else `failed` with "The script finished, but <name> is still at <version>." Exit 75 =
+>   `needs_you` with the script's last line. Anything else = `failed` with its last lines. No Fix it.
+> - *Bridge*: the page never sends consent up front. When a `local` row with a `before` is about to start (on its
+>   click, or when its turn comes in a batch) the bridge pushes `{"type": "local", "ask": {id, name, text,
+>   label}}` and waits; the page answers `localAnswer {id, go}`; `ask: null` closes the question. Only `go: true`
+>   becomes `--confirmed`. Not now (Esc is the same): a single click ends `cancelled`, in a batch the row ends
+>   `skipped`, stays ticked and the rest goes on. Stop while it asks = Not now and stop. `ready` pushes an open
+>   question again. An open question blocks Restart Rivet.
+> - *Order*: tickable like any row, never one of "the safe ones", and always last in a batch, after HA core.
+> QA: `test_local_actions`, `test_abuse.Privilege`, selftest "local actions", e2e `other-local`.
 
 > **Changed 2026-12-27 (r): the redesign of Other machines, the page's side (`app/ui/app.js` "Other
 > machines, redesigned", `backend/machines_words.py`).** Why: a machine's group asked for too much reading:
@@ -689,7 +718,7 @@ carried unchanged in the `checking` stub and in `error` documents):
      "ai": [],                       // "what" / "used_by" when claude -p wrote that line
      "warning": "Major jump 9 → 12. Notes does not pin pnpm (…)" | null,
      "where": "~/.npm-global" | null,
-     "action": "update | ha_install | open | copy" | null,
+     "action": "update | ha_install | open | copy | local" | null,   // local: 2026-12-29
      "confirm": true,                // a major bump asks once in the row before it runs
      "prefix": "/home/you/.npm-global", "npm": "/home/…/v26.12.1/bin/npm",
      "last_run": {"at": "…", "result": "updated | installed | pulled | failed | needs_you", "note": "…" | null,
@@ -723,7 +752,8 @@ carried unchanged in the `checking` stub and in `error` documents):
   the INSTALL feature, and GNOME extensions
   (their link), and failed rows that have a link; `copy` = anything else with a command (podman
   auto-update, the restart after a pull). `confirm` = `severity: "major"` and action
-  update/ha_install; HA core always (2026-11-10); HA os/supervisor/firmware never (2026-12-29).
+  update/ha_install; HA core always (2026-11-10); HA os/supervisor/firmware never (2026-12-29). `local` (2026-12-29) is put on afterwards by
+  `local_actions.offer()`, only over `open`, `copy` or null.
 
 **Timing.** The Elsewhere thread starts right after the `checking` stub, in parallel with
 dnf/Flatpak/fwupd, and never delays them. When the main check is done first (it essentially
@@ -2030,6 +2060,7 @@ The UI is proto/a adapted. JS calls Python with
 `--demo` without RIVET_APPLY_CMD plays a canned run and changes nothing; 2026-11-10: `confirmed:
 true` (sent after the row's confirmation) appends `--confirmed`, which HA core needs, and since
 2026-12-27 b a machine row with `confirm: true`),
+`localAnswer {id, go}` (2026-12-29: the answer to `{"type": "local", "ask": …}`, see the note at the top),
 `otherUpdateMany {ids:[...]}` (2026-10-31 c: "Update the safe ones". Runs `otherUpdate`'s exact
 path for each id in turn, the next one only after the previous process has exited; each row
 streams its own `other` events as usual. Every id is checked against the row in state.json

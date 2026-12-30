@@ -9,6 +9,7 @@ import os
 import re
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -241,6 +242,22 @@ def kill_and_wait(proc: subprocess.Popen, timeout: float = 10.0) -> None:
         pass
 
 
+GROUP_GRACE_S = 15.0            # a script may have something to put back when it is told to stop
+
+
+def kill_group(proc: subprocess.Popen) -> None:
+    """TERM to the whole process group of `proc` (its leader), then KILL to what is left, and reap."""
+    for sig, grace in ((signal.SIGTERM, GROUP_GRACE_S), (signal.SIGKILL, 10.0)):
+        try:
+            os.killpg(proc.pid, sig)
+        except OSError:                             # the group is empty
+            pass
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def run(cmd: list[str], *, timeout: int = 120, check: bool = False, env: dict | None = None):
     """Run a command, never raising on non-zero unless check=True.
 
@@ -290,13 +307,15 @@ class LineStream:
     """
 
     def __init__(self, cmd: list[str], *, timeout: float, env: dict | None = None,
-                 cwd: str | None = None, stdin_text: str | None = None):
+                 cwd: str | None = None, stdin_text: str | None = None, group: bool = False):
+        # group (2026-12-29, local actions): a process group of its own, and the deadline ends all of it
+        self.group = group
         # stdin_text (2026-12-27 h): one short line the child reads first (less than a pipe holds,
         # so this never blocks), then end of file
         self.proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
-            text=True, bufsize=1, env=env, cwd=cwd)
+            text=True, errors="replace", bufsize=1, env=env, cwd=cwd, start_new_session=group)
         if stdin_text is not None:
             try:
                 with self.proc.stdin as fh:
@@ -330,7 +349,7 @@ class LineStream:
             remaining = self.deadline - time.monotonic()
             if remaining <= 0:
                 self.timed_out = True
-                kill_and_wait(self.proc)
+                (kill_group if self.group else kill_and_wait)(self.proc)
                 return
             try:
                 item = self._q.get(timeout=min(remaining, 1.0))
