@@ -1969,6 +1969,7 @@
   function onOther(ev) {
     if (!ev) return;
     if (ev.step === 'batch') {          // the bridge's queue is empty: the bulk run is over
+      state.starting = false;           // 2026-12-30 b: refused as a whole (busy), there is no run message
       const info = ev.batch || {}, n = (info.ids || []).length - (info.ran || []).length;
       if (!state.run) state.ewBatch = null;
       if (info.stopped) toast(`Stopped. ${n} not started.`, false, 4000);

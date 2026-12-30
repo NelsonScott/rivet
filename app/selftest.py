@@ -483,6 +483,24 @@ def never_stuck():
     os.unlink(os.path.join(hold, "system"))
     wait_for(lambda: batch(got), 6000)
     check(started() == ["system"] and b._run is None, "Stop while they wait: they never start, and the run ends")
+    # 2. every click on Update now gets an answer that frees the button: a run, a batch or an error
+    quiet(b)
+    answers = lambda got: [m.get("type") if m.get("type") != "other" else "batch" for m in got
+                           if m.get("type") in ("run", "error") or (m.get("type") == "other" and m["event"].get("step") == "batch")]
+    b, got = begin()
+    b.TICK_WAIT_MS = 400
+    b._applying = True
+    go(b, cmd="otherUpdateMany", ids=[npm["id"]], ticked=True)
+    wait_for(lambda: answers(got), 3000)
+    check(answers(got) == ["batch"] and started() == [], "Update now while something else runs for good: the answer is a batch that ran nothing")
+    got.clear()
+    go(b, cmd="apply", items=["dnf:nano"], then=[npm["id"]])
+    check(answers(got) == ["error"], "with a system update in it: an error")
+    b._applying = False
+    for cmd in ({"cmd": "otherUpdateMany", "ids": ["", None], "ticked": True}, {"cmd": "apply", "items": [], "then": ["x" * 400]}):
+        got.clear()
+        go(b, **cmd)
+        check(answers(got) == ["error"], "ids that are none: an error, not silence")
     # @@MORE@@
     for k, v in keep.items():
         os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)

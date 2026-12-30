@@ -791,8 +791,8 @@ class Bridge:
         items = [str(i) for i in (msg.get("items") or [])]
         then = self._row_ids(msg.get("then"))
         if not items:
-            if then:
-                self.cmd_otherUpdateMany({"ids": then, "ticked": True})
+            if msg.get("then"):
+                self.cmd_otherUpdateMany({"ids": msg["then"], "ticked": True})
             return
         if self.busy:
             log("apply refused: %s is still running"
@@ -2160,13 +2160,21 @@ class Bridge:
         return out
 
     def cmd_otherUpdateMany(self, msg, waited=0):
-        ids = self._row_ids(msg.get("ids"))
+        ids, ticked = self._row_ids(msg.get("ids")), msg.get("ticked") is True
         if not ids:
+            if ticked and msg.get("ids"):        # a click on Update now always gets an answer
+                self.push_error("Nothing was started: Rivet does not know the ticked rows. Check for updates, then try again.")
             return
-        ticked = msg.get("ticked") is True
         if ticked and self.busy and self._run is None and self._other is None and waited < self.TICK_WAIT_MS:
             # something else is just ending (a doctor, a held trial): wait for it, bounded, instead of refusing
-            GLib.timeout_add(200, lambda: (self.cmd_otherUpdateMany(msg, waited + 200), False)[1])
+            def later():
+                try:
+                    self.cmd_otherUpdateMany(msg, waited + 200)
+                except Exception as exc:         # handle() is not above us any more
+                    log("otherUpdateMany:\n" + traceback.format_exc())
+                    self.push_error("The updates could not start: %s." % exc)
+                return False
+            GLib.timeout_add(200, later)
             return
         if self.busy:
             log("otherUpdateMany refused: busy")

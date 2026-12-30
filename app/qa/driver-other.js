@@ -1178,6 +1178,17 @@
     }, 2);
     then(() => shot(SC + '-list-' + theme()), 8);
     if (SC === 'other-tick-only') {
+      // 2026-12-30 b: two answers that are no run. The messages are the bridge's own (selftest never_stuck).
+      then(() => {
+        st().starting = true;                                  // clicked, and the bridge was busy: a batch that ran nothing
+        window.rivet.receive({ type: 'other', event: { step: 'batch', status: 'done', batch: { ids, ran: [], refused: ids, ticked: true, stopped: false } } });
+        check(!st().starting, 'refused as a whole: Update now is alive again');
+        st().starting = true;                                  // clicked, a password was typed, and then nothing could start
+        window.rivet.receive({ type: 'run', run: { id: 0, phase: 'asking', ticked: true, items: ['dnf:nano'], ids, lanes: [] } });
+        window.rivet.receive({ type: 'run', run: null });
+        window.rivet.receive({ type: 'error', msg: 'The updates could not start: No space left on device. Nothing was changed.' });
+        check(st().view === 'updates' && /No space left/.test(txt('.toast')) && !st().starting && st().ewTicked.size === 2, 'it could not start after the password: one line over the list, the ticks stay');
+      }, 2);
       then(() => q('[data-action="update-now"]').click(), 1);
       until(() => q('.ew-bulk-run'), 'the ticked rows start in place', () => {
         log('running: view=' + st().view + ' group="' + txt('.ew-bulk-run') + '" in ' + (q('.ew-bulk-run').closest('.ew-group') || {}).dataset?.group);
