@@ -501,6 +501,23 @@ def never_stuck():
         got.clear()
         go(b, **cmd)
         check(answers(got) == ["error"], "ids that are none: an error, not silence")
+    # 5. a machine's password goes when that machine is over
+    b, got = begin()
+    os.environ["LANES_PW"] = mac["id"]
+    open(os.path.join(hold, "ha_update.addon"), "w").close()
+    asked.clear()
+    go(b, cmd="otherUpdateMany", ids=[mac["id"], addon["id"]], ticked=True)
+    wait_for(lambda: b._run and any(x["kind"] == "machine" and x["now"] for x in b._run["lanes"]), 4000)
+    had = b._pw
+    wait_for(lambda: b._run and any(x["kind"] == "machine" and x["over"] for x in b._run["lanes"]), 4000)
+    check(had is not None and b._run is not None and "CANARY" not in repr(b._pw) and "laptop" not in b._pw, "the Mac is over, Home Assistant still works: its password is forgotten already")
+    os.unlink(os.path.join(hold, "ha_update.addon"))
+    wait_for(lambda: b._run is None, 6000)
+    check(asked == ["MacBook"] and b._pw is None, "it was asked for once")
+    go(b, cmd="otherPassword", id=mac["id"])
+    wait_for(lambda: started().count(mac["id"]) == 2, 4000)
+    check(asked == ["MacBook"] * 2 and started().count(mac["id"]) == 2, "a step that came back for the password: the click asks again, then runs")
+    os.environ["LANES_PW"] = ""
     # @@MORE@@
     for k, v in keep.items():
         os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)

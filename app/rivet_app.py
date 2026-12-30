@@ -2393,6 +2393,8 @@ class Bridge:
 
     def _lane_over(self, run, lane):
         lane["over"] = True
+        if self._pw and lane["kind"] == "machine":
+            self._pw.pop(lane["id"][2:], None)      # that machine is done: what was typed for it goes now, not at the run's end
         if len(run["lanes"]) > 1:
             log("run %d: %s is done" % (run["id"], lane["id"]))
         self._push_run()
