@@ -96,15 +96,23 @@ STEAM_FOCUS_GAP_S = 5        # focus re-checks: at most one per this many second
 STEAM_QUIT_WAIT_S = 5        # after Quit Steam: how long Steam may take to leave `flatpak ps`
 
 
+def _load_backend(name):
+    """A module of backend/ by path: app/ is not on the backend's import path."""
+    spec = importlib.util.spec_from_file_location(
+        "rivet_" + name, os.path.join(os.path.dirname(HERE), "backend", name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+LANES = _load_backend("lanes")      # what of a ticked run goes where (2026-12-30)
+
+
 def _load_app_version():
-    """backend/app_version.py by path: app/ is not on the backend's import path. None when it is
-    missing or broken; the app then has no version to show and is otherwise the same."""
+    """backend/app_version.py. None when it is missing or broken; the app then has no version to
+    show and is otherwise the same."""
     try:
-        spec = importlib.util.spec_from_file_location(
-            "rivet_app_version", os.path.join(os.path.dirname(HERE), "backend", "app_version.py"))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
+        return _load_backend("app_version")
     except Exception as exc:  # noqa: BLE001
         print("[rivet] no version: %r" % exc, file=sys.stderr, flush=True)
         return None
@@ -174,7 +182,11 @@ class Bridge:
         self._held_verdict = False   # the watcher reached a verdict and is acting on it
         self._doctor = None          # the running rivet-doctor process context, if any
         self._other = None           # the running Other-software update, if any
-        self._batch = None           # "Update the safe ones": {ids, queue, ran, refused, stop}
+        self._run = None             # the run in progress: "Update now" or "Update the safe ones" (2026-12-30)
+        self._last_run = None        # the one before it, until the page says its result was seen
+        self._run_seq = 0
+        self._sys_proc = None        # the rivet-apply --plan process whose output counts
+        self.on_attention = None     # injected by the window: something waits for an answer, show yourself
         # The password of another machine (2026-12-27 h, CONTRACT.md "With that machine's password"):
         # typed into a native box (never the page), kept here only until the run it was typed for is over.
         self.ask_password = None     # injected by the window: ask(spec, answer) -> the box
@@ -182,7 +194,7 @@ class Bridge:
         self._pw = None              # for a ticked run: {machine id: password, or None = skipped}
         self._pw_why = {}            # and, where the check failed, the sentence for the row
         self._pw_retry = {}          # row id -> (msg, flag) of a run that ended "needs the password"
-        self._local_ask = None       # a local action's `before` on screen: {id, name, text, label, batch} (2026-12-29)
+        self._local_ask = None       # a local action's `before` on screen: {id, name, text, label, at} (2026-12-29)
         self._answers = 0            # answers about another machine being written (2026-12-27 s)
         self._health = None          # the running `rivet-doctor health` process, if any
         self._steam = None           # the running Steam-only re-check, if any (2026-11-10)
@@ -223,9 +235,11 @@ class Bridge:
     # `applying` is set while anything changes the system (rivet-apply, a held-back
     # verify/keep/rollback). `busy` adds a running rivet-doctor. The window watches
     # busy so a close mid-operation hides instead of killing the child's stdout pipe.
+    # 2026-12-30: a run (`_run`) counts as applying from its first process to its last one; while it only
+    # asks for passwords nothing changes yet, so that is busy (no second run) but not applying.
     @property
     def applying(self):
-        return self._applying
+        return self._applying or (self._run is not None and self._run["phase"] == "running")
 
     @applying.setter
     def applying(self, value):
@@ -241,7 +255,12 @@ class Bridge:
 
     @property
     def busy(self):
-        return self._applying or self.doctor_running
+        return self._applying or self._run is not None or self.doctor_running
+
+    @property
+    def only_asking(self):
+        """A run whose passwords are being asked for: nothing has started, closing the window ends it."""
+        return self._run is not None and self._run["phase"] == "asking" and not self._applying and not self.doctor_running
 
     def _notify_busy(self):
         if self._steam_after and not self.busy:
@@ -499,6 +518,8 @@ class Bridge:
         self.push_state()
         self.check_version(push=False)
         self.push_version()
+        if self._run or self._last_run:
+            self._push_run(replay=True)   # a page that was loaded again paints the run where it is now
         if self._local_ask:
             self._push_local_ask()        # a page that was loaded again still has to answer it
         self._health_spawn()          # a fresh look (a stat + a systemctl call), result pushed
@@ -537,11 +558,11 @@ class Bridge:
 
     def restart_blocker(self):
         """Why the app must not restart now, or None. A restart drops the pipes of everything it started."""
-        if self.applying or self._held_watch is not None or self._batch is not None or self._other is not None:
-            return "an update is running"
         if self._local_ask:
             return "an update waits for your answer"
-        if self._asking or self._pw is not None:
+        if self.applying or self._held_watch is not None or self._other is not None:
+            return "an update is running"
+        if self._asking or self._pw is not None or self._run is not None:
             # the box is open, or what was typed waits for its run (between the box and the first row)
             return "a password was asked for and its update has not run yet"
         if self.doctor_running:
@@ -643,11 +664,11 @@ class Bridge:
 
     def cmd_refresh(self, _msg):
         self.doctor_active = False        # the UI is on the loading screen now
-        if self._batch is not None and self._batch.get("ticked"):
+        if self._run is not None and self._run["ticked"]:
             # 2026-11-10: rows ticked for Update now are running; a collector now would race their
-            # state.json patches (and npm outdated vs npm install). It runs when the batch ends.
+            # state.json patches (and npm outdated vs npm install). It runs when the run ends.
             log("refresh: deferred until the ticked Other-software rows finish")
-            self._batch["refresh"] = True
+            self._run["refresh"] = True
             return
         if self._collect_proc is not None:
             doc = self.load_state()
@@ -765,53 +786,60 @@ class Bridge:
             self._steam_resume()
 
     def cmd_apply(self, msg):
+        """Update now: `items` = the system updates, `then` (2026-12-30) = the ticked Other-software rows.
+        One message starts the whole run, and from here on the bridge owns it (see `_run_begin`)."""
         items = [str(i) for i in (msg.get("items") or [])]
+        then = self._row_ids(msg.get("then"))
         if not items:
+            if then:
+                self.cmd_otherUpdateMany({"ids": then, "ticked": True})
             return
         if self.busy:
             log("apply refused: %s is still running"
                 % ("a held-back operation" if self._held_watch else
-                   "an update" if self.applying else "rivet-doctor"))
+                   "an update" if self.applying or self._run else "rivet-doctor"))
             self.push_error(self.BUSY_MSG)
             return
-        self.doctor_active = False
-        plan_path = os.path.join(
-            GLib.get_tmp_dir(), "rivet-plan-%d-%d.json" % (os.getpid(), int(time.time()))
-        )
-        write_json_atomic(plan_path, {"items": items})
-        env_cmd = os.environ.get("RIVET_APPLY_CMD")
-        if env_cmd:
-            argv = shlex.split(env_cmd) + ["--plan", plan_path]
-        elif os.path.exists(APPLY_BIN):
-            argv = [APPLY_BIN] + (["--dry-run"] if self.demo else []) + ["--plan", plan_path]
-        elif self.demo:
-            log("demo: rivet-apply not installed, using the built-in fake stream")
-            self.applying = True
-            self._done_seen = False
-            self._cur_step = "download"
-            self._fake_apply(items)
-            return
-        else:
+        if not os.environ.get("RIVET_APPLY_CMD") and not os.path.exists(APPLY_BIN) and not self.demo:
             self.push_error("rivet-apply is not installed yet (%s)." % APPLY_BIN)
             return
-        log("apply: %s" % " ".join(argv))
-        self.applying = True
+        self.doctor_active = False
+        self._run_begin(items, then, True)
+
+    def _system_spawn(self, items):
+        """The system part of a run: one `rivet-apply --plan`. False: it did not start (said in an error)."""
         self._done_seen = False
         self._cur_step = "download"
         self._last_msg = None
         self.last_kmod_verified = None   # a verdict belongs to ONE run, never the previous
         self.last_release = None         # done.release of this run: the newer Fedora, downloaded
+        self._sys_proc = None
+        env_cmd = os.environ.get("RIVET_APPLY_CMD")
+        if not env_cmd and not os.path.exists(APPLY_BIN):
+            log("demo: rivet-apply not installed, using the built-in fake stream")
+            self._fake_apply(items)
+            return True
+        plan_path = os.path.join(
+            GLib.get_tmp_dir(), "rivet-plan-%d-%d.json" % (os.getpid(), int(time.time()))
+        )
+        write_json_atomic(plan_path, {"items": items})
+        if env_cmd:
+            argv = shlex.split(env_cmd) + ["--plan", plan_path]
+        else:
+            argv = [APPLY_BIN] + (["--dry-run"] if self.demo else []) + ["--plan", plan_path]
+        log("apply: %s" % " ".join(argv))
         try:
             proc = Gio.Subprocess.new(
                 argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE
             )
         except GLib.Error as exc:
-            self.applying = False
-            self.push_error("could not start %s: %s" % (argv[0], exc.message))
-            return
+            self._run_drop("could not start %s: %s" % (argv[0], exc.message))
+            return False
         self._track(proc)
+        self._sys_proc = proc
         self._buf = b""
         self._read_chunk(proc.get_stdout_pipe(), proc)
+        return True
 
     CHUNK = 4096
 
@@ -838,10 +866,14 @@ class Bridge:
             data = b""
         if not data:
             try:
-                self._flush_partial()
+                if proc is self._sys_proc:
+                    self._flush_partial()
             except Exception:
                 self._apply_internal_error("last line")
             proc.wait_async(None, self._on_apply_exit, None)
+            return
+        if proc is not self._sys_proc:       # the tail of a run that had its verdict; another one is on
+            self._read_chunk(stream, proc)
             return
         self._buf += data
         try:
@@ -858,7 +890,6 @@ class Bridge:
         if self._done_seen:
             return
         self._done_seen = True
-        self.applying = False
         self._push_synthetic_done(
             "Rivet hit an internal error while reading rivet-apply's output (%s); "
             "the run itself may well have finished. Check the log." % where, None)
@@ -879,12 +910,15 @@ class Bridge:
                 proc.wait_finish(res)
             except GLib.Error as exc:
                 log("apply wait: %s" % exc.message)
-            self._apply_finished(proc)
+            if proc is self._sys_proc:
+                self._apply_finished(proc)
         except Exception:
             self._apply_internal_error("exit")
         finally:
-            self.applying = False
             self._release(proc)
+            if proc is self._sys_proc:
+                self._sys_proc = None
+                self._system_over()          # this PC's other rows are next, or the run is over
             self._flush_pending_state()
             # state.json still lists what was just installed; re-collect so the
             # list is current before the next window (or the reboot) reads it.
@@ -908,16 +942,14 @@ class Bridge:
             self.last_kmod_verified = ev.get("kmod_verified")
             rel = ev.get("release")
             self.last_release = rel if isinstance(rel, dict) and rel.get("downloaded") else None
-            self.applying = False
             self._done_seen = True
         elif ev.get("step"):
             self._cur_step = ev["step"]
         if ev.get("step") != "done" and (ev.get("msg") or ev.get("log")):
             self._last_msg = ev.get("msg") or ev.get("log")
-        self.push({"type": "progress", "event": ev})
+        self._push_progress(ev)
 
     def _apply_finished(self, proc):
-        self.applying = False
         rc, how = self._exit_info(proc)
         if self._done_seen:
             # rivet-apply told us how it ended; its summary is the truth. The old
@@ -935,12 +967,12 @@ class Bridge:
             cause, self._cur_step,
             (" Last message: %s." % str(self._last_msg)[:240].rstrip(".")) if self._last_msg else "",
             APPLY_LOG)
-        self.push({"type": "progress", "event": {
+        self._push_progress({
             "ts": None, "step": "done", "status": "fail", "pct": 100, "msg": summary, "log": None,
             "reboot_required": False, "kmod_verified": None, "summary": summary,
             "cause": cause, "error": None, "last_msg": self._last_msg, "warnings": [], "results": {},
             "log_path": APPLY_LOG, "synthetic": True, "last_step": self._cur_step,
-            "exit_code": rc}})
+            "exit_code": rc})
 
     # ------------------------------------------------------------ held back
     # Try / verify / keep / roll back a pinned Flatpak ref (CONTRACT.md, "Held back").
@@ -1465,7 +1497,7 @@ class Bridge:
             return "a check is running"
         if self.applying or self._held_watch is not None:
             return "an update is running"
-        if self._batch is not None or self._other is not None:
+        if self._run is not None or self._other is not None:
             return "an Other software run is going"
         if self.doctor_running:
             return "the doctor is running"
@@ -1557,9 +1589,9 @@ class Bridge:
                 "Refusing to reboot: the NVIDIA kernel module was not verified for the new kernel."
             )
             return
-        if self._batch is not None or self._other is not None:
-            # 2026-11-10: ticked Other-software rows run after Update now; the UI disables Restart
-            # now until they finish, and a restart that slips through is refused here too
+        if self._run is not None or self._other is not None:
+            # 2026-11-10: the UI disables Restart now until everything the run started has finished
+            # (2026-12-30: on every machine), and a restart that slips through is refused here too
             self.push_error("Not yet: Other software is still updating. Restart when it finishes.")
             return
         if msg.get("release") is not None:
@@ -1642,6 +1674,9 @@ class Bridge:
         if self.last_kmod_verified is False:
             self.push_error("Refusing to reboot: NVIDIA kernel module not verified.")
             return
+        if self.busy:                    # something was started while the question was on screen
+            self.push_error(self.BUSY_MSG)
+            return
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
             bus.call_sync(
@@ -1676,7 +1711,7 @@ class Bridge:
         if self.is_local(self._row(msg.get("id"))):
             return self._local_start(str(msg.get("id")))
         need = self._password_need(self._row(msg.get("id")))
-        if need and self._batch is None:
+        if need and self._run is None:
             return self._with_password(msg, "--other-update", need)
         return self._other_spawn(msg, "--other-update")
 
@@ -1684,23 +1719,23 @@ class Bridge:
     # Its optional `before` is not a confirmation (the click or the tick was that) but a step for the
     # person: "plug it in". So it is asked when the row's turn comes, here and not on the page, and only
     # its answer becomes --confirmed; rivet-apply refuses a script with a `before` without that.
-    @staticmethod
-    def is_local(it):
-        return bool(it) and it.get("source") != "machine" and it.get("status") == "ok" and it.get("action") == "local"
+    is_local = staticmethod(LANES.is_local)
 
-    def _local_start(self, rid, batch=False):
-        """Run it, or ask first. In a batch the answer continues the batch. False: nothing started or asked."""
+    def _local_start(self, rid, at=None):
+        """Run it, or ask first. In a run (`at`) the answer continues the run. False: nothing started or asked."""
         it = self._row(rid)
         before = ((it or {}).get("local") or {}).get("before")
         if not before or not self.is_local(it):
-            return self._other_spawn({"id": rid}, "--other-update")
-        if self.busy or self._local_ask or (self._batch is not None and not batch):
-            self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False)
+            return self._other_spawn({"id": rid}, "--other-update", at=at)
+        if self._local_ask or (self.busy and not at):
+            self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False, at=at)
             return False
         self._local_ask = {"id": rid, "name": str(it.get("name") or rid), "text": str(before)[:300],
-                           "label": str(it.get("button") or "Update"), "batch": batch}
+                           "label": str(it.get("button") or "Update"), "at": at}
         log("local action %s: asking first" % rid)
         self._push_local_ask()
+        if self.on_attention:                # the window was closed while the run went on: it has a question now
+            self.on_attention()
         return True
 
     def _push_local_ask(self):
@@ -1716,17 +1751,18 @@ class Bridge:
         self._push_local_ask()
         go = msg.get("go") is True
         log("local action %s: %s" % (a["id"], "continue" if go else "not now"))
+        at = a["at"]
         if go:
-            started = self._other_spawn({"id": a["id"], "confirmed": True}, "--other-update")
+            started = self._other_spawn({"id": a["id"], "confirmed": True}, "--other-update", at=at)
         else:
             started = False
             self._other_push_done(a["id"], "Not now: nothing was started.", clear=False,
-                                  result="skipped" if a["batch"] else "cancelled")
-            if a["batch"] and a["id"] in self._batch["ran"]:
-                self._batch["ran"].remove(a["id"])
-                self._batch["skipped"].append(a["id"])
-        if a["batch"] and not started:
-            GLib.idle_add(self._batch_next)
+                                  result="skipped" if at else "cancelled", at=at)
+            if at and a["id"] in at[1]["ran"]:
+                at[1]["ran"].remove(a["id"])
+                at[1]["skipped"].append(a["id"])
+        if at and not started:
+            self._lane_row_over(*at)
 
     # ---- the password of another machine (2026-12-27 h) ----
     # Why a GTK box and not the page: the page is a web view that renders text from package lists,
@@ -1801,7 +1837,8 @@ class Bridge:
             proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE
                                       | Gio.SubprocessFlags.STDERR_SILENCE)
         except GLib.Error as exc:
-            GLib.idle_add(lambda: (cb("failed", "could not start %s: %s" % (argv[0], exc.message)), False)[1])
+            why = "could not start %s: %s" % (argv[0], exc.message)      # exc is gone when the lambda runs
+            GLib.idle_add(lambda: (cb("failed", why), False)[1])
             return
         self._track(proc)
 
@@ -1823,7 +1860,7 @@ class Bridge:
         """One row's own button: ask, check, run. Cancel runs nothing."""
         rid = str(msg.get("id") or "")
         it = self._row(rid) or {}
-        if self.busy or self._batch is not None or self._asking:
+        if self.busy or self._asking:
             self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False)
             return False
         label = it.get("machine_label") or "that machine"
@@ -1856,9 +1893,11 @@ class Bridge:
         return self._with_password(again[0], again[1], need)
 
     def cmd_machinePassword(self, msg):
-        """Before "Update now" with ticked rows: ask for what they need up front, once per machine, so
-        nobody has to wait for the question. Ends with {"type": "password", "ids"}, whatever was
-        answered: a skipped machine only leaves out the packages that need it."""
+        """Ask for what these rows need, once per machine. Ends with {"type": "password", "ids"}, whatever
+        was answered: a skipped machine only leaves out the packages that need it. Update now does this
+        by itself since 2026-12-30 (`_run_begin`); the command stays for whoever still sends it."""
+        if self._run is not None or self._asking:
+            return
         ids = [str(i) for i in (msg.get("ids") or [])[:50]]
         self._pw, self._pw_why = None, {}        # a new run asks anew
         self._ask_many(ids, lambda: self.push({"type": "password", "ids": ids}))
@@ -1896,7 +1935,7 @@ class Bridge:
         """Nothing that was typed outlives its run: also when the run it was typed for never came."""
         if self._pw is None:
             return False
-        if self.busy or self._batch is not None or self._asking:
+        if self.busy or self._asking:
             return True
         self._pw = None
         return False
@@ -1907,7 +1946,7 @@ class Bridge:
         if not self.claude_path() and not self.demo and not self._fix_by_steps(str(msg.get("id") or "")):
             self._other_push_done(str(msg.get("id") or ""), self.NO_CLAUDE, result="refused", clear=False)
             return False
-        if self._batch is not None:
+        if self._run is not None:
             rid = str(msg.get("id") or "")
             self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False)
             return False
@@ -1925,7 +1964,7 @@ class Bridge:
     RESTART_ID = "ha:_restart"
 
     def cmd_haRestart(self, _msg=None):
-        if self._batch is not None:
+        if self._run is not None:
             self._other_push_done(self.RESTART_ID, self.BUSY_MSG, result="refused", clear=False)
             return False
         return self._other_spawn({"id": self.RESTART_ID}, "--ha-restart")
@@ -1939,7 +1978,7 @@ class Bridge:
     # `rivet-apply --other-remove ID`, streamed exactly like an Update. rivet-apply checks
     # the row (HA add-on, `unused: true`, a slug) and re-counts its entities live first.
     def cmd_otherRemove(self, msg):
-        if self._batch is not None:
+        if self._run is not None:
             rid = str(msg.get("id") or "")
             log("otherRemove %s refused: a bulk update is running" % rid)
             self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False)
@@ -2009,11 +2048,13 @@ class Bridge:
 
     PACKAGE_RE = re.compile(r"^(cask|formula):[A-Za-z0-9][A-Za-z0-9._+@/:-]{0,127}\Z")
 
-    def _other_spawn(self, msg, flag, secret=None):
+    def _other_spawn(self, msg, flag, secret=None, at=None):
+        """One rivet-apply for one row. `at` = (run, lane) when it is part of a run (2026-12-30): others may
+        be going then, and the run, not `applying`, says that something is."""
         rid = str(msg.get("id") or "")
         if not rid or len(rid) > 300:
             return False
-        if self.busy:
+        if not at and self.busy:
             log("%s %s refused: busy" % (flag, rid))
             self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False)
             return False
@@ -2023,11 +2064,14 @@ class Bridge:
         elif self.demo or not os.path.exists(APPLY_BIN):
             if self.demo:
                 if flag in ("--other-fix", "--ha-restart"):
-                    self._fake_other_misc(rid, flag)
+                    self._fake_other_misc(rid, flag, at)
                 else:
-                    self._fake_other(rid, remove=flag == "--other-remove")
+                    self._fake_other(rid, remove=flag == "--other-remove", at=at)
                 return True
-            self.push_error("rivet-apply is not installed yet (%s)." % APPLY_BIN)
+            if at:
+                self._other_push_done(rid, "rivet-apply is not installed yet (%s)." % APPLY_BIN, clear=False, at=at)
+            else:
+                self.push_error("rivet-apply is not installed yet (%s)." % APPLY_BIN)
             return False
         else:
             argv = [APPLY_BIN, flag, rid]
@@ -2042,16 +2086,21 @@ class Bridge:
         log("other %s: %s" % ({"--other-remove": "remove", "--other-fix": "fix", "--ha-restart": "restart"}
                               .get(flag, "update"), " ".join(argv)))
         try:
-            proc = Gio.Subprocess.new(
-                argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE
+            launcher = Gio.SubprocessLauncher.new(
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE
                 | (Gio.SubprocessFlags.STDIN_PIPE if secret is not None else Gio.SubprocessFlags.NONE))
+            if at and len(at[0]["lanes"]) > 1 and at[1]["kind"] in ("machine", "ha"):
+                # its own log file: apply.log is read as one run after another (common.apply_log_name)
+                launcher.setenv("RIVET_LANE", re.sub(r"[^a-z0-9-]", "-", at[1]["id"].lower())[:80], True)
+            proc = launcher.spawnv(argv)
         except GLib.Error as exc:
-            self._other_push_done(rid, "could not start %s: %s" % (argv[0], exc.message), clear=False)
+            self._other_push_done(rid, "could not start %s: %s" % (argv[0], exc.message), clear=False, at=at)
             return False
-        self.applying = True
         self._track(proc)
-        ctx = {"proc": proc, "buf": b"", "done": False, "id": rid, "last": None, "restart": False}
-        self._other = ctx
+        ctx = {"proc": proc, "buf": b"", "done": False, "id": rid, "last": None, "restart": False, "at": at}
+        if not at:
+            self.applying = True
+            self._other = ctx
         self._pw_retry.pop(rid, None)
         ctx["again"] = (dict(msg), flag)
         if secret is not None:
@@ -2078,152 +2127,301 @@ class Bridge:
     # to be updatable from its own row (the per-row Update / Install in HA), not safe: ticking it
     # was the confirmation. Open / Copy rows still never run.
     # 2026-12-29: HA OS / supervisor / firmware too, where Home Assistant can install them (their
-    # action says so); they run after everything else, see HA_LAST.
+    # action says so); they run at the end of Home Assistant's lane, see HA_LAST.
     # HA core (2026-11-10, later the same day) is tickable: it runs LAST, after the add-ons and
     # integrations and their one Home Assistant restart, with --confirmed.
-    # 2026-12-29: a row of another machine with Update is tickable (again): it runs after every local row,
-    # one ssh run at a time, and before HA core. The tick is the consent, so the batch passes --confirmed
+    # 2026-12-29: a row of another machine with Update is tickable (again): one ssh run at a time per
+    # machine, beside everything else (2026-12-30, LANES.plan). The tick is the consent, so the batch passes --confirmed
     # for a row that asks when its own button is pressed (`confirm`). A setting (turn_on), macOS itself
     # (restart_update) and a row that only removes things ("Clean up") are not.
-    @staticmethod
-    def other_tickable(it):
-        if Bridge.is_local(it):              # 2026-12-29: firmware included, its script is the owner's own
-            return True
-        return bool(it) and (it.get("status") == "ok" and it.get("action") in ("update", "ha_install")
-                             and it.get("button") != "Clean up")
-
-    # What a batch runs at its end, in this order (app.js ewCoreLast has the same): each one takes
-    # something away for a while, and HA OS takes the whole VM down.
-    HA_LAST = {"firmware": 1, "supervisor": 2, "core": 3, "os": 4}
-
-    @classmethod
-    def ha_last(cls, it):
-        return cls.HA_LAST.get(it.get("kind"), 0) if it and it.get("source") == "ha" and it.get("action") == "ha_install" else 0
-
-    @staticmethod
-    def is_core(it):
-        return bool(it) and it.get("source") == "ha" and it.get("kind") == "core"
-
-    @staticmethod
-    def is_machine(it):
-        return bool(it) and it.get("source") == "machine"
+    other_tickable = staticmethod(LANES.tickable)
+    ha_last = staticmethod(LANES.ha_last)
+    is_core = staticmethod(LANES.is_core)
+    is_machine = staticmethod(LANES.is_machine)
+    HA_LAST = LANES.HA_LAST              # what Home Assistant's lane runs at its end, in this order
 
     TICK_WAIT_MS = 30000
 
-    def cmd_otherUpdateMany(self, msg, waited=0):
-        ids = []
-        for rid in (msg.get("ids") or [])[:50]:
+    @staticmethod
+    def _row_ids(ids):
+        out = []
+        for rid in (ids if isinstance(ids, list) else [])[:50]:
             rid = str(rid or "")
-            if rid and len(rid) <= 300 and rid not in ids:
-                ids.append(rid)
+            if rid and len(rid) <= 300 and rid not in out:
+                out.append(rid)
+        return out
+
+    def cmd_otherUpdateMany(self, msg, waited=0):
+        ids = self._row_ids(msg.get("ids"))
         if not ids:
             return
         ticked = msg.get("ticked") is True
-        if ticked and self.busy and self._batch is None and self._other is None and waited < self.TICK_WAIT_MS:
-            # the UI sends the ticked rows on the system run's done event, while that rivet-apply
-            # may still be exiting: wait for it (bounded) instead of refusing
+        if ticked and self.busy and self._run is None and self._other is None and waited < self.TICK_WAIT_MS:
+            # something else is just ending (a doctor, a held trial): wait for it, bounded, instead of refusing
             GLib.timeout_add(200, lambda: (self.cmd_otherUpdateMany(msg, waited + 200), False)[1])
             return
-        if self.busy or self._batch is not None:
+        if self.busy:
             log("otherUpdateMany refused: busy")
             for rid in ids:
                 self._other_push_done(rid, self.BUSY_MSG, result="refused", clear=False)
             self._push_batch({"ids": ids, "ran": [], "refused": ids, "stopped": False})
             return
+        self._run_begin([], ids, ticked)
+
+    # ---- the run (2026-12-30, CONTRACT.md "Side by side") ----
+    # "Update now" and "Update the safe ones" are one run each. Its plan, what has run, what comes after
+    # and whether a restart is offered live HERE: a page that froze, crashed, was closed or is loaded
+    # again can neither drop nor repeat a row. backend/lanes.py says which row runs where; every lane is
+    # one rivet-apply after another, and lanes do not wait for each other, except the owner's own
+    # scripts, which start when all others are over. The page gets {"type": "run"} on every change of
+    # the plan, and the whole story again (`replay`) when it loads or asks (runState).
+    def _run_begin(self, items, ids, ticked):
+        self._run_seq += 1
+        run = {"id": self._run_seq, "phase": "asking", "ticked": ticked, "items": items, "ids": ids,
+               "stop": False, "refresh": False, "lanes": [], "rows": {}, "events": {}, "restart": None,
+               "system": {"steps": {}, "log": [], "done": None}, "started_at": datetime.now().astimezone().isoformat(timespec="seconds")}
+        self._run, self._last_run = run, None
+        # everything that needs the person comes first: each machine's password, one box after the other
+        self._ask_many(ids if ticked else [], lambda: self._run_start(run))
+        if self._run is run and run["phase"] == "asking":
+            self._push_run()
+
+    def _rows(self):
         doc = self.load_state() or {}
-        rows = {i.get("id"): i for i in ((doc.get("elsewhere") or {}).get("items") or []) if isinstance(i, dict)}
-        if ticked and any(self._tick_need(rows.get(rid)) and rows[rid].get("machine") not in (self._pw or {}) for rid in ids):
-            # normally asked before Update now began (cmd_machinePassword); else now, before the first row.
-            # Every machine it needs has an answer afterwards, so this happens once.
-            self._ask_many(ids, lambda: self.cmd_otherUpdateMany(msg, waited))
-            return
-        b = {"ids": ids, "queue": [], "ran": [], "refused": [], "skipped": [], "stop": False, "restart": False,
-             "restarted": False, "ha_down": None, "ticked": ticked, "refresh": False}
-        for rid in ids:
-            if (self.other_tickable if ticked else self.other_safe)(rows.get(rid)):
-                b["queue"].append(rid)
-            else:
-                b["refused"].append(rid)
-                name = (rows.get(rid) or {}).get("name") or rid
-                self._other_push_done(rid, ("Not run: %s cannot be updated from Rivet now (or is gone)." if ticked else
-                                            "Not part of a bulk update: %s needs its own click (or is gone).") % name,
-                                      result="refused", clear=False)
-        # Home Assistant core goes last: it restarts Home Assistant, so every other row (and the one
-        # restart the integrations need) is done first; other machines go after every local row.
-        # The order is otherwise the ticked one.
-        # 2026-12-29: firmware and the supervisor go before core, HA OS after it (HA_LAST)
-        b["queue"].sort(key=lambda rid: 1 + self.ha_last(rows.get(rid)) if self.ha_last(rows.get(rid)) else 1 if self.is_machine(rows.get(rid)) else 0)
-        b["last"] = [rid for rid in b["queue"] if self.ha_last(rows.get(rid))]
-        b["core"] = [rid for rid in b["queue"] if self.is_core(rows.get(rid))]
-        b["asked"] = [rid for rid in b["queue"] if self.is_machine(rows.get(rid)) and rows[rid].get("confirm") is True]
-        b["local"] = [rid for rid in b["queue"] if self.is_local(rows.get(rid))]
-        b["queue"].sort(key=b["local"].__contains__)     # 2026-12-29: your own scripts after everything else (stable sort)
-        log("other update many%s: %d to run, %d refused" % (" (ticked)" if ticked else "", len(b["queue"]), len(b["refused"])))
-        self._batch = b
-        self._batch_next()
+        return {i.get("id"): i for i in ((doc.get("elsewhere") or {}).get("items") or []) if isinstance(i, dict)}
+
+    def _run_start(self, run):
+        rows = self._rows()
+        run["rows"] = {rid: rows.get(rid) for rid in run["ids"]}
+        run["lanes"] = LANES.plan(rows, run["ids"], system=bool(run["items"]), one=not run["ticked"],
+                                  allowed=self.other_tickable if run["ticked"] else self.other_safe)
+        for lane in run["lanes"]:
+            lane.update(now=None, over=False, ran=[], skipped=[], held=[], restart=False, restarted=False, ha_down=None)
+        run["phase"] = "running"
+        if run["items"]:
+            pc = run["lanes"][0]
+            pc["queue"].remove(LANES.SYSTEM)
+            pc["now"] = LANES.SYSTEM
+            if not self._system_spawn(run["items"]):
+                return
+        if run["ids"]:
+            log("other update many%s: %d to run, %d refused" % (
+                " (ticked)" if run["ticked"] else "", sum(len(x["queue"]) for x in run["lanes"]), sum(len(x["refused"]) for x in run["lanes"])))
+            log("run %d: %s" % (run["id"], " | ".join("%s: %s" % (x["id"], ", ".join(
+                (["the system update"] if x["now"] else []) + x["queue"]) or "nothing") for x in run["lanes"])))
+        self._notify_busy()
+        self._push_run()
+        for lane in run["lanes"]:
+            for rid in lane["refused"]:
+                self._other_push_done(rid, ("Not run: %s cannot be updated from Rivet now (or is gone)." if run["ticked"] else
+                                            "Not part of a bulk update: %s needs its own click (or is gone).")
+                                      % ((rows.get(rid) or {}).get("name") or rid), result="refused", clear=False, at=(run, lane))
+        for lane in run["lanes"]:
+            if lane["kind"] != "local" and not lane["now"]:
+                self._lane_next(run, lane)
+        self._run_check(run)
+
+    def _run_drop(self, why):
+        """The system update could not even be started: nothing ran, so there is no run and the ticks stay."""
+        run, self._run = self._run, None
+        self._pw, self._pw_why = None, {}
+        self.push({"type": "run", "run": None})
+        self.push_error(why)
+        self._notify_busy()
+        if run and run["refresh"]:
+            GLib.idle_add(lambda: (self.cmd_refresh({}), False)[1])
 
     def cmd_otherStop(self, _msg):
-        if self._batch is not None:
-            log("other update many: stop after the current row (%d dropped)" % len(self._batch["queue"]))
-            self._batch["stop"] = True
-            if self._local_ask:             # it waits for an answer, nothing runs: stopping is "not now"
-                self.cmd_localAnswer({"id": self._local_ask["id"]})
+        run = self._run
+        if run is None or run["phase"] != "running" or run["stop"]:
+            return
+        log("other update many: stop after the current row (%d dropped)" % sum(len(x["queue"]) for x in run["lanes"]))
+        run["stop"] = True
+        self._push_run()
+        if self._local_ask:                 # it waits for an answer, nothing runs: stopping is "not now"
+            self.cmd_localAnswer({"id": self._local_ask["id"]})
 
     def _push_batch(self, b):
         self.push({"type": "other", "event": {"ts": None, "step": "batch", "status": "done", "pct": 100,
                                               "msg": None, "log": None, "batch": b}})
 
-    def _batch_next(self):
-        b = self._batch
-        if b is None:
+    def _lane_next(self, run, lane):
+        """Start what is next in this lane; with nothing left the lane is over."""
+        if self._run is not run or lane["over"] or lane["now"]:
             return False
-        last_next = bool(b["queue"]) and not b["stop"] and b["queue"][0] in (b.get("last") or []) + (b.get("local") or [])
-        if (b["stop"] or not b["queue"] or last_next) and b["restart"] and not b["restarted"] and not b["ha_down"]:
-            # an integration from this run waits for a restart: ONE restart for the whole run
-            b["restarted"] = True
-            log("other update many: restarting Home Assistant once for the integrations")
-            if self._other_spawn({"id": self.RESTART_ID}, "--ha-restart"):
+        queue, at = lane["queue"], (run, lane)
+        while True:
+            ends = run["stop"] or not queue
+            if (ends or self.ha_last(run["rows"].get(queue[0]))) and lane["restart"] and not lane["restarted"] and not lane["ha_down"]:
+                # an integration from this run waits for a restart: ONE restart for the whole run
+                lane["restarted"] = True
+                log("other update many: restarting Home Assistant once for the integrations")
+                lane["now"] = self.RESTART_ID
+                if self._other_spawn({"id": self.RESTART_ID}, "--ha-restart", at=at):
+                    self._push_run()
+                    return False
+                lane["now"] = None
+            if ends:
+                self._lane_over(run, lane)
                 return False
-        if b["stop"] or not b["queue"]:
-            self._batch = None
-            self._pw, self._pw_why = None, {}   # the run they were typed for is over
-            self._push_batch({"ids": b["ids"], "ran": b["ran"], "refused": b["refused"], "skipped": b["skipped"],
-                              "stopped": bool(b["stop"] and b["queue"])})
-            if b.get("refresh"):
-                # a check asked for while the ticked rows ran (the one after Update now) runs now
-                GLib.idle_add(lambda: (self.cmd_refresh({}), False)[1])
-            return False
-        rid = b["queue"].pop(0)
-        if b.get("ha_down") and rid.startswith("ha:"):
-            # CONTRACT "Update the safe ones" (2026-11-01 abuse pass): a failed row does not stop
-            # the rest, EXCEPT that once Home Assistant could not be reached its remaining rows are
-            # skipped (each would only wait for the same dead host); other rows still run.
-            b["skipped"].append(rid)
-            self._other_push_done(rid, "Skipped: Home Assistant could not be reached a moment ago, so nothing "
-                                  "was sent. Check again when it is back.", result="skipped", clear=False)
-            GLib.idle_add(self._batch_next)
-            return False
-        it = self._row(rid)
-        need, secret = self._password_need(it), None
-        if need:
-            secret = (self._pw or {}).get(it.get("machine"))
-            if secret is None and need.get("only"):
-                b["skipped"].append(rid)
-                self._other_push_done(rid, self._pw_why.get(it.get("machine")) or "Skipped: it needs the password of %s."
-                                      % (it.get("machine_label") or "that machine"), result="skipped", clear=False)
-                GLib.idle_add(self._batch_next)
+            rid = queue.pop(0)
+            if lane["ha_down"] and rid.startswith("ha:"):
+                # CONTRACT "Update the safe ones" (2026-11-01 abuse pass): a failed row does not stop
+                # the rest, EXCEPT that once Home Assistant could not be reached its remaining rows are
+                # skipped (each would only wait for the same dead host).
+                lane["skipped"].append(rid)
+                self._other_push_done(rid, "Skipped: Home Assistant could not be reached a moment ago, so nothing "
+                                      "was sent. Check again when it is back.", result="skipped", clear=False, at=at)
+                continue
+            it, planned = self._row(rid), run["rows"].get(rid)
+            need, secret = self._password_need(it), None
+            if need:
+                secret = (self._pw or {}).get(it.get("machine"))
+                if secret is None and need.get("only"):
+                    lane["skipped"].append(rid)
+                    self._other_push_done(rid, self._pw_why.get(it.get("machine")) or "Skipped: it needs the password of %s."
+                                          % (it.get("machine_label") or "that machine"), result="skipped", clear=False, at=at)
+                    continue
+            lane["ran"].append(rid)
+            lane["now"] = rid
+            if self.is_local(planned):
+                started = self._local_start(rid, at)
+            else:
+                # the tick was the consent (2026-12-29): what asks when its own button is pressed gets --confirmed
+                asks = self.is_core(planned) or (self.is_machine(planned) and planned.get("confirm") is True)
+                started = self._other_spawn({"id": rid, "confirmed": run["ticked"] and asks}, "--other-update", secret=secret, at=at)
+            if started:
+                self._push_run()
                 return False
-        b["ran"].append(rid)
-        if rid in (b.get("local") or []):
-            if not self._local_start(rid, batch=True):
-                GLib.idle_add(self._batch_next)
-            return False
-        # the tick was the consent (2026-12-29): what asks when its own button is pressed gets --confirmed
-        if not self._other_spawn({"id": rid, "confirmed": b.get("ticked") is True
-                                  and rid in (b.get("core") or []) + (b.get("asked") or [])}, "--other-update", secret=secret):
-            # it never started (busy, spawn error): its done is already pushed, go on
-            GLib.idle_add(self._batch_next)
-        return False
+            lane["now"] = None              # it never started: its done is already pushed, go on
+
+    def _lane_row_over(self, run, lane):
+        if self._run is run:
+            lane["now"] = None
+            GLib.idle_add(self._lane_next, run, lane)
+
+    def _system_over(self):
+        """rivet-apply --plan has exited. This PC's other rows follow, unless it failed: then they are
+        held (not run, still ticked), like the owner's scripts; the other machines go on."""
+        run = self._run
+        pc = next((x for x in run["lanes"] if x["now"] == LANES.SYSTEM), None) if run else None
+        if pc is None:
+            return
+        pc["now"] = None
+        if ((run["system"]["done"] or {}).get("status") or "fail") == "fail":
+            for lane in run["lanes"]:
+                if lane is pc or lane["kind"] == "local":
+                    lane["held"], lane["queue"] = lane["queue"], []
+        self._lane_next(run, pc)
+
+    def _lane_over(self, run, lane):
+        lane["over"] = True
+        if len(run["lanes"]) > 1:
+            log("run %d: %s is done" % (run["id"], lane["id"]))
+        self._push_run()
+        self._run_check(run)
+
+    def _run_check(self, run):
+        """Everything else over: the owner's own scripts, one at a time; then the run itself is over."""
+        if self._run is not run or not all(x["over"] for x in run["lanes"] if x["kind"] != "local"):
+            return
+        local = next((x for x in run["lanes"] if x["kind"] == "local" and not x["over"]), None)
+        if local is None:
+            self._run_end(run)
+        else:
+            self._lane_next(run, local)
+
+    def _run_end(self, run):
+        done = run["system"]["done"] or {}
+        run["phase"] = "over"
+        run["restart"] = ("blocked" if done.get("kmod_verified") is False else "release" if self.last_release and run["items"]
+                          else "restart" if done.get("reboot_required") else "none")
+        self._run, self._last_run = None, run
+        self._pw, self._pw_why = None, {}   # the run they were typed for is over
+        self._push_run()
+        if run["ids"]:
+            def every(key):
+                return [rid for x in run["lanes"] for rid in x[key]]
+            self._push_batch({"ids": run["ids"], "ran": every("ran"), "refused": every("refused"), "skipped": every("skipped"),
+                              "held": every("held"), "stopped": bool(run["stop"] and every("queue")),
+                              "lanes": [self._lane_view(run, x) for x in run["lanes"]]})
+        self._flush_pending_state()
+        if run["refresh"]:
+            # a check asked for while the ticked rows ran (the one after Update now) runs now
+            GLib.idle_add(lambda: (self.cmd_refresh({}), False)[1])
+        self._notify_busy()
+
+    # ---- what the page is told about it
+    def _lane_view(self, run, x):
+        return {"id": x["id"], "kind": x["kind"], "label": x["label"], "ids": x["ids"], "now": x["now"], "over": x["over"],
+                "ran": x["ran"], "refused": x["refused"], "skipped": x["skipped"], "held": x["held"],
+                "left": x["queue"] if x["over"] else [],
+                "done": [rid for rid in x["ids"] if (run["events"].get(rid) or {}).get("done")]}
+
+    def _push_run(self, replay=False):
+        run = self._run or self._last_run
+        if run is None:
+            self.push({"type": "run", "run": None})
+            return
+        view = {k: run[k] for k in ("id", "phase", "ticked", "items", "ids", "stop", "restart", "started_at")}
+        view["lanes"] = [self._lane_view(run, x) for x in run["lanes"]]
+        msg = {"type": "run", "run": view}
+        if replay:
+            sy = run["system"]
+            other = []
+            for rid, e in run["events"].items():
+                if e["msg"] or e["pct"] is not None:
+                    other.append({"step": "other", "status": "progress", "msg": e["msg"], "pct": e["pct"], "log": None, "other_id": rid})
+                other += [{"step": "other", "status": "progress", "msg": None, "pct": None, "log": line, "other_id": rid} for line in e["lines"]]
+                if e["done"]:
+                    other.append(e["done"])
+            msg["replay"] = {"system": list(sy["steps"].values()) + ([sy["done"]] if sy["done"] else []),
+                             "log": sy["log"], "other": other, "rows": [i for i in run["rows"].values() if i]}
+        self.push(msg)
+
+    def cmd_runState(self, _msg=None):
+        """The page asks where the run is: all of it, as if it had been there from the start."""
+        self._push_run(replay=True)
+
+    def cmd_runSeen(self, msg):
+        """The result was seen (the page left it): a page loaded later starts on the list."""
+        if self._last_run and msg.get("id") == self._last_run["id"]:
+            self._last_run = None
+
+    def _push_progress(self, ev):
+        """One event of the system update: to the page, and into the run for a page that comes later."""
+        run = self._run
+        if run is not None:
+            ev.setdefault("lane", LANES.PC)
+            sy = run["system"]
+            if ev.get("log"):
+                sy["log"] = (sy["log"] + [str(ev["log"])])[-200:]
+            if ev.get("step") == "done":
+                sy["done"] = ev
+            elif ev.get("step"):
+                was = sy["steps"].setdefault(ev["step"], {"step": ev["step"], "msg": None, "pct": None, "log": None})
+                was.update({k: ev[k] for k in ("status", "msg", "pct", "warning") if ev.get(k) is not None})
+        self.push({"type": "progress", "event": ev})
+        if run is not None and ev.get("step") == "done" and not run["ids"]:
+            self._run_end(run)              # nothing else in it: the verdict is the end, whatever the process still does
+
+    def _push_other(self, ev, at=None):
+        """One event of a row, likewise."""
+        if at:
+            run, lane = at
+            ev["lane"] = lane["id"]
+            e = run["events"].setdefault(ev.get("other_id"), {"msg": None, "pct": None, "lines": [], "done": None})
+            if ev.get("step") == "done":
+                e["done"] = ev
+                item = (ev.get("other") or {}).get("item") if isinstance(ev.get("other"), dict) else None
+                if item and ev.get("other_id") in run["rows"]:
+                    run["rows"][ev["other_id"]] = item
+            else:
+                e["msg"], e["pct"] = ev.get("msg") or e["msg"], ev["pct"] if ev.get("pct") is not None else e["pct"]
+                line = ev.get("log") or (ev.get("msg") if ev.get("status") in ("ok", "fail") else None)
+                if line:
+                    e["lines"] = (e["lines"] + [str(line)])[-40:]
+        self.push({"type": "other", "event": ev})
 
     def _other_read(self, stream, ctx):
         stream.read_bytes_async(self.CHUNK, GLib.PRIORITY_DEFAULT, None, self._other_chunk, ctx)
@@ -2278,7 +2476,7 @@ class Bridge:
         elif ev.get("msg") or ev.get("log"):
             ctx["last"] = ev.get("msg") or ev.get("log")
         ev.setdefault("other_id", ctx["id"])
-        self.push({"type": "other", "event": ev})
+        self._push_other(ev, ctx["at"])
 
     @staticmethod
     def _wants_password(ev):
@@ -2299,33 +2497,33 @@ class Bridge:
                 ctx["done"] = True
                 self._other_push_done(ctx["id"], "rivet-apply %s before reporting a result.%s" % (
                     how, (" Last message: %s" % str(ctx["last"])[:200]) if ctx["last"] else ""),
-                    clear=False)
+                    clear=False, at=ctx["at"])
         except Exception:
             log("other exit:\n" + traceback.format_exc())
         finally:
-            if self._other is ctx:
-                self._other = None
-            self.applying = False
             self._release(proc)
-            self._flush_pending_state()
-            if self._batch is not None:
+            if ctx["at"]:
+                run, lane = ctx["at"]
+                lane["restart"] = lane["restart"] or bool(ctx.get("restart"))
+                lane["ha_down"] = ctx.get("ha_down") or lane["ha_down"]
+                self._lane_row_over(run, lane)
+            else:
+                if self._other is ctx:
+                    self._other = None
+                self.applying = False
+                self._flush_pending_state()
                 if ctx.get("restart"):
-                    self._batch["restart"] = True
-                if ctx.get("ha_down"):
-                    self._batch["ha_down"] = ctx["ha_down"]
-                GLib.idle_add(self._batch_next)
-            elif ctx.get("restart"):
-                GLib.idle_add(self._ha_restart_auto)
+                    GLib.idle_add(self._ha_restart_auto)
 
-    def _other_push_done(self, rid, summary, result="failed", clear=True):
-        if clear:
+    def _other_push_done(self, rid, summary, result="failed", clear=True, at=None):
+        if clear and not at:
             self.applying = False
-        self.push({"type": "other", "event": {
+        self._push_other({
             "ts": None, "step": "done", "status": "fail", "pct": 100, "msg": summary, "log": None,
             "summary": summary, "cause": summary, "synthetic": True, "other_id": rid,
-            "other": {"id": rid, "result": result, "item": None}}})
+            "other": {"id": rid, "result": result, "item": None}}, at)
 
-    def _fake_other(self, rid, remove=False):
+    def _fake_other(self, rid, remove=False, at=None):
         """--demo: a canned run for the row, so the screens can be seen; nothing changes."""
         doc = self.load_state() or {}
         it = next((i for i in ((doc.get("elsewhere") or {}).get("items") or []) if i.get("id") == rid), {})
@@ -2362,28 +2560,33 @@ class Bridge:
                    ("progress", 40, "Home Assistant is restarting, this is expected. Rivet waits for it (up to 30 min)… (demo)", None),
                    ("progress", 70, "Home Assistant answers again and is starting (starting)… (demo)", None),
                    ("ok", 100, "Home Assistant is now %s and running. (demo)" % to, None)]
-        self.applying = True
+        self.applying = not at
 
         def step(i):
             if i < len(seq):
                 status, pct, m, lg = seq[i]
-                self.push({"type": "other", "event": {"ts": None, "step": "other", "status": status,
-                                                      "pct": pct, "msg": m, "log": lg, "other_id": rid}})
+                self._push_other({"ts": None, "step": "other", "status": status,
+                                  "pct": pct, "msg": m, "log": lg, "other_id": rid}, at)
                 GLib.timeout_add(500, step, i + 1)
             else:
                 row = dict(it, status="updated", installed=to, action=None, confirm=False)
-                self.applying = False
-                self.push({"type": "other", "event": {
+                self._push_other({
                     "ts": None, "step": "done", "status": "ok", "pct": 100, "other_id": rid,
                     "summary": "%s is now %s. (demo: nothing was changed)" % (name, to),
-                    "other": {"id": rid, "result": "installed" if ha else "updated", "item": row}}})
-                if self._batch is not None:
-                    GLib.idle_add(self._batch_next)
+                    "other": {"id": rid, "result": "installed" if ha else "updated", "item": row}}, at)
+                self._fake_over(at)
             return False
 
         GLib.timeout_add(200, step, 0)
 
-    def _fake_other_misc(self, rid, flag):
+    def _fake_over(self, at):
+        """A canned run ended: the next row of its lane, or nothing runs any more."""
+        if at:
+            self._lane_row_over(*at)
+        else:
+            self.applying = False
+
+    def _fake_other_misc(self, rid, flag, at=None):
         """--demo for Fix it and the HA restart: canned events, nothing runs."""
         fix = flag == "--other-fix"
         seq = ([("start", 0, "Gathering what happened… (demo)", None),
@@ -2391,23 +2594,21 @@ class Bridge:
                 ("progress", None, "Checking: state", "$ rivet-apply --fix-tool state %s" % rid)] if fix else
                [("start", 0, "Checking Home Assistant's configuration before restarting… (demo)", None),
                 ("progress", 40, "Home Assistant is restarting… (demo)", None)])
-        self.applying = True
+        self.applying = not at
 
         def step(i):
             if i < len(seq):
                 status, pct, m, lg = seq[i]
-                self.push({"type": "other", "event": {"ts": None, "step": "fix" if fix else "other", "status": status,
-                                                      "pct": pct, "msg": m, "log": lg, "other_id": rid}})
+                self._push_other({"ts": None, "step": "fix" if fix else "other", "status": status,
+                                  "pct": pct, "msg": m, "log": lg, "other_id": rid}, at)
                 GLib.timeout_add(500, step, i + 1)
                 return False
-            self.applying = False
             summary = ("Fixed: Home Assistant needed a restart to load it (demo: nothing was changed)." if fix
                        else "Restarted Home Assistant. (demo: nothing was changed)")
-            self.push({"type": "other", "event": {
+            self._push_other({
                 "ts": None, "step": "done", "status": "ok", "pct": 100, "other_id": rid, "summary": summary,
-                "other": {"id": rid, "result": "fixed" if fix else "restarted", "item": None, "items": []}}})
-            if self._batch is not None:
-                GLib.idle_add(self._batch_next)
+                "other": {"id": rid, "result": "fixed" if fix else "restarted", "item": None, "items": []}}, at)
+            self._fake_over(at)
             return False
 
         GLib.timeout_add(200, step, 0)
@@ -2556,6 +2757,8 @@ class Bridge:
                 ev = {"ts": None, "step": name, "status": status, "pct": pct,
                       "msg": msg, "log": logline}
             self._forward_event(json.dumps(ev))
+            if name == "done":
+                self._system_over()
             GLib.timeout_add(420, step, i + 1)
             return False
 
@@ -2732,6 +2935,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
         self.webview = None
         self.bridge = None
         self._hidden_while_busy = False
+        self._page_deaths = []         # when the page's process died, see _on_page_died
         self.restart_env = None        # set by restart_app: main() starts the app again with it
 
     def do_activate(self):
@@ -2741,11 +2945,34 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
             log("activate: Rivet is already open; raising its window")
             self._hidden_while_busy = False
             self.win.present()
+            if not self.webview.get_property("is-web-process-responsive"):
+                # 2026-12-30: a frozen page. The run is not in it, so a new page costs nothing.
+                log("activate: the page does not answer; starting it again")
+                self.webview.terminate_web_process()
             self._on_focus()
             return
         self.build()
         self.win.present()
         self._recheck_steam()          # opened: not only on focus (a window may open unfocused)
+
+    PAGE_DEATHS = 3                    # in a minute: more often, and loading it again does not help
+
+    def _on_page_died(self, _view, why):
+        """The page's own process crashed, ran out of memory or was ended: load it again. It asks for the
+        run with `ready` and paints it where it is (2026-12-30)."""
+        now = time.monotonic()
+        self._page_deaths = [t for t in self._page_deaths if now - t < 60] + [now]
+        again = len(self._page_deaths) <= self.PAGE_DEATHS
+        log("the page's process ended (%s); %s" % (getattr(why, "value_nick", why), "loading it again" if again else "not again"))
+        if again:
+            self.webview.load_uri(Gio.File.new_for_path(INDEX).get_uri())
+
+    def _on_attention(self):
+        """Bridge callback: a question waits (a local action's `before`). A window closed meanwhile comes back."""
+        if self._hidden_while_busy and self.win:
+            self._hidden_while_busy = False
+            log("a question waits: bringing the window back")
+            self.win.present()
 
     def _on_busy_changed(self, busy):
         """Bridge callback: an operation that outlived a close has finished."""
@@ -2776,6 +3003,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
         settings.set_property("enable-write-console-messages-to-stdout", True)
         settings.set_property("allow-file-access-from-file-urls", True)
         settings.set_property("allow-universal-access-from-file-urls", True)
+        self.webview.connect("web-process-terminated", self._on_page_died)
         self.webview.set_vexpand(True)
         self.webview.set_hexpand(True)
 
@@ -2797,6 +3025,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
         self.bridge.on_busy_changed = self._on_busy_changed
         self.bridge.ask_password = self._ask_password
         self.bridge.on_restart_app = self.restart_app
+        self.bridge.on_attention = self._on_attention
         self.bridge.start_monitor()
         if HAVE_ADW:
             self._apply_adw_scheme(self.bridge.settings.get("theme", "system"))
@@ -3005,7 +3234,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
             })
         except OSError as exc:
             log("could not save window size: %s" % exc)
-        if self.bridge and self.bridge.busy:
+        if self.bridge and self.bridge.busy and not self.bridge.only_asking:
             # Quitting now would close the stdout pipe of a running rivet-apply (or
             # rivet-doctor fix) mid-transaction. Hide instead: the app stays alive,
             # the window comes back by itself when the operation ends (or on the
