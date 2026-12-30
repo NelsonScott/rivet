@@ -358,8 +358,18 @@ class Bridge:
 
     def push_state(self):
         self._state_pending = False
-        self.push({"type": "state", "state": self.load_state()})
+        doc = self.load_state()
+        self.push({"type": "state", "state": doc, "shakes": self._shaking(doc)})
         self.push_health()
+
+    @staticmethod
+    def _shaking(doc):
+        """{row id: package}: the system updates that make the other machines and Home Assistant wait for their end
+        (LANES.SHAKES), so that a checkbox can say when its row will run."""
+        groups = (doc or {}).get("groups") or []
+        ids = [i["id"] for g in groups if isinstance(g, dict) for i in g.get("items") or [] if isinstance(i, dict) and str(i.get("id")).startswith("dnf:")]
+        hits = {i: LANES.shakes(LANES.package_names([i], groups)) for i in ids}
+        return {i: hit[0] for i, hit in hits.items() if hit}
 
     # ------------------------------------------------------------ health (2026-11-01)
     # backend/health.py writes health.json (rivet-collect, `rivet-doctor health`); the page

@@ -51,6 +51,7 @@
     openClusters: new Set(),    // cluster ids whose member list is open
     routineOpen: readLS('rivet.routineOpen') === '1',   // the "Routine updates" accordion
     ewOpen: new Set(),          // Other-software row ids whose details are open (not pruned by state pushes)
+    shakes: {},                 // system update id -> the package in it that makes other machines and Home Assistant wait (lanes.SHAKES)
     ewRuns: {},                 // Other-software row id -> {phase: running|done, lines, msg, pct, ok, summary, restart}
     ewConfirm: null,            // the row id whose major-update confirmation is open
     ewBulkAsk: null,            // {group, ids}: the "Update the safe ones" confirmation on screen
@@ -108,7 +109,7 @@
     // A bug while handling one message must not take the UI down with it: the next
     // message (and the next click) still gets handled.
     try {
-      if (msg.type === 'state') onState(msg.state);
+      if (msg.type === 'state') { if (msg.shakes) state.shakes = msg.shakes; onState(msg.state); }
       else if (msg.type === 'settings') onSettings(msg.settings);
       else if (msg.type === 'progress') onProgress(msg.event);
       else if (msg.type === 'many') onMany(msg.msgs || []);
@@ -354,7 +355,7 @@
       a.failed = ev.status === 'fail';
       a.warned = !a.failed && (ev.status === 'warn' || (ev.warnings || []).length > 0);
       a.steps.forEach(s => {
-        if (s.state === 'active') s.state = a.failed ? 'fail' : 'done';
+        if (s.state === 'active' && a.failed) s.state = 'fail'; else if (s.state === 'active') finishStep(s);
         else if (s.state === 'pending' && !a.failed) { s.state = 'skip'; s.detail = 'nothing to do'; }
       });
       if (ev.summary) pushLog(a, ev.summary, a.failed || a.warned ? 'warn' : 'ok');
@@ -368,12 +369,12 @@
     // reported at all is marked skipped rather than claimed as done.
     const idx = a.steps.indexOf(s);
     for (let i = 0; i < idx; i++) {
-      if (a.steps[i].state === 'active') a.steps[i].state = 'done';
+      if (a.steps[i].state === 'active') finishStep(a.steps[i]);
       else if (a.steps[i].state === 'pending') { a.steps[i].state = 'skip'; a.steps[i].detail = 'nothing to do'; }
     }
 
     if (ev.status === 'fail') { s.state = 'fail'; a.failed = true; }
-    else if (ev.status === 'ok') { s.state = 'done'; s.pct = 100; s.warned = !!ev.warning; }
+    else if (ev.status === 'ok') { finishStep(s); s.pct = 100; s.warned = !!ev.warning; }
     else if (ev.status === 'skip') { s.state = 'skip'; }
     else { s.state = 'active'; }
     if (ev.pct != null) s.pct = ev.pct;
@@ -384,6 +385,9 @@
     }
     renderProgress();
   }
+  // What a step said last while it worked ("42 %", "3 of 9") is not true of a finished one (2026-12-29, a real
+  // run: Download, done, 42 %). Its own last word, when it has one, comes with its ok event.
+  function finishStep(s) { if (s.state === 'active') s.detail = ''; s.state = 'done'; }
   // 2026-12-29: a release download sends 11,000 lines in 30 s (one per package). A full render per line
   // left the page minutes behind: stuck on an old step, blank rows, clicks dead, and the "done" that
   // starts the ticked rows never handled. So: the first line of a burst paints at once, the rest at
@@ -427,6 +431,7 @@
       a.thenState = !run.ids.length ? null : !over ? 'running' : a.held.length === run.ids.length ? 'held' : 'done';
     }
     if (rp) readReplay(run, rp, a);
+    if (over) dropWaiting();
     if (over && !run.items.length) {        // only rows: they say it themselves, there is no result screen to leave
       send({ cmd: 'runSeen', id: run.id }); state.run = null;
     }
@@ -712,6 +717,11 @@
   }
   applyLook();
 
+  // "Other software is still updating" is untrue the moment the run is over: it goes then, not when its time is up
+  function dropWaiting() {
+    if (!state.toast || !/still updating/i.test(state.toast.msg)) return;
+    clearTimeout(state.toastTimer); state.toast = null;
+  }
   function toast(msg, spin, ms) {
     if (_quiet) return;
     if (state.toastTimer) clearTimeout(state.toastTimer);
@@ -1217,8 +1227,11 @@
   }
   function ewTickTitle(it) {
     if (state.ewTicked.has(it.id)) return 'Leave it out of Update now';
+    // 2026-12-30: on a day the system update restarts what the others are reached over, they come after it
+    const shaker = [...state.selected].map(id => state.shakes[id]).find(Boolean);
+    const beside = shaker ? `after the system updates, because they replace ${shaker}` : 'at the same time as the system updates';
     const when = ewCore(it) ? 'runs last and restarts Home Assistant: automations pause for a few minutes'
-      : ewLocal(it) ? 'after everything else' : ewMachine(it) || it.source === 'ha' ? 'at the same time as the system updates' : 'after the system updates';
+      : ewLocal(it) ? 'after everything else' : ewMachine(it) || it.source === 'ha' ? beside : 'after the system updates';
     return `Include in Update now (${when}): ${ewPasswordTitle(it)}${ewDoes(it, true)}`;
   }
   function ewCheckbox(it) {

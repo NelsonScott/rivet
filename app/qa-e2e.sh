@@ -66,12 +66,12 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-lanes-after other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-lanes-after other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small"
 # driven with a real mouse and a real window manager (qa/hands.py): they get qa/driver-lib.js in front of their driver
-WINDOW_SCENARIOS="flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password"
+WINDOW_SCENARIOS="flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password steam newer held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password small steam newer held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
   [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
@@ -349,6 +349,12 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   if [ "$SC" = other-lanes-after ]; then
     # 2026-12-30 b: tailscale is in the system update, so the Mac and Home Assistant wait for its end (lanes.SHAKES)
     DRIVER=$HERE/qa/driver-lanes.js; LIMIT=90; APPLY_SC=lanes; ENVX="QA_LANES_SYS=0.7 QA_LANES_SSH_SLOW=0.2 QA_LANES_TAILSCALE=1"
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=lanes QA_LANES_TAILSCALE=1 \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
+  fi
+  if [ "$SC" = small ]; then
+    # 2026-12-30: what the page said or showed that was not true (qa/driver-small.js); the setup of other-lanes-after
+    DRIVER=$HERE/qa/driver-small.js; LIMIT=80; APPLY_SC=lanes; ENVX="QA_LANES_SYS=1.5 QA_LANES_SSH_SLOW=0.2 QA_LANES_TAILSCALE=1"
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=lanes QA_LANES_TAILSCALE=1 \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi

@@ -2155,7 +2155,8 @@ view shows the investigation live (steps card + log drawer), then the diagnosis 
 what happened, reboot verdict, actions, fix card with the exact commands, risk and root chips,
 evidence under Show details), then **Run the fix** → streamed → Fixed / The fix did not work.
 Python pushes to JS by evaluating `window.rivet.receive(<json>)` with messages:
-`{"type":"state", "state": <state.json>}`, `{"type":"progress", "event": <apply event>}`,
+`{"type":"state", "state": <state.json>, "shakes": {row id: package}}` (`shakes`, 2026-12-30: the system updates
+the other machines and Home Assistant wait for, `lanes.SHAKES`; only for what a checkbox says), `{"type":"progress", "event": <apply event>}`,
 `{"type":"settings", "settings": {...}}`, `{"type":"error", "msg"}`, `{"type":"run", "run", "replay"?}` (2026-12-30).
 `quitSteam` (amended 2026-11-10): `flatpak kill com.valvesoftware.Steam`, then the Steam-only
 re-check with `--wait-gone 5` (see "Steam-only re-check"); no collector run, no `checking` state,
