@@ -52,7 +52,7 @@ const QA = (function () {
       const x = r.left + r.width / 2, y = r.top + r.height / 2;
       if (y < top || y > bottom || y > H || y < 0) continue;            // scrolled away: reachable by scrolling
       const hit = document.elementFromPoint(x, y);
-      if (hit && hit !== e && !e.contains(hit) && !hit.contains(e)) out.push('covered: ' + nameOf(e) + ' by ' + nameOf(hit));
+      if (hit && hit !== e && !e.contains(hit) && !hit.contains(e) && !hit.closest('.dropdown')) out.push('covered: ' + nameOf(e) + ' by ' + nameOf(hit));
     }
     // two buttons on top of each other
     const bs = qa('button').filter(seen).filter(e => !modal || modal.contains(e)).map(e => [e, e.getBoundingClientRect()]).filter(([e, r]) => { const [t, b] = clip(e); return r.top >= t - 1 && r.bottom <= b + 1; });

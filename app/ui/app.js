@@ -638,6 +638,10 @@
   }
   const BADGE_TEXT = { security: 'SECURITY', reboot: 'REBOOT', rebuild: 'REBUILD', blocked: 'BLOCKED' };
 
+  function selected(pick, same) {
+    const was = [...state.selected].sort().join('\n'); pick();
+    if ([...state.selected].sort().join('\n') === was) toast(same, false, 3000);
+  }
   function selectSafe() {
     state.selected = new Set(allItems().filter(it => sweepable(it) && (effRisk(it) !== 'red' || isCritical(it))).map(it => it.id));
   }
@@ -795,10 +799,6 @@
     if (!n || !n.dataset || !n.dataset.action || !(el.main.contains(n) || el.overlay.contains(n) || el.actions.contains(n))) return '';
     return ['action', 'id', 'group', 'value', 'key', 'machine', 'pkg'].filter(k => n.dataset[k] != null).map(k => `[data-${k}="${CSS.escape(n.dataset[k])}"]`).join('');
   }
-  function renderAll() {
-    el.menu.hidden = !state.menuOpen;
-    const dark = document.documentElement.getAttribute('data-theme') === 'dark';
-    el.themeBtn.querySelector('.sun').style.display = dark ? '' : 'none';
   // 2026-12-30: a scroller stays the same element for as long as its screen is up. It used to be replaced with
   // everything else, ten times a second during a run, and a turn of the wheel that was under way went with it.
   function put(was, now) {
@@ -814,6 +814,10 @@
       put(x, y);
     });
   }
+  function renderAll() {
+    el.menu.hidden = !state.menuOpen;
+    const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    el.themeBtn.querySelector('.sun').style.display = dark ? '' : 'none';
     el.themeBtn.querySelector('.moon').style.display = dark ? 'none' : '';
     el.searchWrap.style.display = state.view === 'updates' ? '' : 'none';
     if (el.steamItem) el.steamItem.textContent = flags().steam_running ? 'Steam: running · pretend it quit' : 'Steam: closed · pretend it started';
@@ -970,7 +974,9 @@
   function renderHeader() {
     const nOther = ewTickedIds().length;          // 2026-11-10: ticked Other-software rows run after the system ones
     const n = state.selected.size + nOther;
-    const nowTitle = nOther ? ` title="${state.selected.size ? `${plural(state.selected.size, 'system update')} and ` : ''}${plural(nOther, 'Other software update')}. Other machines and Home Assistant run at the same time as this PC"` : '';
+    const away = ewTickedIds().map(ewItemById).some(it => it && (ewMachine(it) || it.source === 'ha')), shaker = ewShaker();
+    const when = !away || !state.selected.size ? '' : shaker ? `. Other machines and Home Assistant start when the system updates are over, because they replace ${esc(shaker)}` : '. Other machines and Home Assistant run at the same time as this PC';
+    const nowTitle = !n ? ' title="Nothing is ticked"' : nOther ? ` title="${state.selected.size ? `${plural(state.selected.size, 'system update')} and ` : ''}${plural(nOther, 'Other software update')}${when}"` : '';
     const h = host();
     const os = h.os || 'Fedora';
     let sub;
@@ -1084,7 +1090,7 @@
       }
       shown += rows;
       out += `<div class="group-h"><span class="group-title">${esc(title)}<span class="n">${items.length}</span>${rows < items.length ? `<span class="rows" title="${items.length} packages shown as ${rows} rows">in ${rows} row${rows === 1 ? '' : 's'}</span>` : ''}</span>
-        <label class="selall" data-action="select-group" data-group="${esc(g.id)}"><span>Select all</span><span class="cb ${gAll ? 'on' : gAny ? 'mixed' : ''} ${pick.length ? '' : 'disabled'}"></span></label></div>
+        <label class="selall" data-action="select-group" data-group="${esc(g.id)}"${pick.length ? '' : ` title="Nothing here can be ticked now${gBlocked ? ': Steam is running' : ''}"`}><span>Select all</span><span class="cb ${gAll ? 'on' : gAny ? 'mixed' : ''} ${pick.length ? '' : 'disabled'}"></span></label></div>
         <div class="card" data-group="${esc(g.id)}">`;
       if (gBlocked) {
         out += `<div class="banner red"><span class="risk red"></span><span>Steam is running. Quit Steam before applying Flatpak runtime updates, or game launches break until Steam restarts.</span>
@@ -1241,11 +1247,11 @@
     if (ewLocal(it)) return true;      // 2026-12-29: your own script, firmware included
     return !!it && it.button !== 'Clean up' && !ewHeld(it) && it.status === 'ok' && (it.action === 'update' || it.action === 'ha_install');
   }
+  function ewShaker() { return [...state.selected].map(id => state.shakes[id]).find(Boolean); }
   function ewTickTitle(it) {
     if (state.ewTicked.has(it.id)) return 'Leave it out of Update now';
     // 2026-12-30: on a day the system update restarts what the others are reached over, they come after it
-    const shaker = [...state.selected].map(id => state.shakes[id]).find(Boolean);
-    const beside = shaker ? `after the system updates, because they replace ${shaker}` : 'at the same time as the system updates';
+    const shaker = ewShaker(), beside = shaker ? `after the system updates, because they replace ${shaker}` : 'at the same time as the system updates';
     const when = ewCore(it) ? 'runs last and restarts Home Assistant: automations pause for a few minutes'
       : ewLocal(it) ? 'after everything else' : ewMachine(it) || it.source === 'ha' ? beside : 'after the system updates';
     return `Include in Update now (${when}): ${ewPasswordTitle(it)}${ewDoes(it, true)}`;
@@ -1637,7 +1643,7 @@
     // 2026-12-27 r: the row shows one short sentence (`reason`); everything the collector knows is `detail`, here
     let h = `<div class="ew-mach">${it.detail || it.reason ? `<p class="${it.risk === 'red' ? 'bad' : ''}"><span class="lbl">Why</span>${esc(it.detail || it.reason)}</p>` : ''}`;
     // a problem comes first, so the row's one button is Fix it: the row's own verb is still here
-    if (mgKind(it, true) === 'fix' && it.action && !ewHeld(it)) h += `<p><button class="btn small mg-anyway" data-action="ew-update" data-id="${esc(it.id)}"${ewBusy() || mgWorking(it) ? ' disabled' : ''}>${esc(mgVerb(it))} anyway</button></p>`;
+    if (mgKind(it, true) === 'fix' && it.action && !ewHeld(it)) h += `<p><button class="btn small mg-anyway" data-action="ew-update" data-id="${esc(it.id)}"${ewBusy() || mgWorking(it) ? ' disabled title="Another update is running"' : ''}>${esc(mgVerb(it))} anyway</button></p>`;
     if (it.as_of) h += `<p class="small">${esc(it.machine_label || 'This machine')} did not answer at the last check. This is what it had at ${esc(ewWhen(it.as_of))}.</p>`;
     const ms = Array.isArray(it.members) ? it.members : [];
     const rm = ewRemovables(it);      // one: the row itself has its Remove, so the list has no second one
@@ -1814,7 +1820,7 @@
   }
   function mgButton(it) {
     const r = mgRun(it), running = !!r && r.phase === 'running', kind = mgKind(it, true), where = it.machine_label || 'that machine';
-    const off = running ? ' disabled' : mgWorking(it) ? ` disabled title="Rivet is working on ${esc(where)}"` : ewBusy() ? ' disabled title="Another update is running"' : '';
+    const off = running ? ' disabled title="It is running now"' : mgWorking(it) ? ` disabled title="Rivet is working on ${esc(where)}"` : ewBusy() ? ' disabled title="Another update is running"' : '';
     const pwTitle = `Asks for the password of ${where}, in a box. Used for this one run, not saved.`;
     if (kind === 'password') {
       const verb = r.kind === 'remove' && r.pkg ? 'Remove' : r.kind === 'fix' ? 'Fix it' : mgVerb(it);
@@ -1864,7 +1870,7 @@
     const key = ewPkgKey(p), r = mgPkgRun(it, key), where = it.machine_label || 'that machine';
     const mine = !!r && r.phase === 'running', done = !!r && r.phase === 'done', asks = done && !!r.password;
     const keeping = state.mgKeeping === it.machine + '|' + key;
-    const off = mine || keeping ? ' disabled' : mgWorking(it) ? ` disabled title="Rivet is working on ${esc(where)}"` : ewBusy() ? ' disabled title="Another update is running"' : '';
+    const off = mine || keeping ? ' disabled title="It is being done now"' : mgWorking(it) ? ` disabled title="Rivet is working on ${esc(where)}"` : ewBusy() ? ' disabled title="Another update is running"' : '';
     const say = mine ? esc(r.msg || 'Removing…') : keeping ? 'Keeping it…' : done && !asks && !r.ok && !/^(refused|skipped)$/.test(r.result || '') ? esc(r.summary || 'It could not be removed.')
       : 'Homebrew no longer offers it. Once removed it cannot be installed again.';
     const btn = asks ? `<button class="btn small mg-rm ew-password" data-action="ew-password" data-id="${esc(it.id)}"${off || ` title="Asks for the password of ${esc(where)}, in a box. Used for this one run, not saved."`}>${svgKey}Remove ${esc(p.name)}…</button>`
@@ -1933,7 +1939,7 @@
   }
   // The one consent, asked once per machine that Rivet may update ("apply": true) and never answered
   function mgConsent(m) {
-    const label = m.label || 'this machine', wait = state.mgRoutine === m.id ? ' disabled' : '';
+    const label = m.label || 'this machine', wait = state.mgRoutine === m.id ? ' disabled title="Writing down your answer"' : '';
     return `<div class="mg-ask" data-machine="${esc(m.id)}"><p class="q">Let Rivet do the routine things on ${esc(label)} by itself?<span class="why">Green updates, leftovers nothing uses, and its own fix steps after an update. It still asks before anything yellow, anything that cannot be undone, and any password.</span></p>
       <span class="act"><button class="mg-quiet" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="0"${wait}>Keep asking me</button><button class="btn small primary" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="1"${wait}>Yes, do it</button></span></div>`;
   }
@@ -2041,7 +2047,7 @@
         ${pulls && pulls < rows.length ? `<p class="confirm-text fine">A pull restarts nothing: each row says what to restart afterwards.</p>` : ''}
         ${ha ? `<p class="confirm-text fine">Home Assistant takes a backup first where the add-on supports it.</p>` : ''}
         <div class="confirm-actions"><button class="btn" data-action="ew-bulk-cancel">Not now</button>
-          <button class="btn primary" data-action="ew-bulk-go"${picked.length ? '' : ' disabled'}>Update ${picked.length}</button></div></div>
+          <button class="btn primary" data-action="ew-bulk-go"${picked.length ? '' : ' disabled title="Nothing is ticked"'}>Update ${picked.length}</button></div></div>
     </div></div>`;
   }
 
@@ -2600,26 +2606,26 @@
       : kmodBad ? `${restartBtns}${fixBtn('primary')}`
       : reboot ? restartBtns + (warned ? fixBtn('') : '')
       : `<button class="btn primary" data-action="restart-later"${held}>Done</button>${warned ? fixBtn('') : ''}`;
+    const rows = a.then || [], left = rows.some(id => (a.held || []).includes(id) || !(state.ewRuns[id] || {}).ok);    // a ticked row failed or did not run: not "All done"
+    // 2026-12-30: under 50 rows nobody finds Restart now; a long list comes after the buttons
+    const buttons = `${waits ? `<p class="then-note" role="status">${esc(waits)}</p>` : ''}<div class="actions">${actions}</div>`, long = rows.length > 6;
     const tone = failed || kmodBad ? 'bad' : warned ? 'warn' : '';
     const title = failed ? (someLanded ? 'Some updates failed' : 'Update failed')
       : kmodBad ? 'Applied — do not reboot yet'
       : warned ? 'Updated, with a warning' : rel ? `Ready for Fedora ${esc(rel.version)}` : hold || left ? 'System updates are done' : 'All done';
     return `<div class="hero result ${tone}"><div class="inner">
       <div class="ring ${tone}">${failed ? '!' : kmodBad ? '⚠' : warned ? '!' : '✓'}</div>
-    const rows = a.then || [], left = rows.some(id => (a.held || []).includes(id) || !(state.ewRuns[id] || {}).ok);    // a ticked row failed or did not run: not "All done"
-    // 2026-12-30: under 50 rows nobody finds Restart now; a long list comes after the buttons
-    const buttons = `${waits ? `<p class="then-note" role="status">${esc(waits)}</p>` : ''}<div class="actions">${actions}</div>`, long = rows.length > 6;
       <h1>${title}</h1>
       <p class="cause">${esc(cause)}</p>
       ${counts ? `<div class="tally">${esc(counts)}</div>` : ''}
       ${missing ? `<div class="missing">${esc(missing)}</div>` : ''}
       ${rb ? `<div class="rebootline ${rbCls}">${esc(rb)}</div>` : ''}
+      ${long ? buttons : ''}
       ${renderThen(a)}
       ${long ? '' : buttons}
       ${failed || warned || a.details ? details : ''}
     </div></div>`;
   }
-      ${long ? buttons : ''}
 
   // The Other-software rows ticked for Update now, under the system update's steps and on its result screen:
   // the same rows as in the list, a card per place that works by itself (2026-12-30), each with its own
@@ -2633,15 +2639,15 @@
     const heldLine = (more ? `<div class="then-held then-later">${esc(more)}</div>` : '') + (held.length ? `<div class="then-held">${esc(`The ${plural(held.length, 'ticked Other software update')} ${held.length === ids.length ? '' : 'of this PC '}did not run because the system update failed. ${held.length === 1 ? 'It is' : 'They are'} still ticked.`)}</div>` : '');
     const cards = lanes.map(l => ({ l, rows: l.ids.filter(id => !held.includes(id)).map(id => (a.thenRows || {})[id] || ewItemById(id)).filter(Boolean) })).filter(c => c.rows.length);
     if (!cards.length) return heldLine;
+    // a long list, when all is over: what failed first, or nobody finds it
+    const bad = (it) => { const r = state.ewRuns[it.id]; return r && r.phase === 'done' && !r.ok ? 0 : 1; };
+    if (a.thenState !== 'running') cards.forEach(c => { if (c.rows.length > 6) c.rows.sort((x, y) => bad(x) - bad(y)); });
     const many = cards.length > 1, n = cards.reduce((x, c) => x + c.rows.length, 0), going = a.thenState === 'running';
     const restarts = (l) => l.kind === 'ha' && state.ewHaRestart ? `<span class="ew-bulk-run"><span class="spin"></span><span>${esc(state.ewHaRestart.msg || 'Restarting Home Assistant…')}</span></span>` : '';
     const state1 = (l) => going && b ? restarts(l) || (ewLaneBusy(l) ? ewLaneRun(l, !many) : l.over ? sum(l.ids) : '') : sum(l.ids);
     const sum = (xs) => `<span class="then-sum">${esc(ewTally(xs.filter(id => !held.includes(id))).join(' · '))}</span>`;
     const title = (l) => l.kind === 'local' ? 'Your own scripts' : l.label;
     const head = !many ? state1(cards[0].l) : going ? `<span class="ew-bulk-run">${b && b.stopping ? 'Stopping' : ewStopButton()}</span>` : sum(ids);
-    // a long list, when all is over: what failed first, or nobody finds it
-    const bad = (it) => { const r = state.ewRuns[it.id]; return r && r.phase === 'done' && !r.ok ? 0 : 1; };
-    if (a.thenState !== 'running') cards.forEach(c => { if (c.rows.length > 6) c.rows.sort((x, y) => bad(x) - bad(y)); });
     return `<div class="ew-then">
       <div class="ew-sub"><span class="ew-sub-t">Other software<span class="n">${n}</span></span>${head}</div>
       ${cards.map(({ l, rows }) => { const m = l.kind === 'machine';
@@ -2948,8 +2954,9 @@
     },
     'restart-cancel': () => { send({ cmd: 'restartCancel' }); },
     'quit-steam': () => { toast('Asking Steam to quit…', true, 4000); send({ cmd: 'quitSteam' }); },
-    'select-safe': () => { state.menuOpen = false; if (state.view === 'updates') selectSafe(); },
-    'select-security': () => { state.menuOpen = false; if (state.view === 'updates' && securityCount()) selectSecurity(); },
+    // 2026-12-30: with that selection on screen already, a click changed nothing and said nothing
+    'select-safe': () => { state.menuOpen = false; if (state.view === 'updates') selected(selectSafe, 'The safe ones are already selected.'); },
+    'select-security': () => { state.menuOpen = false; if (state.view === 'updates' && securityCount()) selected(selectSecurity, 'The security updates are already selected, and nothing else.'); },
     'select-all-global': () => {
       const pool = allItems().filter(sweepable);
       const on = pool.length && pool.every(it => state.selected.has(it.id));

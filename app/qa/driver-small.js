@@ -22,6 +22,7 @@
     const after = [BREW, SAMBA].map(title);
     check(after.every(t => t === 'after the system updates, because they replace tailscale'), 'with tailscale ticked: ' + after.join(' | '));
     [BREW, SAMBA].forEach(id => tick(id).click());
+    check(/because they replace tailscale$/.test(q('[data-action="update-now"]').title), 'and Update now: ' + q('[data-action="update-now"]').title);
     q('[data-action="update-now"]').click();
     await until(() => st().apply && st().apply.steps.length && st().run && st().run.phase === 'running', 'it runs');
     // a download whose last word was a percentage: the fake's own ok comes first, so that the next step is what ends it

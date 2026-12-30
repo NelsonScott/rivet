@@ -1713,6 +1713,9 @@ class Bridge:
         if self.busy:                    # something was started while the question was on screen
             self.push_error(self.BUSY_MSG)
             return
+        if os.environ.get("RIVET_QA_JS"):        # a test drives the page: the system bus in its shell is the real one
+            log("qa: this is where the computer would restart")
+            return
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
             bus.call_sync(
@@ -3392,6 +3395,14 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
             msg = json.loads(raw)
         except ValueError:
             msg = {}
+        if msg.get("cmd") == "qaDeaf" and os.environ.get("RIVET_QA_JS"):
+            # QA only: from here on what the page asks for is written down and nothing of it happens (every button is pressed)
+            self._qa_deaf = msg.get("on") is True
+            log("qa: %s" % ("deaf" if self._qa_deaf else "listening again"))
+            return
+        if getattr(self, "_qa_deaf", False) and not str(msg.get("cmd")).startswith("qa"):
+            log("qa: heard %s" % str(raw)[:200])
+            return
         if HAVE_ADW and msg.get("cmd") == "setSetting" and msg.get("key") == "theme":
             self._apply_adw_scheme(msg.get("value"))
         if msg.get("cmd") == "setSetting" and msg.get("key") == "type_size" and msg.get("value") in TYPE_ZOOM:
