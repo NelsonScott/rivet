@@ -31,7 +31,7 @@
   const feet = () => [...grp().querySelectorAll('.foot')].map(f => f.textContent.replace(/\s+/g, ' ').trim()).join(' | ');
   const whole = () => { const bw = [...new Set([...grp().querySelectorAll('.mg-row .ew-btn')].map(e => Math.round(e.getBoundingClientRect().width)))];
     check(bw.length <= 1 && [...grp().querySelectorAll('.mg-row .ew-btn .btn')].every(b => b.scrollWidth <= b.clientWidth + 1), 'one button column, no label cut off (' + bw + ')');
-    check(!grp().querySelector('.badge, .cb, .ew-manual, .ew-run'), 'no word tag, tick box or banner'); };
+    check(!grp().querySelector('.badge, .ew-manual, .ew-run'), 'no word tag or banner'); };
 
   // --- Command Line Tools: no restart
   until(() => row(CLT) && row(MACOS), 'the list is up');
@@ -42,6 +42,8 @@
     check(btn(MACOS) && btn(MACOS).textContent === 'Install and restart…' && !!btn(MACOS).querySelector('.ic-key') && one(MACOS).length === 1, 'macOS: Install and restart, with the key');
     check(!/password/i.test(row(CLT).innerText + row(MACOS).innerText), 'neither row talks about passwords');
     whole();
+    check(!!row(CLT).querySelector('.cb') && !row(MACOS).querySelector('.cb') && !!row(MACOS).querySelector('.cb-slot'), 'Command Line Tools can be ticked; macOS itself (it restarts the Mac) cannot');
+    check(row(CLT).querySelector('.name').getBoundingClientRect().left === row(MACOS).querySelector('.name').getBoundingClientRect().left, 'their names line up');
     show(CLT);
   }, 4);
   both(shot, 'apple-rows');

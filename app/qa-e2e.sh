@@ -341,7 +341,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   if [ "$SC" = other-machines-password ]; then
     # 2026-12-27 h: a step that needs the other machine's password. The driver types into the native box
     # (qaPassword); the REAL rivet-apply gets it on stdin and hands it to fixtures/fake_ssh.py.
-    DRIVER=$HERE/qa/driver-password.js; LIMIT=100; APPLY_SC=machines-password; ENVX="FAKE_SSH_PASSWORD=qa-c4nary-pw"
+    DRIVER=$HERE/qa/driver-password.js; LIMIT=120; APPLY_SC=machines-password; ENVX="FAKE_SSH_PASSWORD=qa-c4nary-pw"
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-password \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi

@@ -149,7 +149,7 @@ def machine_password(rows, core, mapt):
           "checked once, then the run gets it on stdin, never as an argument (%s)" % calls())
     check(Box.made[0].spec["label"] == "MacBook" and Box.made[0].spec["names"] == ["maccy"] and Box.made[0].closed == 1 and not b._asking,
           "the box knew what it asks for and is closed")
-    check(canary not in repr(vars(b)), "the bridge keeps nothing of it after the run")
+    check(canary not in repr(vars(b)) and b._pw is None, "the bridge keeps nothing of it after the run")
     everything += out
 
     # 2026-12-27 k: a macOS install runs for half an hour or more; closing the app would cut it off
@@ -235,17 +235,53 @@ def machine_password(rows, core, mapt):
           "wrong twice: the Remove is not started again (%s)" % calls())
     everything += out
 
-    # 2026-12-27 r: machine rows left "Update now". A ticked batch never asks, never opens an ssh session
+    # Update now with ticked rows (2026-12-29, back from h): asked once per machine, up front; Skip leaves out only what needs it
     local = next(r for r in rows if r["id"] == "npm:a")
-    b, out = fresh([RIGHT], [local, mpw, mixed])
-    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [mpw["id"], local["id"], mixed["id"]]}))
-    wait_for(lambda: any(m["event"].get("step") == "batch" for m in out if m.get("type") == "other") and not b.applying, 8000)
-    bt = next(m["event"]["batch"] for m in out if m.get("type") == "other" and m["event"].get("step") == "batch")
-    check(Box.made == [] and calls() == ["--other-update npm:a"] and bt["refused"] == [mpw["id"], mixed["id"]],
-          "ticked for Update now: the local row runs, machine rows are refused and nobody is asked (%s)" % bt)
+    second = dict(mpw, id="machine:laptop:su-clt", name="Command Line Tools")
+    macos = dict(mpw, id="machine:mini:su-macos", machine="mini", machine_label="Mac mini", action="restart_update")
+    batch = lambda out: next((m["event"]["batch"] for m in out if m.get("type") == "other" and m["event"].get("step") == "batch"), None)
+    b, out = fresh([RIGHT, ("cancel", None)], [local, core, mpw, second, mixed, macos])
+    ids = [local["id"], mpw["id"], second["id"], mixed["id"]]
+    b.handle(json.dumps({"cmd": "machinePassword", "ids": ids + [macos["id"]]}))
+    wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
+    check([x.spec["label"] for x in Box.made] == ["MacBook", "NAS"] and all(x.spec["batch"] and not x.spec["rest"] for x in Box.made)
+          and Box.made[0].spec["names"] == ["maccy", "maccy"], "one box per machine, before anything runs, and none for macOS itself, which is never ticked")
+    check([m for m in out if m.get("type") == "password"] == [{"type": "password", "ids": ids + [macos["id"]]}], "the page only hears that the asking is over")
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": ids}))
+    wait_for(lambda: batch(out) and not b.applying, 8000)
+    check(calls()[1:] == ["--other-update npm:a", "--other-update machine:laptop:brew --password-stdin right",
+                          "--other-update machine:laptop:su-clt --password-stdin right", "--other-update machine:nas:apt"],
+          "the local row, both MacBook rows with the password, the NAS row without it: no second question (%s)" % calls())
+    check(len(Box.made) == 2 and b._pw is None and canary not in repr(vars(b)), "forgotten when the run is over")
+    everything += out
+    b, out = fresh([("cancel", None)], [local, mpw])
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [mpw["id"], local["id"]]}))
+    wait_for(lambda: batch(out) and not b.applying, 8000)
+    bt = batch(out)
+    check(calls() == ["--other-update npm:a"] and bt["skipped"] == [mpw["id"]] and bt["ran"] == [local["id"]],
+          "skipped: only that row is left out, the rest runs (%s)" % bt)
+    b, out = fresh([WRONG, WRONG], [local, mpw])
+    b.handle(json.dumps({"cmd": "machinePassword", "ids": [mpw["id"], local["id"]]}))
+    wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [mpw["id"], local["id"]]}))
+    wait_for(lambda: batch(out) and not b.applying, 8000)
+    said = next(e["summary"] for e in dones(out) if e["other_id"] == mpw["id"])
+    check(calls()[-1] == "--other-update npm:a" and batch(out)["skipped"] == [mpw["id"]] and not said.startswith("Skipped")
+          and not any(m.get("type") == "error" for m in out), "wrong twice: that row says so itself (%s), the rest runs, no error screen" % said)
+    everything += out
+    b, out = fresh([RIGHT], [mpw])
     b.handle(json.dumps({"cmd": "machinePassword", "ids": [mpw["id"]]}))
-    check(Box.made == [] and not hasattr(b, "cmd_machinePassword") and not hasattr(b, "_pw"),
-          "the command that asked before Update now is gone, and nothing typed is kept anywhere")
+    wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
+    del restarts[:]
+    b.on_restart_app = lambda: restarts.append(1)
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    wait_for(lambda: restarts, 150)
+    check(not b._asking and not b.busy and refused(out) == HELD and restarts == [],
+          "Restart Rivet is refused while a typed password waits for its run (%s)" % refused(out))
+    check(b._pw == {"laptop": canary} and b._pw_tick() is False and b._pw is None, "typed, and then no run came: forgotten by the clock")
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    wait_for(lambda: restarts, 1000)
+    check(restarts == [1], "and then Rivet can restart")
     b, out = fresh([RIGHT], [local, mpw])
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [mpw["id"], local["id"]]}))
     wait_for(lambda: any(m["event"].get("step") == "batch" for m in out if m.get("type") == "other") and not b.applying, 8000)
@@ -1226,7 +1262,7 @@ def run():
           "the row's confirmation becomes --confirmed, nothing else does (%s)" % calls)
 
     # ------------------------------------- Other machines (2026-12-27 b)
-    print("\nother machines: never ticked, never in the safe set (2026-12-27 r: each row has its own button):")
+    print("\nother machines: tickable (2026-12-29), never in the safe set, after the local rows and before HA core:")
     mbrew = {"id": "machine:laptop:brew", "source": "machine", "name": "Homebrew", "machine": "laptop", "status": "ok",
              "severity": "patch", "action": "update", "confirm": True, "warning": None}
     mapt = dict(mbrew, id="machine:nas:apt", name="apt packages", machine="nas", confirm=False)
@@ -1237,7 +1273,8 @@ def run():
     mts = dict(mbrew, id="machine:laptop:tailscale", name="Tailscale", action="turn_on", confirm=False)   # 2026-12-27 f
     check(not U.Bridge.other_tickable(mts) and not U.Bridge.other_safe(mts),
           "Tailscale's \"Turn on\" is a setting: never ticked, never in the safe set")
-    check(not U.Bridge.other_tickable(mbrew) and not U.Bridge.other_tickable(mapt), "a machine row with Update cannot be ticked")
+    check(U.Bridge.other_tickable(mbrew) and U.Bridge.other_tickable(mapt), "a machine row with Update can be ticked, a yellow one too")
+    check(not U.Bridge.other_tickable(dict(mbrew, button="Clean up")), "a row that only removes leftovers (Clean up) cannot")
     check(not any(U.Bridge.other_safe(r) for r in (mbrew, mapt, mcopy, mmac)),
           "no machine row is ever in the safe set, not even a patch that needs no confirmation")
     check(not U.Bridge.other_tickable(mcopy) and not U.Bridge.other_tickable(mmac),
@@ -1250,10 +1287,11 @@ def run():
                          "ids": [core["id"], mbrew["id"], "npm:a", mapt["id"], mcopy["id"], mmac["id"], mts["id"]]}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
-    check(calls == ["--other-update npm:a", "--other-update %s --confirmed" % core["id"]],
-          "ticked: the local row, then core last; nothing on another machine (%s)" % calls)
+    check(calls == ["--other-update npm:a", "--other-update machine:laptop:brew --confirmed",
+                    "--other-update machine:nas:apt", "--other-update %s --confirmed" % core["id"]],
+          "ticked: the local row, then the machines one at a time (the one that asks with --confirmed), core last (%s)" % calls)
     refused = [e["other_id"] for e in oevs() if e.get("step") == "done" and e["other"]["result"] == "refused"]
-    check(refused == [mbrew["id"], mapt["id"], mcopy["id"], mmac["id"], mts["id"]], "every machine row in a ticked batch is refused, never run (%s)" % refused)
+    check(refused == [mcopy["id"], mmac["id"], mts["id"]], "a Copy row, macOS and the Tailscale setting are refused, never run (%s)" % refused)
     out.clear()
     open(os.path.join(TMP, "other-calls.log"), "w").close()
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [mapt["id"], mbrew["id"], "npm:a"]}))

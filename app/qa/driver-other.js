@@ -88,9 +88,9 @@
     const ms = (doc.elsewhere && doc.elsewhere.machines) || [];
     check(mach.filter(g => g !== 'm:').join(',') === ms.map(m => 'm:' + m.id).join(','), 'one group per machine, in the order of machines.json (' + mach + ')');
     check(qa('.ew-group:not(.machine) .ew-sub-t').filter(h => h.closest('.ew-group').dataset.group !== 'm:').every(h => /^(This PC|Home Assistant|Containers)\d+$/.test(txt('.ew-sub-t', h.parentNode))), 'each group has its sub-heading with a count');
-    // the redesign (2026-12-27 r): a machine's rows are a dot, a name, one sentence and one button; no tag, no tick box, no count
+    // the redesign (2026-12-27 r): a machine's rows are a dot, a name, one sentence and one button; no tag, no count
     check(qa('.ew-group.machine').every(g => !!txt('.ew-sub-t', g) && !/\d+$/.test(txt('.ew-sub-t', g)) && !g.querySelector('.ew-mnote') && !!g.querySelector('.ew-card').children.length), 'each machine has its name (no count) and a card that is never empty');
-    check(qa('.ew-group.machine .badge, .ew-group.machine .cb, .ew-group.machine .ew-manual, .ew-group.machine .ew-run, .ew-group.machine .src').length === 0, 'no word tag, tick box, "needs you" label or result banner in a machine group');
+    check(qa('.ew-group.machine .badge, .ew-group.machine .ew-manual, .ew-group.machine .ew-run, .ew-group.machine .src').length === 0, 'no word tag, "needs you" label or result banner in a machine group');
     check(qa('.mg-row').every(r => r.querySelectorAll('.lead').length === 1 && r.querySelectorAll('.ew-btn .btn').length <= 1 && r.querySelectorAll('.ew-hint').length <= 1), 'a machine row: one dot, at most one sentence, at most one button');
     const bw = [...new Set(qa('.mg-row .ew-btn').map(e => Math.round(e.getBoundingClientRect().width) + '@' + Math.round(e.getBoundingClientRect().left)))];
     check(bw.length <= 1, 'the machine buttons are one column of one width (' + bw + ')');
@@ -109,9 +109,13 @@
     check(qa('.ew-row:not(.mg-row)').every(r => r.querySelectorAll('.badge').length === (r.dataset.status === 'rebuilt' ? 0 : 1)), 'every such row carries exactly one badge (a rebuilt image none)');
     // 2026-11-10: a checkbox on exactly the rows with Update / Install in HA (never Open, Copy,
     // a runbook, HA OS / firmware), none ticked by default
-    const tickable = (r) => !r.classList.contains('mg-row') && r.dataset.status === 'ok' && /^(update|ha_install)$/.test(r.dataset.act) && !/home_assistant_operating_system|firmware/.test(r.dataset.id) && !r.querySelector('.ew-manual');
+    // 2026-12-29: on another machine too, except a row on hold (its button is off) and Clean up; left of the dot
+    const held = (r) => r.classList.contains('mg-row') && (/^Not now: /.test(txt('.ew-hint', r)) || txt('.ew-btn .btn', r) === 'Clean up');
+    const tickable = (r) => !held(r) && r.dataset.status === 'ok' && /^(update|ha_install)$/.test(r.dataset.act) && !/home_assistant_operating_system|firmware/.test(r.dataset.id) && !r.querySelector('.ew-manual');
     check(qa('.ew-row').every(r => !!r.querySelector('.cb[data-action="ew-tick"]') === tickable(r)), 'a checkbox on every Update / Install in HA row and on no other row');
     check(qa('.ew-row .cb.on').length === 0 && !st().ewTicked.size, 'no Other-software row starts ticked');
+    const anyTick = !!q('.mg-row .cb');
+    check(qa('.mg-row').every(r => /^(cb|cb-slot)( |$)/.test(r.firstElementChild.className) === anyTick), anyTick ? 'machine rows: a checkbox or its empty slot left of every dot' : 'no machine row can be ticked: no checkbox column');
     check(qa('.ew-row').every(r => !r.querySelector('.ew-what, .ew-used')), 'what it is / used by are not in the collapsed rows');
     check(qa('.ew-row:not(.mg-row)').every(r => r.querySelectorAll('.ew-hint').length <= 1 && (!r.querySelector('.ew-hint') || r.querySelector('.ew-hint').scrollHeight <= 22)), 'at most one hint per row, one line high');
     for (const g of qa('.ew-group')) {
@@ -561,10 +565,11 @@
   if (SC === 'other-machines-apply') {
     const grp = (id) => q(`.ew-group[data-group="m:${id}"]`);
     const BREW = 'machine:laptop:brew', TS = 'machine:laptop:tailscale', MACOS = 'machine:laptop:su-macos', APT = 'machine:nas:apt';
+    const cb = (id) => row(id).querySelector('.cb[data-action="ew-tick"]');
     const HELD = 'Not now: this PC reported a problem, and NAS is set to be left alone until that is cleared';
     const conf = (id) => q(`.ew-machine-confirm[data-id="${id}"]`);
     const upd = (id) => row(id).querySelector('[data-action="ew-update"]');
-    // the redesign (2026-12-27 r): no tick box, no banner; the outcome is the row's own sentence
+    // the redesign (2026-12-27 r): no banner; the outcome is the row's own sentence
     const hint = (id) => txt('.ew-hint', row(id)), run = (id) => st().ewRuns[id], foot = (id, kind) => txt('.foot.' + kind + ' p', grp(id));
     const dot = (id) => ((row(id).querySelector('.lead .risk') || {}).dataset || {}).risk || (row(id).querySelector('.lead .spin') ? 'spin' : row(id).querySelector('.lead.ok') ? 'tick' : '');
     const both = (name) => { then(() => shot(name + '-' + theme()), 8); toggleTheme(); then(() => shot(name + '-' + theme()), 8); toggleTheme(); };
@@ -576,7 +581,8 @@
       // the switch is on for the Mac: its one button is the verb
       check(btnText(BREW) === 'Update' && !upd(BREW).querySelector('.ic-key') && dot(BREW) === 'yellow', 'MacBook has "apply": Homebrew says Update (no key: nothing asks for a password), yellow dot');
       check(hint(BREW) === 'ffmpeg jumps from 7 to 9. The other 8 are routine.', 'its one sentence (' + hint(BREW) + ')');
-      check(qa('.ew-group.machine .cb').length === 0 && !st().ewTicked.size, 'no machine row can be ticked for Update now');
+      check(qa('.ew-group.machine .cb').map(c => c.dataset.id).join() === BREW + ',machine:laptop:su-command-line-tools-for-xcode', 'a checkbox on Homebrew and Command Line Tools: macOS restarts the Mac, the NAS is on hold, the rest has nothing to run (' + qa('.ew-group.machine .cb').map(c => c.dataset.id) + ')');
+      check(/^Include in Update now \(after the system updates\): laptop \$ brew upgrade -- ffmpeg/.test(cb(BREW).title), 'its title says what the tick will run');
       // Tailscale (2026-12-27 f) and macOS install themselves: no row, one quiet line
       // k: macOS itself has a button now (Install and restart, driver-apple.js), so it is a row
       check(!row(TS) && txt('.ew-btn .btn', row(MACOS)) === 'Install and restart…' && /^Looks after itself: /.test(foot('laptop', 'self')), 'Tailscale is not a row; macOS has "Install and restart" (' + foot('laptop', 'self') + ')');
@@ -591,7 +597,19 @@
       scrollTo(grp('laptop'), 70);
     }, 4);
     both('machines-apply');
-    // Homebrew is yellow (a major jump): Update asks first, with the exact remote commands
+    // 2026-12-29: the tick is the consent, a yellow row asks nothing; a second click unticks
+    then(() => { st().selected.clear(); cb(BREW).click(); }, 3);
+    then(() => {
+      check(st().ewTicked.has(BREW) && cb(BREW).classList.contains('on') && !q('.ew-confirm'), 'one click ticks a yellow row, no panel');
+      check(txt('[data-action="update-now"] .count') === '1', 'Update now counts it');
+      ['select-safe', 'select-security'].forEach(a => { const e = q(`[data-action="${a}"]`); if (e) e.click(); });
+      check([...st().ewTicked].join() === BREW, 'Safe only / Security only leave it alone');
+      st().selected.clear();
+    }, 3);
+    both('machines-apply-ticked');
+    then(() => cb(BREW).click(), 3);
+    then(() => check(!st().ewTicked.size && !cb(BREW).classList.contains('on') && !q('.ew-confirm'), 'a second click unticks it'), 1);
+    // Homebrew is yellow (a major jump): its own Update button asks first, with the exact remote commands
     then(() => upd(BREW).click(), 3);
     then(() => {
       const c = conf(BREW);
@@ -601,7 +619,7 @@
       check(/1 major jump among the ones you installed \(ffmpeg 7 → 9\)/.test(txt('.warn', c)), 'it gives the whole reason the row is yellow (the long text)');
       check(c.querySelector('.cmd').textContent === 'MacBook $ brew upgrade -- ffmpeg gh jq ripgrep aom x265 libpng openssl@3\nMacBook $ brew upgrade --cask -- maccy' && /^laptop \$ brew upgrade -- ffmpeg/.test(c.querySelector('.cmd').title), 'the exact remote commands, the packages by name; the ssh alias is in the tooltip');
       check(/checks that the services Homebrew runs are still up/.test(c.innerText) && /repairs nothing/.test(c.innerText), 'it says what is checked afterwards');
-      check([...c.querySelectorAll('.btns .btn')].map(b => b.textContent).join(',') === 'Cancel,Update', 'Cancel and Update, no "Tick for Update now"');
+      check([...c.querySelectorAll('.btns .btn')].map(b => b.textContent).join(',') === 'Cancel,Update', 'Cancel and Update');
       scrollTo(row(BREW), 70);
     }, 3);
     both('machines-apply-confirm');
@@ -626,6 +644,7 @@
     then(() => { lister().scrollTop = 0; q('.health-banner [data-action="health-fix"]').click(); }, 1);
     until(() => !q('.health-banner') && row(APT) && upd(APT), 'the problem is fixed and the NAS row offers Update', () => {
       check(!hint(APT).includes(HELD), 'the hold is gone: Update, its own sentence (' + hint(APT) + ')');
+      check(!!cb(APT), 'and its checkbox is there');
       upd(APT).click();
     });
     until(() => run(APT) && run(APT).phase === 'done', 'the apt run ends (no core package: it did not ask)', () => {
@@ -1278,18 +1297,25 @@
     }, 2);
     then(() => shot(SC + '-details-' + theme()), 8);
     then(() => row(CORE).click(), 2);
-    // ticking core asks first too
+    // 2026-12-29: ticking core just ticks it (the tick is the consent), a second click unticks
     then(() => row(CORE).querySelector('.cb[data-action="ew-tick"]').click(), 2);
     then(() => {
-      const c = q(`.ew-confirm[data-id="${CORE}"]`);
-      check(!!c && !st().ewTicked.has(CORE) && txt('[data-action="ew-tick-go"]', c) === 'Tick for Update now', 'ticking core opens its confirmation first');
-      c.querySelector('[data-action="ew-tick-go"]').click();
+      const c = row(CORE).querySelector('.cb[data-action="ew-tick"]');
+      check(st().ewTicked.has(CORE) && c.classList.contains('on') && !q('.ew-confirm'), 'one click ticks core for Update now, no panel');
+      scrollTo(grp(), 20);
     }, 2);
+    then(() => shot(SC + '-ticked-' + theme()), 8);
+    toggleTheme();
+    then(() => shot(SC + '-ticked-' + theme()), 8);
+    toggleTheme();
     then(() => {
-      check(st().ewTicked.has(CORE) && !q('.ew-confirm'), 'confirmed: ticked for Update now');
       row(CORE).querySelector('.cb[data-action="ew-tick"]').click();
     }, 2);
-    then(() => check(!st().ewTicked.has(CORE), 'unticking needs no confirmation'), 1);
+    then(() => {
+      const c = row(CORE).querySelector('.cb[data-action="ew-tick"]');
+      check(!st().ewTicked.has(CORE) && !q('.ew-confirm'), 'a second click unticks it');
+      check(/runs last and restarts Home Assistant/.test(c.title), 'the checkbox title says what the tick will do');
+    }, 1);
     // Install in HA -> the confirmation (nothing runs) -> Cancel -> again -> Install and restart
     then(() => row(CORE).querySelector('[data-action="ew-update"]').click(), 2);
     then(() => {
