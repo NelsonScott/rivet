@@ -146,17 +146,60 @@ class Interrupt:
     "interrupted"` atomically with the previous groups, and leaves through os._exit with
     128+signal (143 for SIGTERM): the worker threads may be blocked in a child wait, and a
     SystemExit would hang on the executor's shutdown. Disarmed once the final document
-    is on disk, so a late signal can no longer replace a good result."""
+    is on disk, so a late signal can no longer replace a good result.
+
+    The kernel may hand a signal for the process to ANY of its threads. Python then only notes
+    it, and this handler runs when the MAIN thread next executes Python code. While the main
+    thread waits for a worker (`future.result()`) that is when the worker is done: a collector
+    told to stop sat out a hung dnf5, up to its 180 s (2026-12-30: 3 stopped collectors in 100
+    under load). So `install` also starts a thread on the wake-up pipe, which gets a byte
+    whichever thread took the signal, and that thread passes the signal on to the main thread:
+    that interrupts the wait, and the handler runs where it always ran. It passes it on AGAIN
+    every 50 ms until the handler has started: a signal that lands in the moment between the
+    main thread's last look and its going to sleep interrupts nothing (seen once in 384)."""
+
+    SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
     def __init__(self, prev: dict | None, host: dict, *, quiet: bool):
         self.prev, self.host, self.quiet = prev, host, quiet
         self.armed = True
+        self._once = threading.Lock()
 
     def install(self) -> None:
-        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        for sig in self.SIGNALS:
             signal.signal(sig, self)
+        try:
+            r, w = os.pipe()
+            os.set_blocking(w, False)
+            signal.set_wakeup_fd(w, warn_on_full_buffer=False)
+        except (OSError, ValueError):       # not the main thread, no fd left: as before this thread existed
+            return
+        threading.Thread(target=self._pass_on, args=(r, threading.main_thread().ident),
+                         name="interrupt", daemon=True).start()
+
+    def _pass_on(self, r: int, main: int) -> None:
+        ours = {int(s) for s in self.SIGNALS}
+        while True:
+            try:
+                data = os.read(r, 64)
+            except OSError:
+                return
+            if not data:
+                return
+            nums = [num for num in data if num in ours]
+            if not nums:
+                continue
+            while not self._once.locked():      # until the handler runs; it ends the process
+                try:
+                    signal.pthread_kill(main, nums[0])
+                except (OSError, ValueError):
+                    return
+                time.sleep(0.05)
+            return
 
     def __call__(self, signum, _frame) -> None:
+        if not self._once.acquire(blocking=False):
+            return                          # the passed-on copy, while the first one is already at work
         name = signal.Signals(signum).name
         try:
             kill_children()

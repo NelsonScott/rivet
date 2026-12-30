@@ -210,24 +210,66 @@ def tracked(proc: subprocess.Popen):
             _CHILDREN.discard(proc)
 
 
-def kill_children(grace: float = 2.0) -> None:
-    with _CHILDREN_LOCK:
-        procs = list(_CHILDREN)
-    for p in procs:
-        try:
-            p.terminate()
-        except Exception:
-            pass
-    deadline = time.monotonic() + grace
-    for p in procs:
-        try:
-            p.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except Exception:
+def _own_children() -> set[int]:
+    """Every process this one started and has not reaped yet, whichever thread started it (Linux: /proc)."""
+    out: set[int] = set()
+    try:
+        for tid in os.listdir("/proc/self/task"):
             try:
-                p.kill()
-                p.wait(timeout=1)
-            except Exception:
+                with open(f"/proc/self/task/{tid}/children") as fh:
+                    out.update(int(x) for x in fh.read().split())
+            except (OSError, ValueError):
                 pass
+    except OSError:
+        pass
+    return out
+
+
+def _signal_pid(pid: int, sig: int) -> None:
+    try:
+        os.kill(pid, sig)
+    except OSError:
+        pass
+
+
+def _gone(pid: int) -> bool:
+    """Reap `pid` if it has ended. Also true when the thread that started it reaped it first."""
+    try:
+        done, _status = os.waitpid(pid, os.WNOHANG)
+    except OSError:
+        return True
+    return done == pid
+
+
+def _wait_gone(pids: set[int], seconds: float) -> set[int]:
+    deadline = time.monotonic() + seconds
+    while True:
+        pids = {pid for pid in pids if not _gone(pid)}
+        if not pids or time.monotonic() >= deadline:
+            return pids
+        time.sleep(0.02)
+
+
+def kill_children(grace: float = 2.0) -> None:
+    """Take down everything this process started. Only for a process on its way out (the collector's
+    interrupt handler), because the lock is taken and KEPT: run() starts nothing more while we go.
+
+    It is waited for one second at most: the handler may run on the very thread that holds it. And the
+    list is not trusted to be complete (2026-12-30: an interrupt between "started" and "on the list"
+    left a dnf5 running, about 1 stopped collector in 60 under load): every child /proc still shows
+    goes too, TERM first, KILL for what is left after `grace`."""
+    _CHILDREN_LOCK.acquire(timeout=1.0)
+    try:
+        pids = {p.pid for p in list(_CHILDREN) if p.returncode is None}
+    except RuntimeError:                # the list changed under us: /proc has them all
+        pids = set()
+    pids |= _own_children()
+    for pid in pids:
+        _signal_pid(pid, signal.SIGTERM)
+    left = _wait_gone(pids, grace)
+    for pid in left:
+        _signal_pid(pid, signal.SIGKILL)
+    _wait_gone(left, 1.0)
 
 
 def kill_and_wait(proc: subprocess.Popen, timeout: float = 10.0) -> None:
@@ -270,12 +312,14 @@ def run(cmd: list[str], *, timeout: int = 120, check: bool = False, env: dict | 
     if env:
         e.update(env)
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, env=e)
+        # started and put on the list under ONE lock: kill_children() waits for it, so it never sees a
+        # child that runs but is not on the list yet, and once it holds the lock nothing new starts
+        with _CHILDREN_LOCK:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, env=e)
+            _CHILDREN.add(proc)
     except OSError as exc:
         return subprocess.CompletedProcess(cmd, 127, "", f"{cmd[0]}: {exc}")
-    with _CHILDREN_LOCK:
-        _CHILDREN.add(proc)
     try:
         try:
             out, err = proc.communicate(timeout=timeout)

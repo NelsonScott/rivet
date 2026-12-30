@@ -8,8 +8,10 @@
 REAL CLI against fake binaries on PATH, with a `dnf5` that never returns; nothing on the
 real system is asked.
 """
+import ctypes
 import json
 import os
+import platform
 import signal
 import stat
 import subprocess
@@ -18,6 +20,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BACKEND = Path(__file__).resolve().parent.parent
 
@@ -79,10 +82,10 @@ class InterruptTest(unittest.TestCase):
         return subprocess.Popen([sys.executable, str(BACKEND / "rivet_collect.py"), "--no-llm", "--quiet"],
                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
-    def check_interrupted(self, proc, sig, expect_rc):
+    def check_interrupted(self, proc, sig, expect_rc, send=None):
         wait_for(lambda: self.state()["status"] == "checking", what="the checking stub")
         wait_for(self.pidfile.exists, what="the fake dnf5 to start")
-        proc.send_signal(sig)
+        (send or proc.send_signal)(sig)
         _out, err = proc.communicate(timeout=20)
         self.assertEqual(proc.returncode, expect_rc, err)
         st = self.state()
@@ -109,6 +112,67 @@ class InterruptTest(unittest.TestCase):
 
     def test_sigint_marks_the_state_interrupted_and_exits_130(self):
         self.check_interrupted(self.start(), signal.SIGINT, 130)
+
+    # 2026-12-30: the kernel may hand a signal for the process to any thread. When a worker thread got it,
+    # the handler waited for the main thread, and the main thread waited for the hung dnf5: 3 stopped
+    # collectors in 100 under load sat it out. tgkill hands the signal to the thread we name.
+    TGKILL = {"x86_64": 234, "aarch64": 131}.get(platform.machine())
+
+    def to_thread(self, proc, pick):
+        def send(sig):
+            tids = sorted(int(t) for t in os.listdir(f"/proc/{proc.pid}/task") if int(t) != proc.pid)
+            self.assertTrue(tids, "the collector has no thread but the main one")
+            libc = ctypes.CDLL(None, use_errno=True)
+            self.assertEqual(libc.syscall(self.TGKILL, proc.pid, pick(tids), int(sig)), 0, os.strerror(ctypes.get_errno()))
+        return send
+
+    @unittest.skipUnless(TGKILL, "no tgkill number for this machine")
+    def test_sigterm_handed_to_a_worker_thread_stops_it_just_the_same(self):
+        proc = self.start()
+        self.check_interrupted(proc, signal.SIGTERM, 143, send=self.to_thread(proc, max))
+
+    @unittest.skipUnless(TGKILL, "no tgkill number for this machine")
+    def test_sighup_handed_to_the_oldest_other_thread_stops_it_just_the_same(self):
+        proc = self.start()
+        self.check_interrupted(proc, signal.SIGHUP, 129, send=self.to_thread(proc, min))
+
+
+class Children(unittest.TestCase):
+    """common.kill_children() and run(): what a process on its way out takes with it."""
+
+    def test_a_child_that_is_not_on_the_list_goes_too(self):
+        # in a process of its own: kill_children() takes down EVERY child of the process that calls it
+        code = ("import subprocess, sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import common\n"
+                "p = subprocess.Popen(['sleep', '60'])\n"
+                "print(p.pid, flush=True)\n"
+                "common.kill_children(grace=1.0)\n"
+                "print('after', flush=True)\n")
+        tmp = tempfile.mkdtemp(prefix="rivet-kids-")
+        env = dict(os.environ, RIVET_STATE_DIR=tmp + "/state", RIVET_CONFIG_DIR=tmp + "/cfg")
+        cp = subprocess.run([sys.executable, "-c", code, str(BACKEND)], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        pid, after = cp.stdout.split()
+        self.assertEqual(after, "after")
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pid), 0)
+
+    def test_run_puts_the_child_on_the_list_under_the_lock_it_is_started_under(self):
+        sys.path.insert(0, str(BACKEND))
+        import common as C
+        seen = []
+
+        class Watched(subprocess.Popen):
+            def __init__(self, *a, **k):
+                seen.append(C._CHILDREN_LOCK.locked())
+                super().__init__(*a, **k)
+
+        with mock.patch.object(C.subprocess, "Popen", Watched):
+            cp = C.run(["true"])
+        self.assertEqual((cp.returncode, seen), (0, [True]))
+        self.assertFalse(C._CHILDREN_LOCK.locked())
+        self.assertEqual(C._CHILDREN, set())
 
 
 if __name__ == "__main__":
