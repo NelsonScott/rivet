@@ -831,7 +831,7 @@ class Privilege(unittest.TestCase):
 
     def test_other_software_health_and_collect_never_escalate(self):
         for name in ("elsewhere.py", "elsewhere_apply.py", "other_fix.py", "health.py", "rivet_collect.py",
-                     "sources.py", "know.py", "triage.py", "ha_core.py"):
+                     "sources.py", "know.py", "triage.py", "ha_core.py", "ha_system.py", "local_actions.py"):
             code = "\n".join(ln.split("#", 1)[0] for ln in (BACKEND / name).read_text().splitlines())
             self.assertNotRegex(code, r"\bpkexec\b|\bsudo\b|root_prefix", name)
         # Other machines (2026-12-27): reading another box never escalates, here or there. The word
@@ -887,6 +887,14 @@ class Privilege(unittest.TestCase):
         src = (BACKEND / "machines_routine.py").read_text()
         self.assertEqual(re.findall(r"MA\.(?:run|ask|remote)\(.*", src), ["MA.ask(ssh, m, LOOK_SCRIPT, [m.get(\"busy_file\") or \"\"], LOOK_TIMEOUT_S)",
                                                                        "MA.run(tap, row, state, confirmed=False, only=p[\"only\"])"])
+
+    def test_a_local_action_never_escalates_and_starts_only_its_script(self):
+        """local_actions.py (2026-12-29): no root, no shell; the one thing it starts is the script its own look at
+        local-actions.json found, by its path alone."""
+        src = (BACKEND / "local_actions.py").read_text()
+        self.assertNotRegex(src, r"\bsudo\b|\bpkexec\b|\bdoas\b|root_prefix|\bsu -")
+        self.assertNotRegex(src, r"LineStream|sh_run|subprocess|os\.system|Popen|os\.exec|shell=")
+        self.assertEqual(re.findall(r"stream_lines\((.*?),", src), ['[e["script"]]'])
 
     def test_dnf_asks_through_the_daemon_without_config_overrides(self):
         src = (BACKEND / "dnf5daemon.py").read_text()

@@ -547,21 +547,12 @@ class InstallIdle(Install):
 
 # ------------------------------------------------------------------------- buttons
 class Actions(unittest.TestCase):
-    def test_core_installs_os_supervisor_firmware_stay_open(self):
+    def test_core_installs_and_asks_first_without_the_feature_it_stays_open(self):
         core = core_row()
         self.assertEqual((core["action"], core["confirm"]), ("ha_install", True))
-        for kind in ("os", "supervisor", "firmware"):
-            it = E.decide_action(E.row("ha", kind, "1.0", "1.1", kind=kind, installable=True, link="http://ha/config/updates"))
-            self.assertEqual(it["action"], "open", kind)
         old = E.decide_action(E.row("ha", "Home Assistant Core", "2026.10.4", "2026.11.1", kind="core",
                                     link="http://ha/config/updates"))
         self.assertEqual(old["action"], "open", "a core entity without the INSTALL feature stays Open")
-
-    def test_the_os_refusal_is_unchanged(self):
-        os_row = E.row("ha", "HA OS", "18.3", "18.4", kind="os", action="ha_install", entity_id="update.home_assistant_operating_system_update")
-        with self.assertRaises(EA.Refused) as cm:
-            EA.run_ha(Em(), os_row)
-        self.assertIn("updated by hand", str(cm.exception))
 
 
 if __name__ == "__main__":

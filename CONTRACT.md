@@ -1,11 +1,64 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-29: a tick is the consent.** A click on the checkbox of an Other-software row ticks it, a
+> second click unticks it; no row opens a panel for it any more (Home Assistant core and yellow machine rows
+> did). What the row will do is in the checkbox's title and the row's details. The row's own button keeps its
+> confirmation.
+> - *Rows of other machines are tickable again* (taken away in r): `action: "update"`, left of the dot; the other
+>   machine rows get an empty slot, and no slot at all when no machine row on the page is tickable. Never:
+>   `turn_on`, `restart_update`, a row on hold (page only; rivet-apply refuses it), `button: "Clean up"`, Remove.
+> - *The batch* (`otherUpdateMany {ticked: true}`): local rows, then machine rows one at a time, then core.
+>   `--confirmed` goes with core and with every machine row that has `confirm: true`.
+> - *`machinePassword {ids}` and the message `{"type": "password", "ids"}` are back* (see "With that machine's
+>   password"). A password that was wrong twice is that row's own sentence (`skipped`), not an error screen.
+> - *Result screen*: machine rows sit in a card per machine under its name. A ticked run is counted as done /
+>   failed / waiting on you / not run, there and in the toast.
+>
+> **Changed 2026-12-29: Home Assistant OS, the supervisor and device firmware can be installed
+> (`backend/ha_system.py`).** Why: "it reboots the VM" is something to say, not a reason to send the
+> owner elsewhere. A row of `kind` `os` / `supervisor` / `firmware` whose entity has the INSTALL
+> feature gets `installable: true`, `action: "ha_install"`, `confirm: false` always (a major too: a
+> click or a tick is the consent), `reason` (one line: what installing costs), `ha_link`, and for
+> os / supervisor `risk: "yellow"`. Without the feature nothing changed: `action: "open"`, no `reason`.
+> `rivet-apply --other-update ID` needs no `--confirmed` for them. Tickable, never in the safe set.
+> End of a batch: firmware, supervisor, core, OS. See "Home Assistant OS, the supervisor and
+> firmware" under Other software; it supersedes every "OS / supervisor / firmware … Open only" below.
+>
+> **Added 2026-12-29: local actions, your own script behind a row Rivet has no way to update (all additive;
+> `backend/local_actions.py`; for users: `docs/LOCAL-ACTIONS.md`).** Why: some updates can only be installed
+> by something Rivet will never know (a vendor's app, a cable). Rivet ships none of it; without the file
+> nothing changes.
+> - *Config*: `local-actions.json` in CONFIG_DIR, a list of `{match, label, script, before, minutes, says}`.
+>   `match` = the row id, or `{id | entity_id | source + name}` (all that is given must match). Missing, broken
+>   or odd = no local actions, never an error; an entry whose `before` is unusable is dropped whole.
+> - *Row*: `local_actions.offer(items)` runs after `decide_action`. A matching row with `status: "ok"` whose
+>   `action` runs nothing (`open`, `copy`, null) gets `action: "local"`, `button`, and `local: {before, minutes,
+>   says, script}` (`script` is for display only). Never a row Rivet runs itself, a machine row, or a container
+>   that holds data. `script_problem`: absolute, a regular file (no symlink) of this user, not writable by
+>   group or others, executable; otherwise the row stays as it was and collect.log says why.
+> - *Run*: `rivet-apply --other-update ID [--confirmed]`. The entry is looked up again in local-actions.json,
+>   never taken from state.json or the page. No shell, no arguments, no terminal, the script's folder as cwd, a
+>   small environment plus `RIVET_ROW_ID`, `RIVET_ROW_NAME`, `RIVET_FROM`, `RIVET_TO`. Never root. With a
+>   `before` it is refused (exit 2) unless `--confirmed`. After `minutes` (default 15, at most 240) the whole
+>   process group gets SIGTERM, and SIGKILL 15 s later (`common.LineStream(group=True)`).
+> - *Result*: exit 0 is only a claim. The collector's own check of that source runs again: gone or no longer
+>   behind = `updated`, else `failed` with "The script finished, but <name> is still at <version>." Exit 75 =
+>   `needs_you` with the script's last line. Anything else = `failed` with its last lines. No Fix it.
+> - *Bridge*: the page never sends consent up front. When a `local` row with a `before` is about to start (on its
+>   click, or when its turn comes in a batch) the bridge pushes `{"type": "local", "ask": {id, name, text,
+>   label}}` and waits; the page answers `localAnswer {id, go}`; `ask: null` closes the question. Only `go: true`
+>   becomes `--confirmed`. Not now (Esc is the same): a single click ends `cancelled`, in a batch the row ends
+>   `skipped`, stays ticked and the rest goes on. Stop while it asks = Not now and stop. `ready` pushes an open
+>   question again. An open question blocks Restart Rivet.
+> - *Order*: tickable like any row, never one of "the safe ones", and always last in a batch, after HA core.
+> QA: `test_local_actions`, `test_abuse.Privilege`, selftest "local actions", e2e `other-local`.
+
 > **Changed 2026-12-27 (r): the redesign of Other machines, the page's side (`app/ui/app.js` "Other
 > machines, redesigned", `backend/machines_words.py`).** Why: a machine's group asked for too much reading:
 > word tags, tick boxes, banners to dismiss and rows for things that want nothing.
 > - *A machine's group.* Each row is a risk dot (a spinner while it runs, a green tick when done), a name,
 >   ONE sentence and ONE button whose label is the verb (`button`, or Update / Turn on / Install and restart
->   by `action`), all buttons in one column of one width. No word tag, no tick box, no banner, no Dismiss.
+>   by `action`), all buttons in one column of one width. No word tag, no tick box (2026-12-29: back), no banner, no Dismiss.
 >   The page draws a row from its data (`action`, `password`, `risk`, `reason`, `can_fix`, `status`,
 >   `last_run`, `after_check`), never from a list of known ids.
 > - *What wants nothing is not a row.* It is words in a quiet line at the foot of the card: "Looks after
@@ -18,9 +71,8 @@
 >   after an update). Readers that want the whole text use `detail || reason`. `self_handled: true` on a
 >   macOS row of a Mac that installs its own updates.
 > - *The key.* A button that asks for that machine's password first carries a key and "…" (`password`
->   on the row, or a run that ended `needs_password`). No sentence says it. `machinePassword` and the
->   message `{"type": "password"}` are gone: a machine row can no longer be ticked for Update now
->   (`other_tickable` refuses `source: "machine"`), so nothing asks before a batch.
+>   on the row, or a run that ended `needs_password`). No sentence says it.
+>   (r also took machine rows out of Update now; 2026-12-29 put them back.)
 > - *A package Homebrew no longer offers* (a member with `remove`, not `kept`) is one row of its own:
 >   [Remove <name>], which keeps its one confirmation, and a quiet "Keep it" = `machineKeep {id, package}`.
 > - *Results.* The outcome of a run is the row's own sentence, green with a tick when all is well, and
@@ -189,7 +241,7 @@
 > `rivet-apply --other-update ID --confirmed` (core is refused without it), new optional
 > `confirmed: true` on the bridge's `otherUpdate`, new cache `ha-core-cache.json`, new lock
 > `ha-core-update.lock`. Core is tickable for Update now and runs last; it is never in the safe set
-> and never auto-ticked. HA OS, the supervisor and device firmware are unchanged (Open only).
+> and never auto-ticked. HA OS, the supervisor and device firmware are unchanged (Open only; until 2026-12-29).
 
 > **Changed 2026-11-03: a newer Fedora release (all additive; `backend/release.py`).**
 > - **Collector.** Every check asks Fedora's release list (`https://fedoraproject.org/releases.json`)
@@ -596,7 +648,7 @@ on daemon threads, each with a hard deadline (10 s). A collector that raises, ti
 | `pipx`      | `pipx list --json` + `https://pypi.org/pypi/<pkg>/json` (`info.summary` = `what`) | `pipx upgrade <pkg>` |
 | `uv`        | `uv tool list` + PyPI (uv has no outdated command)                    | `uv tool upgrade <tool>` |
 | `cargo`     | `cargo install --list` + `https://crates.io/api/v1/crates/<name>` (`max_stable_version`, `description`); path/git installs are counted, not compared | `cargo install <name>` |
-| `ha`        | `GET <HA_URL or http://homeassistant.local:8123>/api/states` with a Bearer token; `update.*` entities with state `on` (`title`, `installed_version`, `latest_version`, `release_url`, `supported_features`, `device_class`), plus ONE `POST /api/template` (2026-10-31 b) that returns the Supervisor's and HACS's update entities, each entity's device (manufacturer, model, name) and entity counts for the integrations an add-on backs (matter, mqtt, wyoming, alexa_media). Row `kind`: `core`, `os`, `supervisor`, `addon` (Supervisor "app", runs ON THE HA VM, not on the PC), `integration` (HACS), `firmware` (`device_class: firmware`), `other`; a failed template falls back to the attributes. | add-on / integration with the INSTALL feature: **Install in HA**; core with the INSTALL feature (2026-11-10): **Install in HA** after its release check (link = its `release_url`); os / supervisor / firmware / other (and a core entity without INSTALL): link `<ha>/config/updates` (integrations: `release_url`) |
+| `ha`        | `GET <HA_URL or http://homeassistant.local:8123>/api/states` with a Bearer token; `update.*` entities with state `on` (`title`, `installed_version`, `latest_version`, `release_url`, `supported_features`, `device_class`), plus ONE `POST /api/template` (2026-10-31 b) that returns the Supervisor's and HACS's update entities, each entity's device (manufacturer, model, name) and entity counts for the integrations an add-on backs (matter, mqtt, wyoming, alexa_media). Row `kind`: `core`, `os`, `supervisor`, `addon` (Supervisor "app", runs ON THE HA VM, not on the PC), `integration` (HACS), `firmware` (`device_class: firmware`), `other`; a failed template falls back to the attributes. | add-on / integration with the INSTALL feature: **Install in HA**; core with the INSTALL feature (2026-11-10): **Install in HA** after its release check (link = its `release_url`); os / supervisor / firmware with INSTALL (2026-12-29): **Install in HA**; without it, and other / a core entity without INSTALL: link `<ha>/config/updates` (integrations: `release_url`) |
 | `podman`    | `podman auto-update --dry-run --format json` (`Updated: pending`) + for every non-`localhost/` image of `podman ps -a`: `skopeo inspect --format {{.Digest}} docker://<image>` vs the image's `RepoDigests`, plus `skopeo list-tags docker://<repo>` (2026-11-01: versions, see "Containers"). Reused for 6 h (registries rate-limit anonymous manifest reads). Row facts (2026-10-31 b): `units` (the containers' `PODMAN_SYSTEMD_UNIT` label = their quadlet), `containers`, `image`, `restart` (`systemctl --user restart <units>`, else `podman restart <names>`). When the TAG already points at the registry digest but the container still runs the old image, the row is `pulled: true` with the restart as its command. Description: Docker Hub `description` (cached in know-cache.json). | `podman pull <image>`; after a pull: the restart (copy) |
 | `gnome-ext` | `gnome-extensions list --user` + each `metadata.json` `version` vs `https://extensions.gnome.org/extension-info/?uuid=…&shell_version=<major>` (`description` = `what`); extensions with no EGO version (home-made) are skipped | link: the EGO page |
 | `appimage`  | `*.AppImage` under `~/Applications` (`RIVET_APPIMAGE_DIR`): always `cant_check`; the hint says whether update info (zsync) is embedded | none |
@@ -666,7 +718,7 @@ carried unchanged in the `checking` stub and in `error` documents):
      "ai": [],                       // "what" / "used_by" when claude -p wrote that line
      "warning": "Major jump 9 → 12. Notes does not pin pnpm (…)" | null,
      "where": "~/.npm-global" | null,
-     "action": "update | ha_install | open | copy" | null,
+     "action": "update | ha_install | open | copy | local" | null,   // local: 2026-12-29
      "confirm": true,                // a major bump asks once in the row before it runs
      "prefix": "/home/you/.npm-global", "npm": "/home/…/v26.12.1/bin/npm",
      "last_run": {"at": "…", "result": "updated | installed | pulled | failed | needs_you", "note": "…" | null,
@@ -695,11 +747,13 @@ carried unchanged in the `checking` stub and in `error` documents):
 - `action` (computed by `elsewhere.decide_action()` after enrichment): `update` = npm, pipx,
   uv, cargo, `podman pull` (status ok, a command, not a pending podman auto-update, not a
   pulled-but-not-restarted image); `ha_install` = HA `addon`/`integration` with
-  `installable`, and (2026-11-10) HA `core` with `installable`; `open` = HA
-  os/supervisor/firmware/other, a core entity without the INSTALL feature, and GNOME extensions
+  `installable`, (2026-11-10) HA `core` with `installable` and (2026-12-29) HA
+  `os`/`supervisor`/`firmware` with `installable`; `open` = HA `other`, any of these four without
+  the INSTALL feature, and GNOME extensions
   (their link), and failed rows that have a link; `copy` = anything else with a command (podman
   auto-update, the restart after a pull). `confirm` = `severity: "major"` and action
-  update/ha_install; HA core always (2026-11-10).
+  update/ha_install; HA core always (2026-11-10); HA os/supervisor/firmware never (2026-12-29). `local` (2026-12-29) is put on afterwards by
+  `local_actions.offer()`, only over `open`, `copy` or null.
 
 **Timing.** The Elsewhere thread starts right after the `checking` stub, in parallel with
 dnf/Flatpak/fwupd, and never delays them. When the main check is done first (it essentially
@@ -719,15 +773,14 @@ no root, no prompt, 20 min cap. **Install in HA** = `POST <ha>/api/services/upda
 HA answers after ~10 s even when still working), then `GET /api/states/<entity_id>` every 3 s
 (`RIVET_HA_POLL_S`) until `in_progress` clears and the entity is `off` / at
 `latest_version` (20 min cap, `RIVET_HA_TIMEOUT_S`; not in progress and still old after 3
-polls = failed). Only `addon` and `integration` rows here: HA OS and supervisor reboot or
-restart the VM and keep **Open in HA** (done by hand); firmware is Open only. HA core (2026-11-10)
-has its own path, see "Home Assistant core, investigated".
+polls = failed). Only `addon` and `integration` rows here. HA core (2026-11-10) has its own path, see
+"Home Assistant core, investigated"; so have HA OS, the supervisor and firmware (2026-12-29), see
+"Home Assistant OS, the supervisor and firmware".
 Events: the rivet-apply JSON lines with `step: "other"` (start with `log: "$ <command>"`, one
 progress event per output line, ok/fail), and `done` with `other: {id, result: "updated |
 installed | pulled | failed | refused", item: <the row after the run> | null, restart?}`;
 the same row is patched into state.json (tmp + rename, counts recomputed). A row that is not
-in state.json, has another action, or is HA os/supervisor/firmware (or HA core without
-`--confirmed`, 2026-11-10) ends `done fail`, `result: "refused"`, exit 2, having run nothing.
+in state.json, has another action, or is HA core without `--confirmed` (2026-11-10) ends `done fail`, `result: "refused"`, exit 2, having run nothing.
 
 **UI.** A section "OTHER SOFTWARE" with the note "Outside dnf and Flatpak · …" after Held back
 in the update list, and below the hero when everything else is up to date (like Held back). One
@@ -792,9 +845,8 @@ and 12 other updates sat below the fold.
   unticking leaves it out, the button reads "Update N" for the ticked ones and is disabled at 0,
   and `otherUpdateMany` gets only the ticked ids. When a ticked row is a HACS integration the
   confirmation says "Then Home Assistant restarts once (about a minute) to load …" and each such
-  line's call reads "…, then one Home Assistant restart to load it". HA OS / supervisor rows
-  stay Open only and say so in the row: "Open only: installing it restarts Home Assistant, so you
-  do it there." HA core (2026-11-10) is never in the safe set (it always has `confirm`), whatever
+  line's call reads "…, then one Home Assistant restart to load it". HA OS / supervisor /
+  firmware rows (2026-12-29) have their own Install in HA and say in the row what it costs. HA core (2026-11-10) is never in the safe set (it always has `confirm`), whatever
   its colour: it has its own Install in HA and its release-check line instead. A group with
   two or more safe rows shows **Update the safe ones (N)**; one click opens a confirmation
   listing every row it will touch with the exact command / HA call; confirming sends
@@ -983,10 +1035,10 @@ never shows a digest. Per running image (`podman ps -a`, not `localhost/`):
 with **Update now**.
 - **Which rows.** Every row whose own button is **Update** / **Install in HA** has a checkbox
   (`.ew-row .cb[data-action="ew-tick"][data-id]`, the System rows' style and column): `status: "ok"`,
-  `action` `update` / `ha_install`, `kind` not os/supervisor/firmware (2026-12-27 b: a row of
+  `action` `update` / `ha_install` (2026-12-29: HA os / supervisor / firmware included; 2026-12-27 b: a row of
   another machine too, see "Other machines"; it runs after the local rows) (UI `ewTickable`, bridge
   `Bridge.other_tickable`, the same rule; HA core since the second 2026-11-10 change, see "Home
-  Assistant core, investigated": ticking it opens its confirmation first). Open, Copy, runbook, Fix
+  Assistant core, investigated"; ticking never opens a confirmation). Open, Copy, runbook, Fix
   it, Remove and rebuilt rows have none; a card that has tickable rows gives the others an empty slot
   so the names line up.
 - **Ticking.** Unticked by default, always. Only a click on the row's checkbox ticks it: Select all
@@ -1024,8 +1076,7 @@ with **Update now**.
   going ("Not yet: Other software is still updating."). A plain "Update the safe ones" is unchanged.
 
 **Home Assistant core, investigated** (2026-11-10, `backend/ha_core.py`; supersedes every "HA core
-… Open only" above). The owner decided core may be installed from Rivet, with extra care; HA OS, the
-supervisor and device firmware stay Open only (done by hand in Home Assistant).
+… Open only" above). The owner decided core may be installed from Rivet, with extra care.
 - **Deterministic first.** `step` = `patch` when installed and latest share year and month
   (2026.11.1 → 2026.11.2), else `monthly` (2026.10.x → 2026.11.y, a year rollover, or a version Rivet
   cannot read). Row `severity` = `patch` | `minor` (never `major`). Colour (`risk`, also
@@ -1100,8 +1151,8 @@ supervisor and device firmware stay Open only (done by hand in Home Assistant).
   <v>?", patch / monthly, "Home Assistant restarts…", the config check and the backup (or that there
   is none), the line, up to 4 touches with what to do, the exact calls, **Release notes ↗**, Cancel /
   **Install and restart** (danger-styled when red). Confirming sends `otherUpdate {id, confirmed:
-  true}`. The checkbox (Update now) opens the same panel with **Tick for Update now**; unticking is
-  direct. The details show the line, every touch, "N breaking changes in the notes…; checked against
+  true}`. The checkbox (Update now) asks nothing (2026-12-29: the tick is the consent); its title says it
+  runs last and restarts Home Assistant. The details show the line, every touch, "N breaking changes in the notes…; checked against
   N integrations…", the releases read (links) and the rating rule.
 - **Install** (`rivet-apply --other-update ID --confirmed`, `elsewhere_apply.run_core`; the bridge adds
   `--confirmed` only for `otherUpdate` with `confirmed: true` and for core in a ticked batch; without it
@@ -1133,6 +1184,29 @@ supervisor and device firmware stay Open only (done by hand in Home Assistant).
 - **Demo / mock.** `--demo` and the page's mock play a canned core install (config check, backup,
   the expected restart, back on the new version). `app/ui/sample-state.json` carries a core row whose
   `core_check` was produced by the real ha_core.py on the canned notes (red: MQTT).
+
+**Home Assistant OS, the supervisor and firmware** (2026-12-29, `backend/ha_system.py`,
+`rivet-apply --other-update ID`). Only a row with `action: "ha_install"`; anything else is `refused`,
+exit 2, nothing sent.
+- **Before.** Read the entity (already at the target = done; no INSTALL feature any more = failed).
+  OS only: `check_config` must be `valid` (the reboot starts Home Assistant again), then the
+  `ha_after` snapshot. Then `POST update/install {entity_id, version (SPECIFIC_VERSION), backup: true
+  (BACKUP)}`; a refused connection = nothing sent, a drop or a timeout after sending = on its way.
+- **The wait**, every `RIVET_HA_POLL_S`: `GET /api/config`, then the entity. OS: the API is gone while
+  the VM reboots. Supervisor and firmware: the API stays, the entity is `unavailable` for a while. Limits:
+  OS and firmware 20 min, supervisor 15 min (Home Assistant asks the Supervisor only every 5 min);
+  `RIVET_HA_SYSTEM_TIMEOUT_S` sets all three.
+- **The verdict** is the entity's `installed_version` once Home Assistant is RUNNING. At the target =
+  `done ok`, `installed` (OS: plus the before / after comparison in `summary`, the note and
+  `other.health`, as for core). It went away, is back and still says the old version for
+  `RIVET_HA_BACK_OLD_S` (120 s) = `failed` "Home Assistant came back on HA OS 18.3, not 18.4: …". Time
+  up = `failed` "it did not finish installing … within 20 min: " + what was seen (still installing, with
+  its percentage; began, then stopped; never went away; gone and never reported again). Home Assistant
+  itself not back = the same with `unreachable: true`, so a batch skips its remaining HA rows.
+- **One at a time.** It holds `ha-core-update.lock`, whose line now ends with what runs (`<pid> <time>
+  <name>`); the refusal of other HA actions names it. Fix it on a failed run reads only (`state`, `logs`).
+- **Batch order** (`Bridge.HA_LAST`, page `ewCoreLast`): everything else, the one HA restart for
+  integrations, firmware, supervisor, core, OS.
 
 **Other machines** (2026-12-27, `backend/machines.py`; read-only). Why: the owner's laptop ran an
 old VPN client for weeks and nothing said so; the boxes next to the PC age like the software on it.
@@ -1466,8 +1540,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       `otherPassword {id}`: the same rivet-apply command again, plus `--password-stdin`. A write
       script that goes through `machines_apply.remote()` needs nothing else: `remote` checks the
       password and wraps the script when one is held.
-    - *(Gone 2026-12-27 r: machine rows cannot be ticked any more, see the top of this file.)*
-      *Ticked for Update now.* `machinePassword {ids}` asks first, once per machine, before anything
+    - *Ticked for Update now.* `machinePassword {ids}` asks first, once per machine, before anything
       starts, and ends with `{"type": "password", "ids"}`; then the run begins. **Skip** (or a
       password that was wrong twice) leaves out only the packages that need it; a row with nothing
       else ends `skipped` and stays ticked. Never part of "Update the safe ones".
@@ -1638,9 +1711,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   - **Ticked for Update now, never the safe set.** A machine row with `action: "update"` has the
     checkbox of every other Update row (`Bridge.other_tickable`, `ewTickable`), unticked by default.
     In a ticked batch machine rows run after every local row, one at a time, and before Home
-    Assistant core, which stays last. A row with `confirm: true` follows Home Assistant core's rule:
-    ticking it opens its confirmation first ("Tick for Update now"), and the bridge passes
-    `--confirmed` for it in the ticked batch. `source: "machine"` is never in the Safe set
+    Assistant core, which stays last. Ticking asks nothing, also for a row with
+    `confirm: true` (2026-12-29: the tick is the consent); the bridge passes `--confirmed` for it in the ticked batch. `source: "machine"` is never in the Safe set
     (`Bridge.other_safe`, `ewSafe`). Fix it is a click of its own (above), never part of a batch.
   - **Privilege.** Nothing escalates on this PC. The word `sudo` exists only inside `APT_SCRIPT`'s
     text (`test_abuse.Privilege`); `test_machines_apply.WriteCommands` pins the complete list of
@@ -1988,6 +2060,7 @@ The UI is proto/a adapted. JS calls Python with
 `--demo` without RIVET_APPLY_CMD plays a canned run and changes nothing; 2026-11-10: `confirmed:
 true` (sent after the row's confirmation) appends `--confirmed`, which HA core needs, and since
 2026-12-27 b a machine row with `confirm: true`),
+`localAnswer {id, go}` (2026-12-29: the answer to `{"type": "local", "ask": …}`, see the note at the top),
 `otherUpdateMany {ids:[...]}` (2026-10-31 c: "Update the safe ones". Runs `otherUpdate`'s exact
 path for each id in turn, the next one only after the previous process has exited; each row
 streams its own `other` events as usual. Every id is checked against the row in state.json
@@ -2006,8 +2079,8 @@ during a bulk run; `--demo` plays a canned removal; see Other software, "Remove 
 `otherFix {id}` / `haRestart {}` (2026-11-01 c: see "Fix it on a failed row" and "HA core
 restart"; both through `otherUpdate`'s plumbing, refused during a bulk run),
 `otherPassword {id}` / `machinePassword {ids}` (2026-12-27 h: open the password box for a run that ended
-asking for it / before Update now; neither ever carries a password; see "With that machine's password";
-r: `machinePassword` is removed), `restartCancel {}` (r),
+asking for it / before Update now; neither ever carries a password; see "With that machine's
+password"), `restartCancel {}` (r),
 the four held-back commands above, and `fixIt {log?}` / `runFix {fix: path}` (2026-09-22: one
 rivet-doctor process at a time, a second click is ignored; `runFix` accepts only a file inside
 `~/.local/state/rivet/doctor/`). Doctor output is pushed as

@@ -12,8 +12,8 @@ from the UI and never passed through a shell:
                                         event says which unit to restart; nothing restarts)
   ha      POST <ha>/api/services/update/install {entity_id[, backup]}, then poll the entity
           until in_progress clears; add-ons and HACS integrations, and (2026-11-10, run_core)
-          Home Assistant core after check_config, confirmed, waiting out its restart; never
-          OS / supervisor, never device firmware
+          Home Assistant core after check_config, confirmed, waiting out its restart; HA OS, the
+          supervisor and device firmware (2026-12-29) through ha_system.py, waiting out the reboot
   machine a row of another machine (2026-12-27 b): machines_apply.py, over ssh, and only for a
           machine whose entry in machines.json says "apply": true
 
@@ -284,12 +284,21 @@ def core_running() -> int | None:
 CORE_BUSY = "Home Assistant core is being updated right now; wait until it is back"
 
 
-def _core_lock(take: bool) -> None:
+def busy_line() -> str:
+    """CORE_BUSY, or the same about what the lock names (2026-12-29: ha_system.py takes it too)."""
+    try:
+        what = core_lock_path().read_text().split(None, 2)[2].strip()
+    except (OSError, IndexError):
+        what = ""
+    return CORE_BUSY.replace("Home Assistant core", what, 1) if what else CORE_BUSY
+
+
+def _core_lock(take: bool, what: str = "") -> None:
     p = core_lock_path()
     try:
         if take:
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(f"{os.getpid()} {now_iso()}\n")
+            p.write_text(f"{os.getpid()} {now_iso()} {what}".rstrip() + "\n")
         elif p.exists() and p.read_text().split()[:1] == [str(os.getpid())]:
             p.unlink()
     except OSError:
@@ -330,7 +339,7 @@ def run_core(em, it: dict, *, ctx: E.Ctx | None = None, sleep=time.sleep, confir
         raise Refused(f"refusing an odd entity id: {eid!r}")
     other = core_running()
     if other:
-        raise Refused(f"{CORE_BUSY} (rivet-apply {other}).")
+        raise Refused(f"{busy_line()} (rivet-apply {other}).")
     ctx = ctx or E.Ctx(env=os.environ)
     base, _token, auth = ha_conn(ctx)
     target = str(it.get("latest") or "")
@@ -378,21 +387,9 @@ def _run_core(em, it, ctx, base, auth, eid, target, sleep) -> int:
     else:
         em.emit(STEP, "progress", None, "Configuration is valid. This Home Assistant cannot take a backup as part of "
                 f"the update, so it installs {target} without one, as you confirmed.", None)
-    em.emit(STEP, "progress", None, f"Asking Home Assistant to install {target}…",
-            f"POST {base}/api/services/update/install {json.dumps(data)}")
-    try:
-        ctx.http_json(f"{base}/api/services/update/install", headers=auth, data=data, timeout=30)
-    except E.HttpError as exc:
-        if exc.status < 500 or exc.message:     # a 500 with a reason is a refusal, not HA going down
-            return _ha_fail(em, it, f"Home Assistant refused the install: {exc.message}" if exc.message
-                            else f"Home Assistant refused the install ({exc})")
-        em.emit(STEP, "progress", None, "Home Assistant is going down to install it…", f"({exc})")
-    except Exception as exc:  # noqa: BLE001
-        if _nothing_sent(exc):
-            return _ha_fail(em, it, f"could not reach Home Assistant at {base} ({E._why(exc)}); nothing was installed",
-                            unreachable=True)
-        # the request went out and the connection dropped or timed out: Home Assistant is busy with it
-        em.emit(STEP, "progress", None, "Home Assistant is working on it…", f"({E._why(exc)})")
+    failed = ask_install(em, it, ctx, base, auth, data, target)
+    if failed is not None:
+        return failed
     t0 = time.monotonic()
     down_since, saw_down, saw_progress, old_back, said_min = None, False, False, 0, -1
     idle_since, last_state = None, None
@@ -462,6 +459,27 @@ def _run_core(em, it, ctx, base, auth, eid, target, sleep) -> int:
                             "see Settings › System › Logs" + ("" if not saw_progress else " (it began, then stopped)"))
 
 
+def ask_install(em, it: dict, ctx, base: str, auth: dict, data: dict, target: str) -> int | None:
+    """POST update.install for something that takes Home Assistant (or itself) down. None = it is on
+    its way, a dropped connection included; else the exit code of the failure that was reported."""
+    em.emit(STEP, "progress", None, f"Asking Home Assistant to install {target}…",
+            f"POST {base}/api/services/update/install {json.dumps(data)}")
+    try:
+        ctx.http_json(f"{base}/api/services/update/install", headers=auth, data=data, timeout=30)
+    except E.HttpError as exc:
+        if exc.status < 500 or exc.message:     # a 500 with a reason is a refusal, not HA going down
+            return _ha_fail(em, it, f"Home Assistant refused the install: {exc.message}" if exc.message
+                            else f"Home Assistant refused the install ({exc})")
+        em.emit(STEP, "progress", None, "Home Assistant is going down to install it…", f"({exc})")
+    except Exception as exc:  # noqa: BLE001
+        if _nothing_sent(exc):
+            return _ha_fail(em, it, f"could not reach Home Assistant at {base} ({E._why(exc)}); nothing was installed",
+                            unreachable=True)
+        # the request went out and the connection dropped or timed out: Home Assistant is busy with it
+        em.emit(STEP, "progress", None, "Home Assistant is working on it…", f"({E._why(exc)})")
+    return None
+
+
 def _core_ok(em, it: dict, version, t_start: float, *, already: bool = False, health: dict | None = None,
              checked: bool = False) -> int:
     """`checked`: a before/after comparison was attempted (ha_after); `health` is its answer, None
@@ -496,8 +514,7 @@ def run_ha(em, it: dict, *, ctx: E.Ctx | None = None, sleep=time.sleep) -> int:
     integration that needs a restart says so (`restart_pending`; the app restarts Home
     Assistant once afterwards with `--ha-restart`)."""
     if it.get("action") != "ha_install" or it.get("kind") not in ("addon", "integration"):
-        raise Refused(f"{it.get('name')}: Home Assistant OS, supervisor and firmware are "
-                      "updated by hand in Home Assistant.")
+        raise Refused(f"{it.get('name')}: Home Assistant only reports this one; update it there.")
     eid = str(it.get("entity_id") or "")
     if not re.match(r"^update\.[a-z0-9_]+$", eid):
         raise Refused(f"refusing an odd entity id: {eid!r}")
@@ -685,7 +702,7 @@ def run_ha_restart(em, state: dict, *, ctx: E.Ctx | None = None, sleep=time.slee
     Never restarts the VM or the OS."""
     ctx = ctx or E.Ctx(env=os.environ)
     if core_running():
-        return _restart_done(em, "refused", CORE_BUSY, [])
+        return _restart_done(em, "refused", busy_line(), [])
     try:
         base, token, auth = ha_conn(ctx)
         ws = ctx.ha_ws(base, token)
@@ -911,7 +928,7 @@ def run(em, item_id: str, state: dict, *, remove: bool = False, confirmed: bool 
     try:
         it = find_item(state, item_id)
         if it.get("source") == "ha" and core_running():
-            raise Refused(f"{it.get('name')}: {CORE_BUSY}.")
+            raise Refused(f"{it.get('name')}: {busy_line()}.")
         if it.get("source") == "machine":
             import machines_routine          # 2026-12-27 s: what was done there goes into its "What changed"
             em = machines_routine.Recorder(em, it)
@@ -923,8 +940,14 @@ def run(em, item_id: str, state: dict, *, remove: bool = False, confirmed: bool 
         if it.get("source") == "machine":
             import machines_apply            # 2026-12-27 b: another machine, over ssh
             return machines_apply.run(em, it, state, confirmed=confirmed)
+        if it.get("action") == "local":
+            import local_actions             # 2026-12-29: your own script, looked up in local-actions.json
+            return local_actions.run(em, it, confirmed=confirmed)
         if it.get("source") == "ha" and it.get("kind") == "core":
             return run_core(em, it, confirmed=confirmed)
+        if it.get("source") == "ha" and it.get("kind") in E.HA_SYSTEM:
+            import ha_system                 # 2026-12-29: HA OS, the supervisor, device firmware
+            return ha_system.run(em, it)
         if it.get("source") == "ha":
             return run_ha(em, it)
         return run_local(em, it)

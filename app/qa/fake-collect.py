@@ -140,6 +140,18 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("hacore", "hacore-none"):
     elsewhere.decide_action(row)
     srv.stop()
 
+if os.environ.get("RIVET_FAKE_SCENARIO") == "haos":
+    # 2026-12-29: the Home Assistant OS row as the REAL collect_ha makes it from a fake Home Assistant
+    backend = os.path.join(here, "..", "..", "backend")
+    sys.path[:0] = [backend, os.path.join(backend, "fixtures")]
+    import elsewhere, fake_ha
+    srv = fake_ha.FakeHA(kind="os").start()
+    (row,) = elsewhere.collect_ha(elsewhere.Ctx(env=srv.env()))["items"]
+    srv.stop()
+    items = doc["elsewhere"]["items"]
+    at = next(n for n, i in enumerate(items) if i["id"] == row["id"])
+    items[at] = elsewhere.decide_action(dict(row, what=items[at]["what"]))
+
 if os.environ.get("RIVET_FAKE_SCENARIO") == "held":
     backend = os.path.join(here, "..", "..", "backend")
     sys.path.insert(0, os.path.join(backend, "fixtures"))

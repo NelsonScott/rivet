@@ -13,6 +13,11 @@ client gets "connection refused") and coming back, like a core update does:
   idle      install accepted, nothing ever happens (never goes down, never moves)
   hacs      (2026-12-13) a HACS integration's update.install answers HTTP 500 with HACS's
             "accept the warning first" message in the body, as Home Assistant does
+  stuck     (2026-12-29) install accepted, in progress for ever
+
+`kind` (2026-12-29) picks which update entity it has and what an install does to it: "core" and "os"
+take the whole API down (an OS update reboots the VM; the core version stays the same), "supervisor"
+and "firmware" only make their own entity `unavailable` for a while. The stories are the same.
 
 The same server stands in for GitHub's releases API (/gh/<tag>) and the release posts (/blog/...)
 from backend/fixtures/ha_core/, so ha_core.fetch_notes reads canned text over real HTTP.
@@ -36,6 +41,13 @@ COMPONENTS = ["homeassistant", "http", "api", "frontend", "automation", "script"
               "backup", "sun", "met", "zha", "sensor", "mqtt", "mqtt.sensor", "light", "zha.light"]
 COMPONENTS_NONE = ["homeassistant", "http", "api", "frontend", "recorder", "backup", "sun", "met", "zha",
                    "sensor", "light", "zha.light"]
+# kind -> entity id, title, installed, target, supported_features (as a real Home Assistant has them)
+KINDS = {
+    "core": ("update.home_assistant_core_update", "Home Assistant Core", "2026.10.4", "2026.11.1", 31),
+    "os": ("update.home_assistant_operating_system_update", "Home Assistant Operating System", "18.3", "18.4", 27),
+    "supervisor": ("update.home_assistant_supervisor_update", "Home Assistant Supervisor", "2026.12.3", "2026.12.4", 5),
+    "firmware": ("update.desk_lamp_firmware", None, "1.0.8", "1.0.10", 5),
+}
 POSTS = {"2026.11": "/blog/2026/11/04/release-202611/", "2026.10": "/blog/2026/10/07/release-202610/"}
 PATCH_NOTES = {
     "2026.11.1": ["- Fix MQTT discovery of lights ([@a] - [#10]) ([mqtt docs])",
@@ -47,15 +59,17 @@ PATCH_NOTES = {
 
 
 class FakeHA:
-    def __init__(self, story: str = "ok", *, installed: str = "2026.10.4", target: str = "2026.11.1",
+    def __init__(self, story: str = "ok", *, kind: str = "core", installed: str | None = None, target: str | None = None,
                  components: list[str] | None = None, down_s: float = 0.8, progress_polls: int = 1,
                  features: int | None = None):
-        self.story, self.installed, self.target = story, installed, target
-        self.version = installed
+        self.kind = kind
+        self.eid, self.title, frm, to, feats = KINDS[kind]
+        self.story, self.installed, self.target = story, installed or frm, target or to
+        self.version = self.installed
         self.components = list(COMPONENTS if components is None else components)
         self.down_s, self.progress_left = down_s, progress_polls
-        self.features = features if features is not None else (23 if story == "nobackup" else 31)
-        self.phase = "up"                 # up | progress | down | bad_gateway | starting
+        self.features = features if features is not None else (feats & ~8 if story == "nobackup" else feats)
+        self.phase = "up"                 # up | progress | down | bad_gateway | starting | away (the entity only)
         self.requests: list[tuple[str, str, object]] = []
         self.port = 0
         self.srv = None
@@ -99,6 +113,15 @@ class FakeHA:
 
     def _go_down_then_back(self) -> None:
         time.sleep(0.15)                 # the install call has its answer (or its dropped connection)
+        if self.kind in ("supervisor", "firmware"):       # Home Assistant stays up, the entity goes away
+            with self.lock:
+                self.phase = "away"
+            if self.story != "never":
+                time.sleep(self.down_s)
+                with self.lock:
+                    self.phase = "up"
+                    self.version = self.installed if self.story == "rollback" else self.target
+            return
         with self.lock:
             self.phase = "down"
         self._down()
@@ -114,8 +137,12 @@ class FakeHA:
     def entity(self) -> dict:
         with self.lock:
             busy = self.phase == "progress"
-            return {"entity_id": "update.home_assistant_core_update", "state": "on" if self.version != self.target else "off",
-                    "attributes": {"title": "Home Assistant Core", "installed_version": self.version,
+            if self.phase == "away":
+                return {"entity_id": self.eid, "state": "unavailable", "attributes": {"friendly_name": self.title or "Desk Lamp Firmware"}}
+            return {"entity_id": self.eid, "state": "on" if self.version != self.target else "off",
+                    "attributes": {"title": self.title, "installed_version": self.version,
+                                   "friendly_name": self.title or "Desk Lamp Firmware",
+                                   **({"device_class": "firmware"} if self.kind == "firmware" else {}),
                                    "latest_version": self.target, "in_progress": busy,
                                    "update_percentage": 40 if busy else None,
                                    "supported_features": self.features,
@@ -172,10 +199,10 @@ class FakeHA:
                     self.phase = "up"
                 if self.phase == "progress":
                     self.progress_left -= 1
-                    if self.progress_left < 0:
+                    if self.progress_left < 0 and self.story != "stuck":
                         threading.Thread(target=self._go_down_then_back, daemon=True).start()
                         self.progress_left = 10 ** 6
-            return self._json(h, 200, {"version": self.version, "state": state, "components": self.components,
+            return self._json(h, 200, {"version": self.version if self.kind == "core" else "2026.12.3", "state": state, "components": self.components,
                                        "safe_mode": False, "recovery_mode": False})
         if path == "/api/config/config_entries/entry":
             doms = sorted({c.split(".")[0] for c in self.components if c not in ("homeassistant", "http", "api")})
@@ -188,7 +215,7 @@ class FakeHA:
             return self._json(h, 200, {"entity_id": HACS_ENTITY, "state": "on", "attributes": {
                 "installed_version": "v5.15.7", "latest_version": "v5.18.0", "in_progress": False,
                 "supported_features": 23}})
-        if path == "/api/states/update.home_assistant_core_update":
+        if path == f"/api/states/{self.eid}":
             return self._json(h, 200, self.entity())
         if path == "/api/states":
             hurt = self.story == "hurts" and self.version == self.target
@@ -209,7 +236,7 @@ class FakeHA:
                 return self._json(h, 200, [])
             with self.lock:
                 self.phase = "progress"
-            if self.progress_left <= 0:
+            if self.progress_left <= 0 and self.story != "stuck":
                 threading.Thread(target=self._go_down_then_back, daemon=True).start()
             return self._json(h, 200, [])
         return self._json(h, 404, {"message": f"no fake for {method} {path}"})

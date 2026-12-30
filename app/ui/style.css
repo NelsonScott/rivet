@@ -528,7 +528,7 @@ input{font-family:var(--font)}
 .ew-remove{flex:none;color:var(--fg-2)}
 .ew-remove:hover{color:var(--fg)}
 .ew-manual{font-size:12px;color:var(--fg-2);white-space:nowrap;padding-left:12px}
-.ew-btn:has(.ew-manual),.ew-btn:has(.ew-restart-update){width:auto;min-width:112px}
+.ew-btn:has(.ew-manual),.ew-btn:has(.ew-restart-update),.ew-btn:has(.ew-local){width:auto;min-width:112px}
 .ew-row.open .chev{transform:rotate(180deg)}
 /* the panels under a row line up with its name: 18 px in, 112 px where the source tag sits */
 .ew-card{--ew-in:18px}
@@ -743,6 +743,15 @@ input{font-family:var(--font)}
 .r-log{margin:0 18px 12px 46px}
 .r-log .ew-log{margin:0}
 .ew-card.machine{--ew-in:46px}
+/* 2026-12-29: the checkbox for Update now, left of the dot (16 px + the row gap); foot lines, the "working" line
+   and "What changed" move along so the names and their words keep one edge */
+.ew-card.machine.ticks{--ew-in:76px}
+.ew-card.machine .cb,.ew-card.machine .cb-slot{align-self:flex-start;margin-top:2px}
+.ew-card.machine.ticks > :is(.foot,.mg-work){padding-left:48px}
+.ew-card.machine.ticks > .mg-x{margin-left:76px}
+.ew-group.machine .ew-sub .mg-more + .ew-bulk-run{margin-left:6px}
+.ew-then .ew-group.machine{margin:14px 0 0}
+.ew-then .ew-card + .ew-card,.ew-then .ew-group + .ew-card{margin-top:14px}
 .ew-card.machine > :is(.r-log,.ew-confirm,.ew-expand,.mg-x) + .row,.ew-card.machine > :is(.mg-ask,.mg-work) + .row{border-top:1px solid var(--row-line)}
 /* the one consent, asked once: the first row of the machine's card */
 .mg-ask{display:flex;align-items:center;gap:16px;padding:14px 46px 14px 18px;background:var(--accent-bg)}

@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 748 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 764 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -135,8 +135,14 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
 - Home Assistant core (2026-11-10, `backend/ha_core.py`): its release notes are read and
   judged against the integrations in use (patch/monthly in code, the model may only raise);
   installing needs `--confirmed`, checks the config, waits out the restart, never runs in a
-  safe-ones batch and runs last in a ticked one. HA OS / supervisor / firmware stay Open only.
+  safe-ones batch and runs last in a ticked one, only HA OS after it.
   QA: `backend/fixtures/fake_ha.py`, e2e `other-hacore` / `other-hacore-none`.
+- Home Assistant OS, the supervisor, device firmware (2026-12-29, `backend/ha_system.py`): Install in HA and a
+  checkbox wherever the entity has the INSTALL feature (without it: Open). No question, not even for a major; the
+  row's `reason` says what it costs. Judged only by the entity's `installed_version` read back once Home Assistant
+  is RUNNING. End of a batch: firmware, supervisor, core, OS (`Bridge.HA_LAST`, page `ewCoreLast`: keep both the
+  same). The supervisor's entity can lag 5 min behind, so do not shorten its wait. NOT proven on a real Home
+  Assistant. QA: `FakeHA(story, kind="os")`, `test_ha_system`, selftest "HA core", e2e `other-haos`.
 - A newer Fedora (`backend/release.py`) is one unticked dnf row; rivet-apply only
   downloads it, last; `--release-reboot` is the one command that restarts the machine.
 - Other machines (2026-12-27, `backend/machines.py`): the boxes in `~/.config/rivet/machines.json`
@@ -162,8 +168,9 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   read-only check (`after_check`: services still started, nothing missing, no broken links /
   dpkg consistent, no newly failed unit): a problem makes the row "Updated, but
   ..." in yellow and nothing is repaired or rolled back. `"hold_when_unwell": true` refuses while
-  health.json lists a check or the last state.json is an error. Machine rows are never ticked for Update now
-  (changed 2026-12-27 r: `other_tickable` refuses them; each has its own button) and never in the safe set.
+  health.json lists a check or the last state.json is an error. Machine rows with Update can be ticked for
+  Update now (2026-12-29, gone for two days in r): after the local rows, before HA core, `--confirmed` for a yellow
+  one because the tick was the consent; `machinePassword` asks once per machine before anything runs. Never in the safe set.
   QA: `fake_ssh.py` stories (`FAKE_SSH_BREW` / `_APT` / `_AFTER`), selftest "other machines",
   e2e `other-machines-apply`.
 - Tailscale on a Mac (2026-12-27 f, `backend/machines_tailscale.py`): no row while the app updates
@@ -239,8 +246,9 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   row's data, never from its id); what wants nothing is words in a foot line (`mgSplit`), not a row. `reason`
   is short and `detail` holds the long text (`backend/machines_words.py`, a hook at the end of
   `machines.check_one`): a new machine row with a long reason gets its sentence THERE, and tests read
-  `detail or reason`. A key and "…" on a button = it asks for the password; no sentence says so. Machine rows
-  are never ticked (`other_tickable`), so `machinePassword` is gone. A run's outcome is the row's sentence and
+  `detail or reason`. A key and "…" on a button = it asks for the password; no sentence says so. A machine row's
+  checkbox (2026-12-29, `ewTickable` / `other_tickable`, the same rule twice) sits left of the dot, `mgTicks` decides the
+  column for all machine cards at once; a tick never opens a panel. A run's outcome is the row's sentence and
   goes when `elsewhere.checked_at` changes (a fixture that keeps it constant keeps results forever). The
   removal of ONE package lives in that package's row (`mgPkgRun`). Restart Rivet queues behind a run
   (`restartApp {when_done}`, `_restart_tick`, `version.queued`). The routine question, "What changed" and
@@ -252,4 +260,12 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   QA: `test_machines_words`, selftest "queued restart", e2e `other-machines*`, `other-machines-page` (the real
   bridge on the fixtures of `other-machines-routine`, every answer a click), `newer` (`FAKE_APPLY_SLOW` keeps a
   run long enough).
+- Local actions (2026-12-29, `backend/local_actions.py`, `docs/LOCAL-ACTIONS.md`): the owner's own script behind a
+  row Rivet cannot run (`local-actions.json` in RIVET_CONFIG_DIR; no file = nothing changes). `offer()` runs after
+  `decide_action` and only over `open` / `copy` / null, so a new kind of row that must never get one belongs in
+  `eligible()`. The run believes neither the page nor state.json about what to start; exit 0 is a claim that the
+  collector's own check judges, 75 = needs you. `before` is asked by the bridge when the row's turn comes
+  (`_local_ask`), never by the tick; only Continue becomes `--confirmed`. Local rows run last in a batch. The scripts
+  themselves are private and never go in this repo.
+  QA: `backend/fixtures/local-action.sh` (one story per run), selftest "local actions", e2e `other-local`.
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

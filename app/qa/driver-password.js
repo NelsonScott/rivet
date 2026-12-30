@@ -2,8 +2,8 @@
  * machine's password. Update opens Rivet's native box (not the page: the driver types into it with the
  * QA-only command qaPassword and photographs the whole window with qaWindow). Cancel runs nothing; a wrong
  * password is said in the box, which takes one more; the right one runs the update. Then the NAS row (sudo
- * there): Restart Rivet is refused while the box is open, Cancel runs nothing, the password runs it. Machine
- * rows cannot be ticked for Update now any more (2026-12-27 r). Light + dark. The REAL rivet-apply with
+ * there) ticked for Update now (2026-12-29): the box comes before anything runs, Restart Rivet is refused while
+ * it is open, Skip leaves the row out and ticked, the password runs it. Light + dark. The REAL rivet-apply with
  * fixtures/fake_ssh.py; qa-e2e.sh checks what the "machines" saw and that the password is in no file. */
 (function () {
   const log = (m) => console.log('[QA] ' + SCENARIO + ': ' + m);
@@ -28,7 +28,7 @@
 
   // the redesign (2026-12-27 r): no banner. A run is the row's own sentence; the key on the button says it asks
   const run = (id) => st().ewRuns[id], hint = (id) => txt('.ew-hint', row(id)), btn = (id) => row(id) && row(id).querySelector('.ew-btn .btn');
-  const grp = (id) => q(`.ew-group[data-group="m:${id}"]`);
+  const grp = (id) => q(`.ew-group[data-group="m:${id}"]`), cb = (id) => row(id) && row(id).querySelector('.cb[data-action="ew-tick"]');
   until(() => row(BREW) && row(APT), 'the list is up');
   then(() => {
     log('Homebrew: "' + hint(BREW) + '" btn=' + txt('.ew-btn .btn', row(BREW)) + ' | apt: "' + hint(APT) + '" btn=' + txt('.ew-btn .btn', row(APT)));
@@ -39,7 +39,7 @@
     const rowsText = (id) => Array.from(grp(id).querySelectorAll('.ew-card.machine > :not(.mg-ask)')).map(e => e.innerText).join(' ');
     check(!/password/i.test(rowsText('laptop') + rowsText('nas')), 'no sentence about passwords in either group\'s rows');
     check(/^Asks for the password of MacBook, in a box\. Used for this one run, not saved\./.test(upd(BREW).title), 'the button\'s title says what the key means');
-    check(qa('.ew-group.machine .cb').length === 0, 'no tick boxes on machine rows');
+    check(cb(BREW) && cb(APT) && /^Include in Update now \(after the system updates\): Asks for the password of MacBook first\./.test(cb(BREW).title), 'both can be ticked; the title says the password is asked');
     check(upd(BREW).getBoundingClientRect().width === upd(APT).getBoundingClientRect().width, 'both buttons are one width');
     show(BREW);
   }, 4);
@@ -61,25 +61,41 @@
     show(BREW);
   });
   both(shot, 'password-done');
-  // the NAS: the same box for sudo there. While it is open Restart Rivet would throw the question away (2026-12-27 j)
-  then(() => upd(APT).click());
-  then(() => check(run(APT) && run(APT).phase === 'running' && /Waiting for the password of NAS/.test(hint(APT)), 'Update on the NAS waits for its password'), 5);
-  both(win, 'password-box-nas');
+  // the NAS (sudo there), ticked for Update now: the box comes before anything runs
+  then(() => { st().selected.clear(); cb(APT).click(); });
+  then(() => { check(st().ewTicked.has(APT) && !st().selected.size && !q('.ew-confirm'), 'only the NAS row is ticked, no panel'); show(APT); });
+  both(shot, 'password-nas-ticked');
+  then(() => q('[data-action="update-now"]').click());
+  then(() => check(!st().ewBatch && !!st().ewPwThen && !run(APT), 'Update now asks first; nothing has started'), 5);
+  both(win, 'password-box-ticked');
+  // while it is open Restart Rivet would throw the question away (2026-12-27 j)
   then(() => post({ cmd: 'restartApp' }));
-  until(() => /did not restart: a password was asked for/.test((st().toast || {}).msg || ''), 'Restart Rivet is refused while the box is open', () => check(run(APT) && run(APT).phase === 'running', 'the question is still there'));
+  until(() => /did not restart: a password was asked for/.test((st().toast || {}).msg || ''), 'Restart Rivet is refused while the box is open', () => check(!!st().ewPwThen, 'the question is still there'));
   then(() => type('', 'cancel'));
-  until(() => !run(APT), 'Cancel: nothing ran on the NAS', () => { check(!!upd(APT), 'its Update is still there'); upd(APT).click(); });
-  then(() => type('qa-c4nary-pw', 'ok'), 5);
-  until(() => run(APT) && run(APT).phase === 'done', 'with the password the apt update runs', () => {
+  until(() => run(APT) && run(APT).result === 'skipped' && !st().ewBatch, 'Skip: only that row is left out', () => {
+    log('skipped: ' + hint(APT) + ' | toast: ' + txt('.toast'));
+    check(/^Skipped: it needs the password of NAS\./.test(hint(APT)) && st().ewTicked.has(APT) && !!upd(APT), 'the row says why, stays ticked and keeps its button');
+    check(/Other software: 1 not run\./.test(txt('.toast')), 'the toast does not call it failed');
+  });
+  shot('password-nas-skipped');
+  // once more, now behind a system update: the box still comes first, the row runs on the result screen
+  then(() => { const c = q('.row:not(.cluster):not(.routine) > .cb[data-action="toggle-row"]:not(.disabled)'); if (c) c.click(); check(st().selected.size > 0, 'a system item is selected too'); });
+  then(() => q('[data-action="update-now"]').click());
+  then(() => { check(!!st().ewPwThen && st().view !== 'applying', 'the password is asked before the system update starts'); type('qa-c4nary-pw', 'ok'); }, 5);
+  until(() => run(APT) && run(APT).phase === 'done' && run(APT).result !== 'skipped', 'with the password the ticked row runs', () => {
     log('apt run: say=' + row(APT).dataset.say + ' "' + hint(APT) + '"');
     check(row(APT).dataset.say === 'ok' && /Updated 2 packages on NAS\./.test(hint(APT)), 'both packages went in');
-    show(APT);
+    check(!st().ewTicked.size, 'it ran: no longer ticked');
+    check(!!row(APT).closest('.ew-then .ew-card.machine') && txt('.ew-then .ew-group.machine .ew-sub-t') === 'NAS', 'on the result screen it sits in a card with its machine\'s name');
   });
+  until(() => st().apply && st().apply.thenState === 'done' && !st().ewBatch, 'the ticked run is over', () => check(txt('.then-sum') === '1 done', 'the result screen counts it: ' + txt('.then-sum')));
+  then(() => { const e = q('.ew-then'); if (e) e.scrollIntoView({ block: 'center' }); });
   both(shot, 'password-nas-done');
+  then(() => check(!!q('.ew-then') && run(APT) && row(APT).dataset.say === 'ok', 'the check that follows does not take the outcome off the result screen'));
   then(() => check(!/c4nary|not-the-one/.test(document.documentElement.outerHTML + JSON.stringify([st().ewRuns, st().doc])), 'the page never saw the password'));
 
   const timer = setInterval(() => {
-    if (Date.now() - t0 > 90000) { clearInterval(timer); log('DRIVER TIMEOUT at: ' + ((steps[0] || [])[2] || 'a step')); return; }
+    if (Date.now() - t0 > 110000) { clearInterval(timer); log('DRIVER TIMEOUT at: ' + ((steps[0] || [])[2] || 'a step')); return; }
     if (wait-- > 0) return;
     const s = steps.shift();
     if (!s) { clearInterval(timer); log(bad ? 'DRIVER FAILED (' + bad + ')' : 'DRIVER DONE'); return; }

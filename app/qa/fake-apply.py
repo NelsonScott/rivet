@@ -193,6 +193,24 @@ if "--other-update" in sys.argv and sys.argv[sys.argv.index("--other-update") + 
     srv.stop()
     sys.exit(rc)
 
+if os.environ.get("RIVET_FAKE_SCENARIO") == "haos" and "--other-update" in sys.argv \
+        and sys.argv[sys.argv.index("--other-update") + 1] == "ha:update.home_assistant_operating_system_update":
+    # Home Assistant OS (2026-12-29): the REAL ha_system.py against fake_ha.py, whose "VM" reboots. The
+    # first run comes back on the old version, the next one on the new. Requests: fake-ha-requests-<n>.json.
+    backend = os.path.join(HERE, "..", "..", "backend")
+    sys.path[:0] = [backend, os.path.join(backend, "fixtures")]
+    import fake_ha
+    sd = os.environ.get("RIVET_STATE_DIR") or os.path.expanduser("~/.local/state/rivet")
+    first = not os.path.exists(os.path.join(sd, "fake-ha-requests-1.json"))
+    srv = fake_ha.FakeHA("rollback" if first else "ok", kind="os", down_s=4.0, progress_polls=2).start()
+    os.environ.update(srv.env(), RIVET_HA_POLL_S="0.5", RIVET_HA_BACK_OLD_S="2")
+    import rivet_apply
+    rc = rivet_apply.main(sys.argv[1:])
+    with open(os.path.join(sd, "fake-ha-requests-%d.json" % (1 if first else 2)), "w") as fh:
+        json.dump([[m, p] for m, p, _d in srv.requests], fh)
+    srv.stop()
+    sys.exit(rc)
+
 _mrow = [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a in ("--other-update", "--other-remove", "--check-password")]
 if _mrow and _mrow[0].startswith("machine:"):
     # Another machine (2026-12-27 b): the REAL rivet-apply (machines_apply.py) with
@@ -213,6 +231,18 @@ if _mrow and _mrow[0].startswith("machine:"):
     if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-remove":       # 2026-12-27 g; the app asks for the password (h)
         env.update(FAKE_SSH_OLD="leftover,rar,only", FAKE_SSH_REMOVE="caskpassword")
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
+
+if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "other-local" \
+        and sys.argv[sys.argv.index("--other-update") + 1] == "ha:update.smart_plug_firmware":
+    # 2026-12-29: the REAL local_actions.run: the config, the script (fixtures/local-action.sh) and the version the
+    # fake plug is on ("world") are the ones qa/local_state.py wrote; Home Assistant is a small stand-in
+    sys.path[:0] = [HERE, os.path.join(HERE, "..", "..", "backend")]
+    import local_state
+    srv = local_state.fake_ha()
+    import rivet_apply
+    rc = rivet_apply.main(sys.argv[1:])
+    srv.shutdown()
+    sys.exit(rc)
 
 if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "other-hacs" \
         and sys.argv[sys.argv.index("--other-update") + 1] == "ha:update.alexa_media_player_update":

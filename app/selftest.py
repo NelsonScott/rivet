@@ -149,7 +149,7 @@ def machine_password(rows, core, mapt):
           "checked once, then the run gets it on stdin, never as an argument (%s)" % calls())
     check(Box.made[0].spec["label"] == "MacBook" and Box.made[0].spec["names"] == ["maccy"] and Box.made[0].closed == 1 and not b._asking,
           "the box knew what it asks for and is closed")
-    check(canary not in repr(vars(b)), "the bridge keeps nothing of it after the run")
+    check(canary not in repr(vars(b)) and b._pw is None, "the bridge keeps nothing of it after the run")
     everything += out
 
     # 2026-12-27 k: a macOS install runs for half an hour or more; closing the app would cut it off
@@ -235,17 +235,53 @@ def machine_password(rows, core, mapt):
           "wrong twice: the Remove is not started again (%s)" % calls())
     everything += out
 
-    # 2026-12-27 r: machine rows left "Update now". A ticked batch never asks, never opens an ssh session
+    # Update now with ticked rows (2026-12-29, back from h): asked once per machine, up front; Skip leaves out only what needs it
     local = next(r for r in rows if r["id"] == "npm:a")
-    b, out = fresh([RIGHT], [local, mpw, mixed])
-    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [mpw["id"], local["id"], mixed["id"]]}))
-    wait_for(lambda: any(m["event"].get("step") == "batch" for m in out if m.get("type") == "other") and not b.applying, 8000)
-    bt = next(m["event"]["batch"] for m in out if m.get("type") == "other" and m["event"].get("step") == "batch")
-    check(Box.made == [] and calls() == ["--other-update npm:a"] and bt["refused"] == [mpw["id"], mixed["id"]],
-          "ticked for Update now: the local row runs, machine rows are refused and nobody is asked (%s)" % bt)
+    second = dict(mpw, id="machine:laptop:su-clt", name="Command Line Tools")
+    macos = dict(mpw, id="machine:mini:su-macos", machine="mini", machine_label="Mac mini", action="restart_update")
+    batch = lambda out: next((m["event"]["batch"] for m in out if m.get("type") == "other" and m["event"].get("step") == "batch"), None)
+    b, out = fresh([RIGHT, ("cancel", None)], [local, core, mpw, second, mixed, macos])
+    ids = [local["id"], mpw["id"], second["id"], mixed["id"]]
+    b.handle(json.dumps({"cmd": "machinePassword", "ids": ids + [macos["id"]]}))
+    wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
+    check([x.spec["label"] for x in Box.made] == ["MacBook", "NAS"] and all(x.spec["batch"] and not x.spec["rest"] for x in Box.made)
+          and Box.made[0].spec["names"] == ["maccy", "maccy"], "one box per machine, before anything runs, and none for macOS itself, which is never ticked")
+    check([m for m in out if m.get("type") == "password"] == [{"type": "password", "ids": ids + [macos["id"]]}], "the page only hears that the asking is over")
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": ids}))
+    wait_for(lambda: batch(out) and not b.applying, 8000)
+    check(calls()[1:] == ["--other-update npm:a", "--other-update machine:laptop:brew --password-stdin right",
+                          "--other-update machine:laptop:su-clt --password-stdin right", "--other-update machine:nas:apt"],
+          "the local row, both MacBook rows with the password, the NAS row without it: no second question (%s)" % calls())
+    check(len(Box.made) == 2 and b._pw is None and canary not in repr(vars(b)), "forgotten when the run is over")
+    everything += out
+    b, out = fresh([("cancel", None)], [local, mpw])
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [mpw["id"], local["id"]]}))
+    wait_for(lambda: batch(out) and not b.applying, 8000)
+    bt = batch(out)
+    check(calls() == ["--other-update npm:a"] and bt["skipped"] == [mpw["id"]] and bt["ran"] == [local["id"]],
+          "skipped: only that row is left out, the rest runs (%s)" % bt)
+    b, out = fresh([WRONG, WRONG], [local, mpw])
+    b.handle(json.dumps({"cmd": "machinePassword", "ids": [mpw["id"], local["id"]]}))
+    wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [mpw["id"], local["id"]]}))
+    wait_for(lambda: batch(out) and not b.applying, 8000)
+    said = next(e["summary"] for e in dones(out) if e["other_id"] == mpw["id"])
+    check(calls()[-1] == "--other-update npm:a" and batch(out)["skipped"] == [mpw["id"]] and not said.startswith("Skipped")
+          and not any(m.get("type") == "error" for m in out), "wrong twice: that row says so itself (%s), the rest runs, no error screen" % said)
+    everything += out
+    b, out = fresh([RIGHT], [mpw])
     b.handle(json.dumps({"cmd": "machinePassword", "ids": [mpw["id"]]}))
-    check(Box.made == [] and not hasattr(b, "cmd_machinePassword") and not hasattr(b, "_pw"),
-          "the command that asked before Update now is gone, and nothing typed is kept anywhere")
+    wait_for(lambda: any(m.get("type") == "password" for m in out), 6000)
+    del restarts[:]
+    b.on_restart_app = lambda: restarts.append(1)
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    wait_for(lambda: restarts, 150)
+    check(not b._asking and not b.busy and refused(out) == HELD and restarts == [],
+          "Restart Rivet is refused while a typed password waits for its run (%s)" % refused(out))
+    check(b._pw == {"laptop": canary} and b._pw_tick() is False and b._pw is None, "typed, and then no run came: forgotten by the clock")
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    wait_for(lambda: restarts, 1000)
+    check(restarts == [1], "and then Rivet can restart")
     b, out = fresh([RIGHT], [local, mpw])
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [mpw["id"], local["id"]]}))
     wait_for(lambda: any(m["event"].get("step") == "batch" for m in out if m.get("type") == "other") and not b.applying, 8000)
@@ -1192,26 +1228,31 @@ def run():
              "action": "ha_install", "confirm": False, "warning": None}
     sup = dict(osrow, id="ha:update.sup", kind="supervisor")
     check(U.Bridge.other_tickable(core) and not U.Bridge.other_safe(core), "core: tickable, never in the safe set")
-    check(not any(U.Bridge.other_tickable(r) or U.Bridge.other_safe(r) for r in (osrow, sup, rows[6])),
-          "OS / supervisor / firmware: neither tickable nor safe, even with an install action")
+    fw = dict(osrow, id="ha:update.lamp", kind="firmware")
+    check(all(U.Bridge.other_tickable(r) and not U.Bridge.other_safe(r) for r in (osrow, sup, fw)),
+          "OS / supervisor / firmware with an install action (2026-12-29): tickable, never in the safe set")
+    check(not any(U.Bridge.other_tickable(r) or U.Bridge.other_safe(r) for r in (rows[6], dict(osrow, action="open"))),
+          "what Home Assistant only reports (Open) is neither")
     U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0},
-                                       "elsewhere": {"items": rows + [core, osrow]}})
+                                       "elsewhere": {"items": rows + [core, osrow, sup, fw]}})
     open(os.path.join(TMP, "other-calls.log"), "w").close()
     out = []
     b = U.Bridge(out.append)
-    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [core["id"], "ha:update.integ", "npm:a", "ha:update.os"], "ticked": True}))
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [osrow["id"], core["id"], sup["id"], "ha:update.integ", fw["id"], "npm:a", "ha:update.fw"], "ticked": True}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
     check(calls == ["--other-update ha:update.integ", "--other-update npm:a", "--ha-restart ha:_restart",
-                    "--other-update ha:update.home_assistant_core_update --confirmed"],
-          "ticked first, core still runs last: the integration, npm, the ONE HA restart, then core (%s)" % calls)
+                    "--other-update ha:update.lamp", "--other-update ha:update.sup",
+                    "--other-update ha:update.home_assistant_core_update --confirmed", "--other-update ha:update.os"],
+          "whatever the order of the ticks: the integration, npm, the ONE HA restart, firmware, supervisor, core, OS last (%s)" % calls)
     refused = [e["other_id"] for e in oevs() if e.get("step") == "done" and e["other"]["result"] == "refused"]
-    check(refused == ["ha:update.os"], "HA OS is refused, never run (%s)" % refused)
+    check(refused == ["ha:update.fw"], "firmware Home Assistant only reports is refused, never run (%s)" % refused)
     bt = [e for e in oevs() if e.get("step") == "batch"]
-    check(bt and bt[0]["batch"]["ran"] == ["ha:update.integ", "npm:a", core["id"]], "the batch lists core last")
+    check(bt and bt[0]["batch"]["ran"] == ["ha:update.integ", "npm:a", fw["id"], sup["id"], core["id"], osrow["id"]],
+          "the batch lists core, then HA OS last")
     out.clear()
     open(os.path.join(TMP, "other-calls.log"), "w").close()
-    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [core["id"], "npm:a"]}))
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [core["id"], osrow["id"], "npm:a"]}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
     check(calls == ["--other-update npm:a"], "\"Update the safe ones\" never sweeps core in, and passes no --confirmed (%s)" % calls)
@@ -1226,7 +1267,7 @@ def run():
           "the row's confirmation becomes --confirmed, nothing else does (%s)" % calls)
 
     # ------------------------------------- Other machines (2026-12-27 b)
-    print("\nother machines: never ticked, never in the safe set (2026-12-27 r: each row has its own button):")
+    print("\nother machines: tickable (2026-12-29), never in the safe set, after the local rows and before HA core:")
     mbrew = {"id": "machine:laptop:brew", "source": "machine", "name": "Homebrew", "machine": "laptop", "status": "ok",
              "severity": "patch", "action": "update", "confirm": True, "warning": None}
     mapt = dict(mbrew, id="machine:nas:apt", name="apt packages", machine="nas", confirm=False)
@@ -1237,7 +1278,8 @@ def run():
     mts = dict(mbrew, id="machine:laptop:tailscale", name="Tailscale", action="turn_on", confirm=False)   # 2026-12-27 f
     check(not U.Bridge.other_tickable(mts) and not U.Bridge.other_safe(mts),
           "Tailscale's \"Turn on\" is a setting: never ticked, never in the safe set")
-    check(not U.Bridge.other_tickable(mbrew) and not U.Bridge.other_tickable(mapt), "a machine row with Update cannot be ticked")
+    check(U.Bridge.other_tickable(mbrew) and U.Bridge.other_tickable(mapt), "a machine row with Update can be ticked, a yellow one too")
+    check(not U.Bridge.other_tickable(dict(mbrew, button="Clean up")), "a row that only removes leftovers (Clean up) cannot")
     check(not any(U.Bridge.other_safe(r) for r in (mbrew, mapt, mcopy, mmac)),
           "no machine row is ever in the safe set, not even a patch that needs no confirmation")
     check(not U.Bridge.other_tickable(mcopy) and not U.Bridge.other_tickable(mmac),
@@ -1250,10 +1292,11 @@ def run():
                          "ids": [core["id"], mbrew["id"], "npm:a", mapt["id"], mcopy["id"], mmac["id"], mts["id"]]}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
-    check(calls == ["--other-update npm:a", "--other-update %s --confirmed" % core["id"]],
-          "ticked: the local row, then core last; nothing on another machine (%s)" % calls)
+    check(calls == ["--other-update npm:a", "--other-update machine:laptop:brew --confirmed",
+                    "--other-update machine:nas:apt", "--other-update %s --confirmed" % core["id"]],
+          "ticked: the local row, then the machines one at a time (the one that asks with --confirmed), core last (%s)" % calls)
     refused = [e["other_id"] for e in oevs() if e.get("step") == "done" and e["other"]["result"] == "refused"]
-    check(refused == [mbrew["id"], mapt["id"], mcopy["id"], mmac["id"], mts["id"]], "every machine row in a ticked batch is refused, never run (%s)" % refused)
+    check(refused == [mcopy["id"], mmac["id"], mts["id"]], "a Copy row, macOS and the Tailscale setting are refused, never run (%s)" % refused)
     out.clear()
     open(os.path.join(TMP, "other-calls.log"), "w").close()
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [mapt["id"], mbrew["id"], "npm:a"]}))
@@ -1367,6 +1410,73 @@ def run():
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()), 4000)
     check([c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c] == calls, "a batch never starts a Fix it")
     os.environ["RIVET_CLAUDE_BIN"] = fake_claude
+
+    # ------------------------------------- local actions (2026-12-29)
+    print("\nlocal actions: a script of the owner's behind a row; `before` is asked when its turn comes:")
+    ask_of = lambda: [m["ask"] for m in out if m.get("type") == "local"]
+    lamp = {"id": "ha:update.lamp_fw", "source": "ha", "name": "Desk Lamp Firmware", "kind": "firmware", "status": "ok",
+            "severity": "patch", "action": "local", "button": "Update with my script", "confirm": False, "warning": None,
+            "local": {"before": "Plug the lamp in.", "minutes": 15}}
+    quiet = dict(lamp, id="npm:odd", source="npm", name="odd", kind=None, local={"before": None, "minutes": 15})
+    check(U.Bridge.other_tickable(lamp) and not U.Bridge.other_safe(lamp), "tickable though it is firmware, never in the safe set")
+    check(not U.Bridge.other_tickable(dict(lamp, status="updated")) and not U.Bridge.other_tickable(dict(lamp, source="machine")),
+          "not once it is updated, not on another machine")
+    U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0},
+                                       "elsewhere": {"items": rows + [core, lamp, quiet]}})
+
+    def calls_now():
+        return [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
+
+    def fresh():
+        open(os.path.join(TMP, "other-calls.log"), "w").close()
+        out.clear()
+        return U.Bridge(out.append)
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": lamp["id"], "confirmed": True}))
+    check(calls_now() == [] and not b.applying and ask_of() == [{"id": lamp["id"], "name": lamp["name"], "text": "Plug the lamp in.",
+          "label": "Update with my script"}], "its button asks first, whatever the page claims was confirmed; nothing started")
+    check(b.restart_blocker() == "an update waits for your answer", "Restart Rivet waits for the answer")
+    b.handle(json.dumps({"cmd": "ready"}))
+    check(len(ask_of()) == 2 and ask_of()[-1]["id"] == lamp["id"], "a page that loads again gets the question again")
+    b.handle(json.dumps({"cmd": "localAnswer", "id": "npm:odd", "go": True}))
+    check(b._local_ask is not None and calls_now() == [], "an answer about another row is no answer")
+    b.handle(json.dumps({"cmd": "localAnswer", "id": lamp["id"], "go": False}))
+    d = [e for e in oevs() if e.get("step") == "done"]
+    check(calls_now() == [] and ask_of()[-1] is None and d[-1]["other"]["result"] == "cancelled" and b._local_ask is None,
+          "Not now: nothing ran, the row is as before")
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": lamp["id"]}))
+    b.handle(json.dumps({"cmd": "localAnswer", "id": lamp["id"], "go": True}))
+    b.handle(json.dumps({"cmd": "localAnswer", "id": lamp["id"], "go": True}))     # a double click
+    wait_for(lambda: any(e.get("step") == "done" for e in oevs()) and not b.applying, 4000)
+    check(calls_now() == ["--other-update %s --confirmed" % lamp["id"]], "Continue runs it once, with --confirmed (%s)" % calls_now())
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": quiet["id"]}))
+    wait_for(lambda: any(e.get("step") == "done" for e in oevs()) and not b.applying, 4000)
+    check(calls_now() == ["--other-update npm:odd"] and not ask_of(), "one without `before` just runs, without --confirmed")
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [lamp["id"], quiet["id"], core["id"], "ha:update.integ", "npm:a"]}))
+    wait_for(lambda: bool(ask_of()) and not b.applying, 8000)
+    want = ["--other-update ha:update.integ", "--other-update npm:a", "--ha-restart ha:_restart", "--other-update %s --confirmed" % core["id"]]
+    check(calls_now() == want, "ticked first, it still waits until the rest, the HA restart and core are done; then it asks (%s)" % calls_now())
+    b.handle(json.dumps({"cmd": "localAnswer", "id": lamp["id"], "go": False}))
+    wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 6000)
+    bt = [e["batch"] for e in oevs() if e.get("step") == "batch"][0]
+    check(calls_now() == want + ["--other-update npm:odd"] and bt["skipped"] == [lamp["id"]] and lamp["id"] not in bt["ran"],
+          "Not now skips that row only, the next one runs (%s)" % calls_now()[-1:])
+    d = [e for e in oevs() if e.get("step") == "done" and e["other_id"] == lamp["id"]]
+    check([e["other"]["result"] for e in d] == ["skipped"], "and it is reported as skipped, so it stays ticked")
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [lamp["id"], quiet["id"]]}))
+    wait_for(lambda: bool(ask_of()), 4000)
+    b.handle(json.dumps({"cmd": "otherStop"}))
+    wait_for(lambda: any(e.get("step") == "batch" for e in oevs()), 4000)
+    check(calls_now() == [] and b._batch is None and b._local_ask is None and [e["batch"]["stopped"] for e in oevs() if e.get("step") == "batch"] == [True],
+          "Stop while it asks: nothing runs, nothing is left open")
+    b = fresh()
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [lamp["id"], quiet["id"]]}))
+    wait_for(lambda: any(e.get("step") == "batch" for e in oevs()), 4000)
+    check(calls_now() == [] and not ask_of(), "\"Update the safe ones\" never runs one and never asks")
 
     print("\nabuse: no Claude Code CLI: Fix it is not offered and not started:")
     os.environ["RIVET_CLAUDE_BIN"] = os.path.join(TMP, "no-such-claude")
