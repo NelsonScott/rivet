@@ -225,7 +225,7 @@ if os.environ.get("RIVET_FAKE_SCENARIO") in ("haos", "lanes") and "--other-updat
     sys.exit(rc)
 
 _mrow = [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a in ("--other-update", "--other-remove", "--check-password")]
-if _mrow and _mrow[0].startswith("machine:"):
+if _mrow and _mrow[0].startswith("machine:") and os.environ.get("RIVET_FAKE_SCENARIO") != "big":     # big: canned, below
     # Another machine (2026-12-27 b): the REAL rivet-apply (machines_apply.py) with
     # backend/fixtures/fake_ssh.py as ssh; the config and the fake machines' state are the ones
     # qa/fake-collect.py (machines-apply) left in the scratch state dir. Stories (2026-12-27 e, the
@@ -479,7 +479,7 @@ def simple():
                          "release": {"version": int(v), "downloaded": True, "status": "ok", "disabled_repos": ["copr:copr.fedorainfracloud.org:someone:tool"], "size": "3.1 GiB", "packages": 1834, "nvidia": True, "cause": None}},
              "release": {"version": int(v), "downloaded": True, "status": "ok", "size": "3.1 GiB", "nvidia": True}},
         ]
-    elif scenario == "lanes":
+    elif scenario in ("lanes", "big"):
         # 2026-12-30: a kernel day of about 18 s, ending in a verified module and a restart to offer
         pk = ["kernel-core", "mesa-dri-drivers", "systemd", "glibc", "firefox", "selinux-policy"]
         evs += [{"step": "install", "status": "progress", "pct": 15 * (i + 1), "msg": "Upgrade " + x, "log": "Upgrade " + x} for i, x in enumerate(pk)]
@@ -499,7 +499,7 @@ def simple():
         ]
     for e in evs:
         print(json.dumps(e) if isinstance(e, dict) else e, flush=True)
-        time.sleep(float(os.environ.get("QA_LANES_SYS", "1.2")) if scenario == "lanes" else 0.15)
+        time.sleep(float(os.environ.get("QA_LANES_SYS", "1.2")) if scenario in ("lanes", "big") else 0.15)
     return 3 if scenario == "crash" else 1 if scenario == "kmodfail" else 0
 
 

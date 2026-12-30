@@ -57,9 +57,19 @@ export default class extends Extension {
             this._mouse.notify_relative_motion(GLib.get_monotonic_time(), (x - px) / i, (y - py) / i);
             await wait(6);
         }
-        const [px, py] = global.get_pointer();
-        if (Math.abs(px - x) > 2 || Math.abs(py - y) > 2) console.error(`[hands] the pointer is at ${px},${py}, not ${x},${y}`);
-        invocation.return_value(null);
+        // on a busy computer the motions arrive later than they are sent: wait until it stands still, then correct
+        let at = [-1, -1];
+        for (let i = 0; i < 60; i++) {
+            const was = at;
+            await wait(15);
+            at = global.get_pointer().slice(0, 2);
+            if (at[0] !== was[0] || at[1] !== was[1]) continue;
+            if (Math.abs(at[0] - x) < 2 && Math.abs(at[1] - y) < 2) { invocation.return_value(null); return; }
+            this._mouse.notify_relative_motion(GLib.get_monotonic_time(), x - at[0], y - at[1]);
+            await wait(15);
+            at = [-1, -1];
+        }
+        invocation.return_error_literal(Gio.DBusError.quark(), Gio.DBusError.FAILED, `the pointer is at ${at}, not ${x},${y}`);
     }
 
     Button(down) {

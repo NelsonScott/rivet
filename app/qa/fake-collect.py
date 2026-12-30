@@ -35,6 +35,13 @@ os.makedirs(os.path.dirname(p), exist_ok=True)
 with open(os.path.join(os.path.dirname(p), "fake-collect.calls"), "a") as _fh:   # qa-e2e "steam" counts these
     _fh.write(" ".join(sys.argv) + "\n")
 
+if os.environ.get("RIVET_FAKE_SCENARIO") == "big":        # 2026-12-30: 300 updates, 60 rows on three machines; a check drops what was updated
+    sys.path.insert(0, here)
+    import big_state
+    was = {i["id"]: i for i in ((json.load(open(p)).get("elsewhere") or {}).get("items") or [])} if os.path.exists(p) else {}
+    big_state.big(doc)
+    doc["elsewhere"]["items"] = [i for i in doc["elsewhere"]["items"] if (was.get(i["id"]) or {}).get("status") != "updated"]
+
 if os.environ.get("RIVET_FAKE_SCENARIO") == "release":
     sys.path.insert(0, os.path.join(here, "..", "..", "backend"))
     import release, rules, triage

@@ -56,7 +56,7 @@
     clearInterval(beat);
     await until(() => st().run && st().run.phase === 'over', 'the run is over', 30000);
     await sleep(500);
-    check(txt('main h1') === 'All done' && !st().apply.failed, 'the title: ' + txt('main h1'));
+    check(txt('main h1') === 'System updates are done' && !st().apply.failed, 'the title: ' + txt('main h1'));
     check(txt('.tally').startsWith('12000 of 12000 packages installed'), 'the tally: ' + txt('.tally'));
     check(st().ewRuns[SAMBA] && st().ewRuns[SAMBA].ok && !st().ewRuns[PNPM] && st().ewTicked.has(PNPM), 'the row that ran is done, the one after Stop did not run and stays ticked');
     check(longest < 1500, 'the page never paused for long');

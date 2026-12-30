@@ -799,6 +799,21 @@
     el.menu.hidden = !state.menuOpen;
     const dark = document.documentElement.getAttribute('data-theme') === 'dark';
     el.themeBtn.querySelector('.sun').style.display = dark ? '' : 'none';
+  // 2026-12-30: a scroller stays the same element for as long as its screen is up. It used to be replaced with
+  // everything else, ten times a second during a run, and a turn of the wheel that was under way went with it.
+  function put(was, now) {
+    const inside = SCROLLERS.join(','), a = [...was.childNodes], b = [...now.childNodes];
+    const same = (x, y) => x.nodeName === y.nodeName && (x.nodeType !== 1 || !y.matches(inside) && !x.matches(inside) || x.classList[0] === y.classList[0] && x.id === y.id);
+    if (a.length !== b.length || !now.querySelector(inside) || !a.every((x, i) => same(x, b[i]))) { was.replaceChildren(...b); return; }
+    a.forEach((x, i) => {
+      const y = b[i];
+      if (x.isEqualNode(y)) return;
+      if (y.nodeType !== 1 || !(y.matches(inside) || y.querySelector(inside))) { x.replaceWith(y); return; }
+      for (const k of x.getAttributeNames()) if (!y.hasAttribute(k)) x.removeAttribute(k);
+      for (const k of y.getAttributeNames()) if (x.getAttribute(k) !== y.getAttribute(k)) x.setAttribute(k, y.getAttribute(k));
+      put(x, y);
+    });
+  }
     el.themeBtn.querySelector('.moon').style.display = dark ? 'none' : '';
     el.searchWrap.style.display = state.view === 'updates' ? '' : 'none';
     if (el.steamItem) el.steamItem.textContent = flags().steam_running ? 'Steam: running · pretend it quit' : 'Steam: closed · pretend it started';
@@ -818,9 +833,10 @@
     // somebody who scrolled up in the running log is reading: it follows the output again once it is at its end
     const was = el.main.querySelector('.log'), reading = was && was.scrollHeight - was.scrollTop - was.clientHeight > 40 ? was.scrollTop : null;
     renderHeader();
-    el.main.innerHTML = html;
+    const next = document.createElement('template'); next.innerHTML = html;
+    put(el.main, next.content);
     if (overlay !== _overlay) { el.overlay.innerHTML = overlay; _overlay = overlay; }      // an open list in Preferences survives the output of a run
-    keep.forEach(([sel, top]) => { const n = el.win.querySelector(sel); if (n) n.scrollTop = top; });
+    keep.forEach(([sel, top]) => { const n = el.win.querySelector(sel); if (n && n.scrollTop !== top) n.scrollTop = top; });
     if (state.view === 'applying' || (state.view === 'doctor' && state.doctor && /working|fixing/.test(state.doctor.phase))) { const log = el.main.querySelector('.log'); if (log) log.scrollTop = reading == null ? log.scrollHeight : reading; }
     if (focus && !document.activeElement.matches(focus)) { const n = el.win.querySelector(focus); if (n) n.focus({ preventScroll: true }); }
     holdStill(shown);
@@ -2587,20 +2603,23 @@
     const tone = failed || kmodBad ? 'bad' : warned ? 'warn' : '';
     const title = failed ? (someLanded ? 'Some updates failed' : 'Update failed')
       : kmodBad ? 'Applied — do not reboot yet'
-      : warned ? 'Updated, with a warning' : rel ? `Ready for Fedora ${esc(rel.version)}` : hold ? 'System updates are done' : 'All done';
+      : warned ? 'Updated, with a warning' : rel ? `Ready for Fedora ${esc(rel.version)}` : hold || left ? 'System updates are done' : 'All done';
     return `<div class="hero result ${tone}"><div class="inner">
       <div class="ring ${tone}">${failed ? '!' : kmodBad ? '⚠' : warned ? '!' : '✓'}</div>
+    const rows = a.then || [], left = rows.some(id => (a.held || []).includes(id) || !(state.ewRuns[id] || {}).ok);    // a ticked row failed or did not run: not "All done"
+    // 2026-12-30: under 50 rows nobody finds Restart now; a long list comes after the buttons
+    const buttons = `${waits ? `<p class="then-note" role="status">${esc(waits)}</p>` : ''}<div class="actions">${actions}</div>`, long = rows.length > 6;
       <h1>${title}</h1>
       <p class="cause">${esc(cause)}</p>
       ${counts ? `<div class="tally">${esc(counts)}</div>` : ''}
       ${missing ? `<div class="missing">${esc(missing)}</div>` : ''}
       ${rb ? `<div class="rebootline ${rbCls}">${esc(rb)}</div>` : ''}
       ${renderThen(a)}
-      ${waits ? `<p class="then-note" role="status">${esc(waits)}</p>` : ''}
-      <div class="actions">${actions}</div>
+      ${long ? '' : buttons}
       ${failed || warned || a.details ? details : ''}
     </div></div>`;
   }
+      ${long ? buttons : ''}
 
   // The Other-software rows ticked for Update now, under the system update's steps and on its result screen:
   // the same rows as in the list, a card per place that works by itself (2026-12-30), each with its own
@@ -2620,6 +2639,9 @@
     const sum = (xs) => `<span class="then-sum">${esc(ewTally(xs.filter(id => !held.includes(id))).join(' · '))}</span>`;
     const title = (l) => l.kind === 'local' ? 'Your own scripts' : l.label;
     const head = !many ? state1(cards[0].l) : going ? `<span class="ew-bulk-run">${b && b.stopping ? 'Stopping' : ewStopButton()}</span>` : sum(ids);
+    // a long list, when all is over: what failed first, or nobody finds it
+    const bad = (it) => { const r = state.ewRuns[it.id]; return r && r.phase === 'done' && !r.ok ? 0 : 1; };
+    if (a.thenState !== 'running') cards.forEach(c => { if (c.rows.length > 6) c.rows.sort((x, y) => bad(x) - bad(y)); });
     return `<div class="ew-then">
       <div class="ew-sub"><span class="ew-sub-t">Other software<span class="n">${n}</span></span>${head}</div>
       ${cards.map(({ l, rows }) => { const m = l.kind === 'machine';

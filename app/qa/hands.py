@@ -10,7 +10,7 @@ The mouse and the window live in the nested shell only (qa/hands@rivet.qa over i
   click x y ih [hold] [watch: [x, y]]   page pixels; ih = the page's innerHeight. Pressed for `hold` ms (90), as a
                                         finger does. With `watch`: ms from the press until that pixel of the
                                         SCREEN had another colour (`glass`), at most 5000.
-  wheel n | resize w h | maximize | unmaximize | close | open (what a click on Rivet's icon does)
+  wheel n_ [x y ih] | resize w h | maximize | unmaximize | close | open (what a click on Rivet's icon does)
                                         resize / maximize / unmaximize with corner {right, bottom, want}: `followed` =
                                         ms until the window has its new size AND the page's mark is in its corner
   stop | cont                           SIGSTOP / SIGCONT to the page's process
@@ -124,6 +124,10 @@ def do(c):
             out["glass"] = round((w["at"] - up) / 1000) if w.get("changed") else None
         return out
     if what == "wheel":
+        f = frame()
+        if "x" in c and f:                                # over that point of the page
+            call("Pointer", "(dd)", f["x"] + c["x"], f["y"] + f["h"] - c["ih"] + c["y"])
+            time.sleep(.15)
         return call("Wheel", "(i)", c["n_"]) or {}
     if what in ("resize", "maximize", "unmaximize", "close"):
         was, t0 = frame(), time.time()
