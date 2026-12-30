@@ -1408,9 +1408,32 @@ class Bridge:
             return
         if done.get("kmod_verified") is True:
             self.last_kmod_verified = True
+            self._run_lifted(done)
         log("recheck: kmod_verified=%r" % done.get("kmod_verified"))
         for ev in evs:
             self.push({"type": "doctor", "mode": "recheck", "event": ev})
+
+    def _run_lifted(self, ev):
+        """The kept run gets the new verdict too (2026-12-30 b): a page loaded again painted the old "do NOT
+        restart". A run that failed only on the module is a good one now; one with another problem stays failed."""
+        run = self._last_run
+        old = run["system"]["done"] if run else None
+        if not old or old.get("kmod_verified") is not False:
+            return
+        res = old.get("results") or {}
+        only = (str(old.get("cause") or "").startswith("The NVIDIA kernel module") and not old.get("error")
+                and not any(v.get("missing") or v.get("failed") for v in res.values() if isinstance(v, dict)))
+        new = dict(old, kmod_verified=True, reboot_required=bool(ev.get("reboot_required")))
+        if old.get("status") == "fail":
+            new.update({"status": "ok", "cause": None, "summary": ev.get("summary")} if only else
+                       {"cause": "The NVIDIA module is verified now. Something else in this run did not go through; the details have it."})
+        run["system"]["done"] = new
+        run["restart"] = self._restart_offer(run)
+
+    def _restart_offer(self, run):
+        done = run["system"]["done"] or {}
+        return ("blocked" if done.get("kmod_verified") is False else "release" if self.last_release and run["items"]
+                else "restart" if done.get("reboot_required") else "none")
 
     def _doctor_exit(self, proc, res, ctx):
         try:
@@ -2411,10 +2434,8 @@ class Bridge:
             self._lane_next(run, local)
 
     def _run_end(self, run):
-        done = run["system"]["done"] or {}
         run["phase"] = "over"
-        run["restart"] = ("blocked" if done.get("kmod_verified") is False else "release" if self.last_release and run["items"]
-                          else "restart" if done.get("reboot_required") else "none")
+        run["restart"] = self._restart_offer(run)
         self._run, self._last_run = None, run
         self._pw, self._pw_why = None, {}   # the run they were typed for is over
         self._push_run()

@@ -518,6 +518,24 @@ def never_stuck():
     wait_for(lambda: started().count(mac["id"]) == 2, 4000)
     check(asked == ["MacBook"] * 2 and started().count(mac["id"]) == 2, "a step that came back for the password: the click asks again, then runs")
     os.environ["LANES_PW"] = ""
+    # 6. the module check passed later on: a page loaded again does not get the old verdict back
+    quiet(b)
+    cause = "The NVIDIA kernel module for the new kernel could not be verified — do not reboot until it is."
+    for error, status in ((None, "ok"), ("disk full", "fail")):
+        b, got = begin()
+        b._sys_proc = None
+        b._system_spawn = lambda items: True
+        go(b, cmd="apply", items=["dnf:kernel"], then=[])
+        b._forward_event(json.dumps({"step": "done", "status": "fail", "cause": cause, "summary": "x", "error": error, "kmod_verified": False,
+                                     "reboot_required": True, "results": {"dnf": {"missing": []}}}))
+        check(b._last_run and b._last_run["restart"] == "blocked", "the module is not verified: blocked")
+        b._recheck_events([{"step": "done", "status": "ok", "kmod_verified": True, "reboot_required": True, "summary": "Verified."}])
+        got.clear()
+        go(b, cmd="ready")
+        m = next(m for m in got if m.get("type") == "run")
+        ev = m["replay"]["system"][-1]
+        check(m["run"]["restart"] == "restart" and ev["kmod_verified"] is True and ev["status"] == status and "do not reboot" not in str(ev.get("cause")),
+              "the re-check lifts it: a page loaded again may restart%s" % (", and what else failed stays failed" if error else ""))
     # @@MORE@@
     for k, v in keep.items():
         os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
