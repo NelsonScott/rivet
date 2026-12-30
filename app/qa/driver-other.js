@@ -1036,10 +1036,10 @@
       check(!/update --yes/.test(document.body.innerHTML), 'the command that does not exist on macOS is nowhere on the page');
       // the Pi looks after itself: one line
       check(txt('.ew-sub-t', grp('pi')) === 'Pi' && !rowsOf('pi').length && grp('pi').querySelectorAll('.foot').length === 1, 'Pi: no rows, one line');
-      check(/^Looks after itself: patches itself nightly \(Debian, Debian security, Raspberry Pi\), last run today \d\d:\d\d; restarts itself at 04:30 when an update asks\. Nothing waiting\.$/.test(foot('pi', 'self')), 'Pi: patches itself, last run, restart rule, nothing waiting');
+      check(/^Looks after itself: patches itself nightly \(Debian, Debian security, Raspberry Pi\), last run (today|yesterday) \d\d:\d\d; restarts itself at 04:30 when an update asks\. Nothing waiting\.$/.test(foot('pi', 'self')), 'Pi: patches itself, last run, restart rule, nothing waiting');
       // the NAS is off: one line with what it had an hour ago
       check(!rowsOf('nas').length && txt('.os', grp('nas')) === 'Debian 13, not reachable', 'NAS: no rows, the header says not reachable');
-      check(/^Not reachable \(asleep or off the network\), last reached today \d\d:\d\d\. Waiting there \(\d\d:\d\d\): apt: 2 packages\.$/.test(foot('nas', 'asleep')), 'NAS: one line, what waited there and as of when (' + foot('nas', 'asleep') + ')');
+      check(/^Not reachable \(asleep or off the network\), last reached (today|yesterday) \d\d:\d\d\. Waiting there \(\d\d:\d\d\): apt: 2 packages\.$/.test(foot('nas', 'asleep')), 'NAS: one line, what waited there and as of when (' + foot('nas', 'asleep') + ')');
       // a refused key is a failure, with the cure on the button
       const bk = grp('backup-vault').querySelector('.mg-row');
       check(txt('.name', bk) === 'Cannot log in' && txt('.ew-hint', bk) === 'Run ssh-copy-id backup@vault once in a terminal on this PC.' && !!bk.querySelector('.lead .risk.red') && txt('.os', grp('backup-vault')) === 'not checked', 'Backup box: red, "Cannot log in", the cure in one sentence');

@@ -32,6 +32,12 @@ FEED = {"Version": "1.90.6", "MacZipsVersion": "1.90.8"}
 TAILNET_IP = ".".join(["100", "64", "0", "9"])      # built here: the tree scan forbids a literal one
 
 
+def day_word(age_s: float) -> str:
+    """"today" or "yesterday" for the moment age_s seconds before NOW, from the two dates: between midnight and
+    03:00 three hours ago IS yesterday, and a test that hard-codes "today" fails every night in those hours."""
+    return "today" if dt.datetime.fromtimestamp(NOW - age_s).date() == dt.datetime.fromtimestamp(NOW).date() else "yesterday"
+
+
 def whole(row: dict) -> str:
     """Everything the collector says about a row: the long text (2026-12-27 r: `reason` is the short sentence)."""
     return row.get("detail") or row["reason"]
@@ -606,6 +612,26 @@ class Debian(unittest.TestCase):
         self.assertIn("has no apt", rows["apt"]["hint"])
 
 
+class When(unittest.TestCase):
+    """`when()` on fixed clocks, both sides of midnight: the wording must not depend on the hour the tests run."""
+
+    def test_today_yesterday_and_a_date(self):
+        at = lambda *a: dt.datetime(*a).timestamp()  # noqa: E731
+        now = at(2026, 12, 30, 0, 48)
+        self.assertEqual(M.when(at(2026, 12, 30, 0, 5), now), "today 00:05")
+        self.assertEqual(M.when(at(2026, 12, 29, 21, 48), now), "yesterday 21:48")
+        self.assertEqual(M.when(at(2026, 12, 28, 23, 59), now), "Dec 28")
+        self.assertEqual(M.when(at(2025, 12, 27, 9, 0), now), "Dec 27 2025")
+        iso = dt.datetime(2026, 12, 29, 21, 48).astimezone().isoformat()
+        self.assertEqual(M.when(iso, now), "yesterday 21:48")
+        self.assertEqual(M.when("not a time", now), "not a time")
+
+    def test_three_hours_ago_at_any_hour(self):
+        for hour in (0, 1, 2, 3, 12, 23):
+            now = dt.datetime(2026, 12, 30, hour, 30).timestamp()
+            self.assertTrue(M.when(now - 3 * 3600, now).startswith("yesterday " if hour < 3 else "today "), hour)
+
+
 class Unreachable(unittest.TestCase):
     PREV_AT = dt.datetime.fromtimestamp(NOW - 3 * 3600).astimezone().replace(microsecond=0).isoformat()
 
@@ -621,10 +647,10 @@ class Unreachable(unittest.TestCase):
         h = rows["_host"]
         self.assertEqual((h["status"], h["unreachable"]), ("cant_check", True))
         self.assertIn("did not answer over ssh (connect to host laptop port 22: Operation timed out)", h["hint"])
-        self.assertIn("Last reached today", h["hint"])
+        self.assertIn(f"Last reached {day_word(3 * 3600)}", h["hint"])
         self.assertIn("showing what it had then", h["hint"])
         self.assertEqual((entry["status"], entry["os"]), ("unreachable", "macOS 27.2.1"))
-        self.assertIn("Not reachable (asleep or off the network), last reached today", entry["note"])
+        self.assertIn(f"Not reachable (asleep or off the network), last reached {day_word(3 * 3600)}", entry["note"])
         self.assertEqual(set(rows), {"_host", "tailscale", "brew", "su-macos", "su-command-line-tools-for-xcode"})
         self.assertTrue(all(r.get("as_of") for k, r in rows.items() if k != "_host"))
         self.assertEqual(entry["rows"], 4)
