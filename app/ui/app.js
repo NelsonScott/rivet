@@ -51,6 +51,7 @@
     openClusters: new Set(),    // cluster ids whose member list is open
     routineOpen: readLS('rivet.routineOpen') === '1',   // the "Routine updates" accordion
     ewOpen: new Set(),          // Other-software row ids whose details are open (not pruned by state pushes)
+    shakes: {},                 // system update id -> the package in it that makes other machines and Home Assistant wait (lanes.SHAKES)
     ewRuns: {},                 // Other-software row id -> {phase: running|done, lines, msg, pct, ok, summary, restart}
     ewConfirm: null,            // the row id whose major-update confirmation is open
     ewBulkAsk: null,            // {group, ids}: the "Update the safe ones" confirmation on screen
@@ -108,9 +109,10 @@
     // A bug while handling one message must not take the UI down with it: the next
     // message (and the next click) still gets handled.
     try {
-      if (msg.type === 'state') onState(msg.state);
+      if (msg.type === 'state') { if (msg.shakes) state.shakes = msg.shakes; onState(msg.state); }
       else if (msg.type === 'settings') onSettings(msg.settings);
       else if (msg.type === 'progress') onProgress(msg.event);
+      else if (msg.type === 'many') onMany(msg.msgs || []);
       else if (msg.type === 'held') onHeld(msg.event);
       else if (msg.type === 'doctor') onDoctor(msg.mode, msg.event);
       else if (msg.type === 'other') onOther(msg.event);
@@ -126,6 +128,14 @@
       state.lastBug = { where: 'receive ' + msg.type, error: String((err && err.message) || err) };
       try { toast('Rivet hit a bug handling a ' + msg.type + ' message (see the console)', false, 6000); } catch (e) { /* render itself is guarded */ }
     }
+  }
+
+  // Lines of output of a run, up to a few hundred at once (rivet_app.py PageQueue): one paint for all of them
+  function onMany(msgs) {
+    const was = _quiet;
+    _quiet = true;
+    try { msgs.forEach(receive); } finally { _quiet = was; }
+    renderProgress();
   }
 
   function onError(msg) {
@@ -345,7 +355,7 @@
       a.failed = ev.status === 'fail';
       a.warned = !a.failed && (ev.status === 'warn' || (ev.warnings || []).length > 0);
       a.steps.forEach(s => {
-        if (s.state === 'active') s.state = a.failed ? 'fail' : 'done';
+        if (s.state === 'active' && a.failed) s.state = 'fail'; else if (s.state === 'active') finishStep(s);
         else if (s.state === 'pending' && !a.failed) { s.state = 'skip'; s.detail = 'nothing to do'; }
       });
       if (ev.summary) pushLog(a, ev.summary, a.failed || a.warned ? 'warn' : 'ok');
@@ -359,12 +369,12 @@
     // reported at all is marked skipped rather than claimed as done.
     const idx = a.steps.indexOf(s);
     for (let i = 0; i < idx; i++) {
-      if (a.steps[i].state === 'active') a.steps[i].state = 'done';
+      if (a.steps[i].state === 'active') finishStep(a.steps[i]);
       else if (a.steps[i].state === 'pending') { a.steps[i].state = 'skip'; a.steps[i].detail = 'nothing to do'; }
     }
 
     if (ev.status === 'fail') { s.state = 'fail'; a.failed = true; }
-    else if (ev.status === 'ok') { s.state = 'done'; s.pct = 100; s.warned = !!ev.warning; }
+    else if (ev.status === 'ok') { finishStep(s); s.pct = 100; s.warned = !!ev.warning; }
     else if (ev.status === 'skip') { s.state = 'skip'; }
     else { s.state = 'active'; }
     if (ev.pct != null) s.pct = ev.pct;
@@ -375,16 +385,25 @@
     }
     renderProgress();
   }
+  // What a step said last while it worked ("42 %", "3 of 9") is not true of a finished one (2026-12-29, a real
+  // run: Download, done, 42 %). Its own last word, when it has one, comes with its ok event.
+  function finishStep(s) { if (s.state === 'active') s.detail = ''; s.state = 'done'; }
   // 2026-12-29: a release download sends 11,000 lines in 30 s (one per package). A full render per line
   // left the page minutes behind: stuck on an old step, blank rows, clicks dead, and the "done" that
   // starts the ticked rows never handled. So: the first line of a burst paints at once, the rest at
   // most every 100 ms. Every other render (a click, the verdict) is immediate and cancels the timer.
-  let _progressAt = 0, _progressTimer = null;
+  // 2026-12-30: and on a slow or busy computer never more than about a third of the time goes into painting.
+  let _progressAt = 0, _progressTimer = null, _paintMs = 0;
   function renderProgress() {
     if (_quiet) return;
-    const now = Date.now();
-    if (now - _progressAt >= 100) { _progressAt = now; render(); return; }
-    if (!_progressTimer) _progressTimer = setTimeout(() => { _progressTimer = null; _progressAt = Date.now(); render(); }, 100);
+    const gap = Math.max(100, Math.min(1000, _paintMs * 3)), since = Date.now() - _progressAt;
+    if (since >= gap && !_progressTimer) { paintProgress(); return; }
+    if (!_progressTimer) _progressTimer = setTimeout(() => { _progressTimer = null; paintProgress(); }, Math.max(0, gap - since));
+  }
+  function paintProgress() {
+    const t0 = performance.now();
+    render();
+    _progressAt = Date.now(); _paintMs = performance.now() - t0;
   }
 
   /* ---- the run (2026-12-30, CONTRACT.md "Side by side") ----
@@ -412,6 +431,7 @@
       a.thenState = !run.ids.length ? null : !over ? 'running' : a.held.length === run.ids.length ? 'held' : 'done';
     }
     if (rp) readReplay(run, rp, a);
+    if (over) dropWaiting();
     if (over && !run.items.length) {        // only rows: they say it themselves, there is no result screen to leave
       send({ cmd: 'runSeen', id: run.id }); state.run = null;
     }
@@ -433,7 +453,7 @@
       if (run.ticked) for (const l of run.lanes) for (const id of l.ids) if (!l.ran.includes(id) || l.now === id) state.ewTicked.add(id);
       for (const id of run.later || []) state.ewTicked.add(id);
       for (const ev of rp.system || []) onProgress(ev);
-      if (a) a.log = (rp.log || []).map(line => ({ line: String(line), cls: '' }));
+      if (a) a.log = (rp.log || []).slice(-LOG_LINES).map(line => ({ line: clipLine(line), cls: '' }));
       for (const ev of rp.other || []) onOther(ev);
     } finally { _quiet = false; }
   }
@@ -465,9 +485,13 @@
     return now.length ? 'Updating ' + andList(now) : 'Finishing…';
   }
 
+  // What the page keeps of a run's output: the last lines, each cut where nobody reads on. The log file has all of
+  // it. (2026-12-30: 800 lines, some of 4,000 characters, were written out again at every paint: the page froze.)
+  const LOG_LINES = 200, LOG_CHARS = 400;
+  function clipLine(line) { const s = String(line); return s.length > LOG_CHARS ? s.slice(0, LOG_CHARS) + ' … (cut here; the log file has the whole line)' : s; }
   function pushLog(a, line, cls) {
-    a.log.push({ line: String(line), cls: cls || '' });
-    if (a.log.length > 800) a.log.splice(0, a.log.length - 800);
+    a.log.push({ line: clipLine(line), cls: cls || '' });
+    if (a.log.length > LOG_LINES) a.log.splice(0, a.log.length - LOG_LINES);
   }
 
   /* ------------------------------------------------------------------ */
@@ -614,6 +638,10 @@
   }
   const BADGE_TEXT = { security: 'SECURITY', reboot: 'REBOOT', rebuild: 'REBUILD', blocked: 'BLOCKED' };
 
+  function selected(pick, same) {
+    const was = [...state.selected].sort().join('\n'); pick();
+    if ([...state.selected].sort().join('\n') === was) toast(same, false, 3000);
+  }
   function selectSafe() {
     state.selected = new Set(allItems().filter(it => sweepable(it) && (effRisk(it) !== 'red' || isCritical(it))).map(it => it.id));
   }
@@ -693,6 +721,11 @@
   }
   applyLook();
 
+  // "Other software is still updating" is untrue the moment the run is over: it goes then, not when its time is up
+  function dropWaiting() {
+    if (!state.toast || !/still updating/i.test(state.toast.msg)) return;
+    clearTimeout(state.toastTimer); state.toast = null;
+  }
   function toast(msg, spin, ms) {
     if (_quiet) return;
     if (state.toastTimer) clearTimeout(state.toastTimer);
@@ -732,8 +765,26 @@
   const SCROLLERS = ['#list', '.hero.result', '.empty-held', '.applying', '.loading', '.modal-b'];
 
   let _quiet = false;            // a replay is being read: one paint at its end
+  // 2026-12-30: a paint replaces every element, and a click only counts when the element that was pressed is still
+  // there at the release. While output came in (a paint every 100 ms) that was hardly ever so: 0 of 10 clicks with a
+  // real mouse did anything. So while a button of the mouse is down nothing is painted; what came in meanwhile is
+  // painted right after the click. Not for longer than PRESS_MS: a release can get lost outside the window.
+  const PRESS_MS = 3000;
+  let _pressed = false, _owed = false, _pressTimer = null;
+  function released() {
+    if (!_pressed) return;
+    _pressed = false; clearTimeout(_pressTimer);
+    setTimeout(() => { if (_owed && !_pressed) render(); }, 0);          // after the click itself
+  }
+  document.addEventListener('pointerdown', () => { _pressed = true; clearTimeout(_pressTimer); _pressTimer = setTimeout(released, PRESS_MS); }, true);
+  document.addEventListener('pointerup', released, true);
+  document.addEventListener('pointercancel', released, true);
+  window.addEventListener('blur', released);
+
   function render() {
     if (_quiet) return;
+    if (_pressed) { _owed = true; return; }
+    _owed = false;
     if (_progressTimer) { clearTimeout(_progressTimer); _progressTimer = null; }
     try {
       renderAll();
@@ -742,6 +793,27 @@
     }
   }
 
+  let _overlay = '';
+  // what has the keyboard, so that it still has it in the new copy of the screen
+  function focusKey(n) {
+    if (!n || !n.dataset || !n.dataset.action || !(el.main.contains(n) || el.overlay.contains(n) || el.actions.contains(n))) return '';
+    return ['action', 'id', 'group', 'value', 'key', 'machine', 'pkg'].filter(k => n.dataset[k] != null).map(k => `[data-${k}="${CSS.escape(n.dataset[k])}"]`).join('');
+  }
+  // 2026-12-30: a scroller stays the same element for as long as its screen is up. It used to be replaced with
+  // everything else, ten times a second during a run, and a turn of the wheel that was under way went with it.
+  function put(was, now) {
+    const inside = SCROLLERS.join(','), a = [...was.childNodes], b = [...now.childNodes];
+    const same = (x, y) => x.nodeName === y.nodeName && (x.nodeType !== 1 || !y.matches(inside) && !x.matches(inside) || x.classList[0] === y.classList[0] && x.id === y.id);
+    if (a.length !== b.length || !now.querySelector(inside) || !a.every((x, i) => same(x, b[i]))) { was.replaceChildren(...b); return; }
+    a.forEach((x, i) => {
+      const y = b[i];
+      if (x.isEqualNode(y)) return;
+      if (y.nodeType !== 1 || !(y.matches(inside) || y.querySelector(inside))) { x.replaceWith(y); return; }
+      for (const k of x.getAttributeNames()) if (!y.hasAttribute(k)) x.removeAttribute(k);
+      for (const k of y.getAttributeNames()) if (x.getAttribute(k) !== y.getAttribute(k)) x.setAttribute(k, y.getAttribute(k));
+      put(x, y);
+    });
+  }
   function renderAll() {
     el.menu.hidden = !state.menuOpen;
     const dark = document.documentElement.getAttribute('data-theme') === 'dark';
@@ -760,13 +832,17 @@
     const overlay = (state.modal === 'settings' ? renderSettings() : state.modal === 'held-confirm' ? renderHeldConfirm()
       : state.modal === 'ew-bulk' ? renderEwBulkConfirm() : state.modal === 'ew-remove' ? renderEwRemoveConfirm() : '')
       + renderLocalAsk() + (state.toast ? renderToast() : '');
-    const keep = SCROLLERS.map(sel => { const n = el.main.querySelector(sel); return n && n.scrollTop ? [sel, n.scrollTop] : null; }).filter(Boolean);
-    const shown = new Set(entering().map(enterKey));
+    const keep = SCROLLERS.map(sel => { const n = el.win.querySelector(sel); return n && n.scrollTop ? [sel, n.scrollTop] : null; }).filter(Boolean);
+    const shown = new Set(entering().map(enterKey)), focus = focusKey(document.activeElement);
+    // somebody who scrolled up in the running log is reading: it follows the output again once it is at its end
+    const was = el.main.querySelector('.log'), reading = was && was.scrollHeight - was.scrollTop - was.clientHeight > 40 ? was.scrollTop : null;
     renderHeader();
-    el.main.innerHTML = html;
-    keep.forEach(([sel, top]) => { const n = el.main.querySelector(sel); if (n) n.scrollTop = top; });
-    if (state.view === 'applying' || (state.view === 'doctor' && state.doctor && /working|fixing/.test(state.doctor.phase))) { const log = el.main.querySelector('.log'); if (log) log.scrollTop = log.scrollHeight; }
-    el.overlay.innerHTML = overlay;
+    const next = document.createElement('template'); next.innerHTML = html;
+    put(el.main, next.content);
+    if (overlay !== _overlay) { el.overlay.innerHTML = overlay; _overlay = overlay; }      // an open list in Preferences survives the output of a run
+    keep.forEach(([sel, top]) => { const n = el.win.querySelector(sel); if (n && n.scrollTop !== top) n.scrollTop = top; });
+    if (state.view === 'applying' || (state.view === 'doctor' && state.doctor && /working|fixing/.test(state.doctor.phase))) { const log = el.main.querySelector('.log'); if (log) log.scrollTop = reading == null ? log.scrollHeight : reading; }
+    if (focus && !document.activeElement.matches(focus)) { const n = el.win.querySelector(focus); if (n) n.focus({ preventScroll: true }); }
     holdStill(shown);
     scheduleCheckTick();
   }
@@ -882,7 +958,7 @@
       el.actions.innerHTML = '';
       el.searchWrap.style.display = 'none';
       el.menu.hidden = true; state.menuOpen = false;
-      el.overlay.innerHTML = '';
+      el.overlay.innerHTML = ''; _overlay = '';
       el.main.innerHTML = `<div class="hero crash" data-crash="1"><div class="inner">
         <div class="ring bad">!</div>
         <h1>Rivet hit a bug drawing this screen</h1>
@@ -898,7 +974,9 @@
   function renderHeader() {
     const nOther = ewTickedIds().length;          // 2026-11-10: ticked Other-software rows run after the system ones
     const n = state.selected.size + nOther;
-    const nowTitle = nOther ? ` title="${state.selected.size ? `${plural(state.selected.size, 'system update')} and ` : ''}${plural(nOther, 'Other software update')}. Other machines and Home Assistant run at the same time as this PC"` : '';
+    const away = ewTickedIds().map(ewItemById).some(it => it && (ewMachine(it) || it.source === 'ha')), shaker = ewShaker();
+    const when = !away || !state.selected.size ? '' : shaker ? `. Other machines and Home Assistant start when the system updates are over, because they replace ${esc(shaker)}` : '. Other machines and Home Assistant run at the same time as this PC';
+    const nowTitle = !n ? ' title="Nothing is ticked"' : nOther ? ` title="${state.selected.size ? `${plural(state.selected.size, 'system update')} and ` : ''}${plural(nOther, 'Other software update')}${when}"` : '';
     const h = host();
     const os = h.os || 'Fedora';
     let sub;
@@ -1012,7 +1090,7 @@
       }
       shown += rows;
       out += `<div class="group-h"><span class="group-title">${esc(title)}<span class="n">${items.length}</span>${rows < items.length ? `<span class="rows" title="${items.length} packages shown as ${rows} rows">in ${rows} row${rows === 1 ? '' : 's'}</span>` : ''}</span>
-        <label class="selall" data-action="select-group" data-group="${esc(g.id)}"><span>Select all</span><span class="cb ${gAll ? 'on' : gAny ? 'mixed' : ''} ${pick.length ? '' : 'disabled'}"></span></label></div>
+        <label class="selall" data-action="select-group" data-group="${esc(g.id)}"${pick.length ? '' : ` title="Nothing here can be ticked now${gBlocked ? ': Steam is running' : ''}"`}><span>Select all</span><span class="cb ${gAll ? 'on' : gAny ? 'mixed' : ''} ${pick.length ? '' : 'disabled'}"></span></label></div>
         <div class="card" data-group="${esc(g.id)}">`;
       if (gBlocked) {
         out += `<div class="banner red"><span class="risk red"></span><span>Steam is running. Quit Steam before applying Flatpak runtime updates, or game launches break until Steam restarts.</span>
@@ -1169,10 +1247,13 @@
     if (ewLocal(it)) return true;      // 2026-12-29: your own script, firmware included
     return !!it && it.button !== 'Clean up' && !ewHeld(it) && it.status === 'ok' && (it.action === 'update' || it.action === 'ha_install');
   }
+  function ewShaker() { return [...state.selected].map(id => state.shakes[id]).find(Boolean); }
   function ewTickTitle(it) {
     if (state.ewTicked.has(it.id)) return 'Leave it out of Update now';
+    // 2026-12-30: on a day the system update restarts what the others are reached over, they come after it
+    const shaker = ewShaker(), beside = shaker ? `after the system updates, because they replace ${shaker}` : 'at the same time as the system updates';
     const when = ewCore(it) ? 'runs last and restarts Home Assistant: automations pause for a few minutes'
-      : ewLocal(it) ? 'after everything else' : ewMachine(it) || it.source === 'ha' ? 'at the same time as the system updates' : 'after the system updates';
+      : ewLocal(it) ? 'after everything else' : ewMachine(it) || it.source === 'ha' ? beside : 'after the system updates';
     return `Include in Update now (${when}): ${ewPasswordTitle(it)}${ewDoes(it, true)}`;
   }
   function ewCheckbox(it) {
@@ -1562,7 +1643,7 @@
     // 2026-12-27 r: the row shows one short sentence (`reason`); everything the collector knows is `detail`, here
     let h = `<div class="ew-mach">${it.detail || it.reason ? `<p class="${it.risk === 'red' ? 'bad' : ''}"><span class="lbl">Why</span>${esc(it.detail || it.reason)}</p>` : ''}`;
     // a problem comes first, so the row's one button is Fix it: the row's own verb is still here
-    if (mgKind(it, true) === 'fix' && it.action && !ewHeld(it)) h += `<p><button class="btn small mg-anyway" data-action="ew-update" data-id="${esc(it.id)}"${ewBusy() || mgWorking(it) ? ' disabled' : ''}>${esc(mgVerb(it))} anyway</button></p>`;
+    if (mgKind(it, true) === 'fix' && it.action && !ewHeld(it)) h += `<p><button class="btn small mg-anyway" data-action="ew-update" data-id="${esc(it.id)}"${ewBusy() || mgWorking(it) ? ' disabled title="Another update is running"' : ''}>${esc(mgVerb(it))} anyway</button></p>`;
     if (it.as_of) h += `<p class="small">${esc(it.machine_label || 'This machine')} did not answer at the last check. This is what it had at ${esc(ewWhen(it.as_of))}.</p>`;
     const ms = Array.isArray(it.members) ? it.members : [];
     const rm = ewRemovables(it);      // one: the row itself has its Remove, so the list has no second one
@@ -1739,7 +1820,7 @@
   }
   function mgButton(it) {
     const r = mgRun(it), running = !!r && r.phase === 'running', kind = mgKind(it, true), where = it.machine_label || 'that machine';
-    const off = running ? ' disabled' : mgWorking(it) ? ` disabled title="Rivet is working on ${esc(where)}"` : ewBusy() ? ' disabled title="Another update is running"' : '';
+    const off = running ? ' disabled title="It is running now"' : mgWorking(it) ? ` disabled title="Rivet is working on ${esc(where)}"` : ewBusy() ? ' disabled title="Another update is running"' : '';
     const pwTitle = `Asks for the password of ${where}, in a box. Used for this one run, not saved.`;
     if (kind === 'password') {
       const verb = r.kind === 'remove' && r.pkg ? 'Remove' : r.kind === 'fix' ? 'Fix it' : mgVerb(it);
@@ -1789,7 +1870,7 @@
     const key = ewPkgKey(p), r = mgPkgRun(it, key), where = it.machine_label || 'that machine';
     const mine = !!r && r.phase === 'running', done = !!r && r.phase === 'done', asks = done && !!r.password;
     const keeping = state.mgKeeping === it.machine + '|' + key;
-    const off = mine || keeping ? ' disabled' : mgWorking(it) ? ` disabled title="Rivet is working on ${esc(where)}"` : ewBusy() ? ' disabled title="Another update is running"' : '';
+    const off = mine || keeping ? ' disabled title="It is being done now"' : mgWorking(it) ? ` disabled title="Rivet is working on ${esc(where)}"` : ewBusy() ? ' disabled title="Another update is running"' : '';
     const say = mine ? esc(r.msg || 'Removing…') : keeping ? 'Keeping it…' : done && !asks && !r.ok && !/^(refused|skipped)$/.test(r.result || '') ? esc(r.summary || 'It could not be removed.')
       : 'Homebrew no longer offers it. Once removed it cannot be installed again.';
     const btn = asks ? `<button class="btn small mg-rm ew-password" data-action="ew-password" data-id="${esc(it.id)}"${off || ` title="Asks for the password of ${esc(where)}, in a box. Used for this one run, not saved."`}>${svgKey}Remove ${esc(p.name)}…</button>`
@@ -1858,7 +1939,7 @@
   }
   // The one consent, asked once per machine that Rivet may update ("apply": true) and never answered
   function mgConsent(m) {
-    const label = m.label || 'this machine', wait = state.mgRoutine === m.id ? ' disabled' : '';
+    const label = m.label || 'this machine', wait = state.mgRoutine === m.id ? ' disabled title="Writing down your answer"' : '';
     return `<div class="mg-ask" data-machine="${esc(m.id)}"><p class="q">Let Rivet do the routine things on ${esc(label)} by itself?<span class="why">Green updates, leftovers nothing uses, and its own fix steps after an update. It still asks before anything yellow, anything that cannot be undone, and any password.</span></p>
       <span class="act"><button class="mg-quiet" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="0"${wait}>Keep asking me</button><button class="btn small primary" data-action="mg-routine" data-machine="${esc(m.id)}" data-on="1"${wait}>Yes, do it</button></span></div>`;
   }
@@ -1966,7 +2047,7 @@
         ${pulls && pulls < rows.length ? `<p class="confirm-text fine">A pull restarts nothing: each row says what to restart afterwards.</p>` : ''}
         ${ha ? `<p class="confirm-text fine">Home Assistant takes a backup first where the add-on supports it.</p>` : ''}
         <div class="confirm-actions"><button class="btn" data-action="ew-bulk-cancel">Not now</button>
-          <button class="btn primary" data-action="ew-bulk-go"${picked.length ? '' : ' disabled'}>Update ${picked.length}</button></div></div>
+          <button class="btn primary" data-action="ew-bulk-go"${picked.length ? '' : ' disabled title="Nothing is ticked"'}>Update ${picked.length}</button></div></div>
     </div></div>`;
   }
 
@@ -1984,7 +2065,7 @@
       state.starting = false;           // 2026-12-30 b: refused as a whole (busy), there is no run message
       const info = ev.batch || {}, n = (info.ids || []).length - (info.ran || []).length;
       if (!state.run) state.ewBatch = null;
-      if (info.stopped) toast(`Stopped. ${n} not started.`, false, 4000);
+      if (info.stopped && state.view !== 'done') toast(`Stopped. ${n} not started.`, false, 4000);
       else if (info.ticked && state.view !== 'done') {     // the result screen says it per row; the list gets one line
         const ls = (info.lanes || []).filter(l => l.ids.length);
         const places = new Set(ls.map(l => l.kind === 'local' ? 'pc' : l.id)).size;   // your own scripts run on this PC
@@ -2033,7 +2114,7 @@
       if (ev.msg) r.msg = ev.msg;
       if (ev.pct != null) r.pct = ev.pct;
       const line = ev.log || (ev.status === 'fail' || ev.status === 'ok' ? ev.msg : null);
-      if (line) { r.lines.push(String(line)); if (r.lines.length > 200) r.lines.splice(0, r.lines.length - 200); }
+      if (line) { r.lines.push(clipLine(line)); if (r.lines.length > 200) r.lines.splice(0, r.lines.length - 200); }
       renderProgress();            // 2026-12-30: several rows stream at once
       return;
     }
@@ -2525,10 +2606,13 @@
       : kmodBad ? `${restartBtns}${fixBtn('primary')}`
       : reboot ? restartBtns + (warned ? fixBtn('') : '')
       : `<button class="btn primary" data-action="restart-later"${held}>Done</button>${warned ? fixBtn('') : ''}`;
+    const rows = a.then || [], left = rows.some(id => (a.held || []).includes(id) || !(state.ewRuns[id] || {}).ok);    // a ticked row failed or did not run: not "All done"
+    // 2026-12-30: under 50 rows nobody finds Restart now; a long list comes after the buttons
+    const buttons = `${waits ? `<p class="then-note" role="status">${esc(waits)}</p>` : ''}<div class="actions">${actions}</div>`, long = rows.length > 6;
     const tone = failed || kmodBad ? 'bad' : warned ? 'warn' : '';
     const title = failed ? (someLanded ? 'Some updates failed' : 'Update failed')
       : kmodBad ? 'Applied — do not reboot yet'
-      : warned ? 'Updated, with a warning' : rel ? `Ready for Fedora ${esc(rel.version)}` : hold ? 'System updates are done' : 'All done';
+      : warned ? 'Updated, with a warning' : rel ? `Ready for Fedora ${esc(rel.version)}` : hold || left ? 'System updates are done' : 'All done';
     return `<div class="hero result ${tone}"><div class="inner">
       <div class="ring ${tone}">${failed ? '!' : kmodBad ? '⚠' : warned ? '!' : '✓'}</div>
       <h1>${title}</h1>
@@ -2536,9 +2620,9 @@
       ${counts ? `<div class="tally">${esc(counts)}</div>` : ''}
       ${missing ? `<div class="missing">${esc(missing)}</div>` : ''}
       ${rb ? `<div class="rebootline ${rbCls}">${esc(rb)}</div>` : ''}
+      ${long ? buttons : ''}
       ${renderThen(a)}
-      ${waits ? `<p class="then-note" role="status">${esc(waits)}</p>` : ''}
-      <div class="actions">${actions}</div>
+      ${long ? '' : buttons}
       ${failed || warned || a.details ? details : ''}
     </div></div>`;
   }
@@ -2555,6 +2639,9 @@
     const heldLine = (more ? `<div class="then-held then-later">${esc(more)}</div>` : '') + (held.length ? `<div class="then-held">${esc(`The ${plural(held.length, 'ticked Other software update')} ${held.length === ids.length ? '' : 'of this PC '}did not run because the system update failed. ${held.length === 1 ? 'It is' : 'They are'} still ticked.`)}</div>` : '');
     const cards = lanes.map(l => ({ l, rows: l.ids.filter(id => !held.includes(id)).map(id => (a.thenRows || {})[id] || ewItemById(id)).filter(Boolean) })).filter(c => c.rows.length);
     if (!cards.length) return heldLine;
+    // a long list, when all is over: what failed first, or nobody finds it
+    const bad = (it) => { const r = state.ewRuns[it.id]; return r && r.phase === 'done' && !r.ok ? 0 : 1; };
+    if (a.thenState !== 'running') cards.forEach(c => { if (c.rows.length > 6) c.rows.sort((x, y) => bad(x) - bad(y)); });
     const many = cards.length > 1, n = cards.reduce((x, c) => x + c.rows.length, 0), going = a.thenState === 'running';
     const restarts = (l) => l.kind === 'ha' && state.ewHaRestart ? `<span class="ew-bulk-run"><span class="spin"></span><span>${esc(state.ewHaRestart.msg || 'Restarting Home Assistant…')}</span></span>` : '';
     const state1 = (l) => going && b ? restarts(l) || (ewLaneBusy(l) ? ewLaneRun(l, !many) : l.over ? sum(l.ids) : '') : sum(l.ids);
@@ -2867,8 +2954,9 @@
     },
     'restart-cancel': () => { send({ cmd: 'restartCancel' }); },
     'quit-steam': () => { toast('Asking Steam to quit…', true, 4000); send({ cmd: 'quitSteam' }); },
-    'select-safe': () => { state.menuOpen = false; if (state.view === 'updates') selectSafe(); },
-    'select-security': () => { state.menuOpen = false; if (state.view === 'updates' && securityCount()) selectSecurity(); },
+    // 2026-12-30: with that selection on screen already, a click changed nothing and said nothing
+    'select-safe': () => { state.menuOpen = false; if (state.view === 'updates') selected(selectSafe, 'The safe ones are already selected.'); },
+    'select-security': () => { state.menuOpen = false; if (state.view === 'updates' && securityCount()) selected(selectSecurity, 'The security updates are already selected, and nothing else.'); },
     'select-all-global': () => {
       const pool = allItems().filter(sweepable);
       const on = pool.length && pool.every(it => state.selected.has(it.id));

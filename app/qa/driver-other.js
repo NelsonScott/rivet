@@ -192,7 +192,7 @@
     then(() => { row('npm:pnpm').click(); }, 2);
     then(() => {
       check(!!q('.ew-expand[data-id="npm:pnpm"]'), 'pnpm details open before the ruff run');
-      flashMo.observe(q('#main'), { childList: true });
+      flashMo.observe(q('#main'), { childList: true, subtree: true });      // 2026-12-30: the list itself stays, what is in it is new
       log('Update on ruff'); row('uv:ruff').querySelector('[data-action="ew-update"]').click();
     }, 1);
     until(() => runOf('uv:ruff'), 'the run panel opens', () => {

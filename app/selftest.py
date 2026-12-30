@@ -448,6 +448,30 @@ def never_stuck():
     b._run_begin([], [npm["id"], npm2["id"]], False)
     wait_for(lambda: batch(got), 4000)
     check(b._run is None and not b.busy and len(done(got, npm["id"]) + done(got, npm2["id"])) == 2, "one that hits every row: each says so, and it still ends")
+    # Rivet trips AFTER the row's process has started (2026-12-30 c): the row runs, so its place waits for its end
+    for what in ("while it is noted", "while the password is given", "while the page is told"):
+        quiet(b)
+        b, got = begin()
+        boom, first = [], mac["id"] if "password" in what else npm["id"]
+        owner, name = {"noted": (b, "_track"), "given": (b, "_give"), "told": (b, "_push_run")}[what.split()[-1]]
+
+        def trip(*a, real=getattr(owner, name)):
+            out = real(*a) if name != "_give" else None
+            if not boom and first in started_or_spawned(b):
+                boom.append(1)
+                raise RuntimeError("boom")
+            return out
+        started_or_spawned = lambda b: [x["now"] for x in (b._run or {"lanes": []})["lanes"] if x.get("proc")]
+        setattr(owner, name, trip)
+        second = row("machine:laptop:apt", machine="laptop", machine_label="MacBook", confirm=True)
+        state(npm, npm2, mac, second, addon)
+        two = [mac["id"], second["id"]] if first == mac["id"] else [npm["id"], npm2["id"]]
+        go(b, cmd="otherUpdateMany", ids=two, ticked=True)
+        wait_for(lambda: batch(got), 8000)
+        when = {ln.split(" ")[2] + " " + ln.split(" ")[1]: float(ln.split(" ")[0]) for ln in open(say).read().splitlines()}
+        check(boom and started() == two and when[two[1] + " start"] >= when[two[0] + " end"], "it trips %s: the next row waits for the running one (%s)" % (what, started()))
+        check([e["other"]["result"] for e in done(got, two[0])] == ["updated"] and b._run is None and not b.busy, "and the row is what its process says, once (%s)" % what)
+    state(npm, npm2, mac, addon)
     # "the system update pulls the ground away": tailscale is in it, so the other places wait for its end
     quiet(b)
     ids = [npm["id"], npm2["id"], mac["id"], addon["id"]]
@@ -718,6 +742,45 @@ def side_by_side(rows, core, mbrew, mapt):
         os.environ.pop("RIVET_APPLY_CMD", None)
     else:
         os.environ["RIVET_APPLY_CMD"] = old
+
+
+def page_queue():
+    """2026-12-30: PageQueue, what stands between a run that prints without a pause and the page."""
+    print("\nthe page's queue (a flood of output, a page that does not answer):")
+    sent, timers = [], []
+    pq = U.PageQueue(lambda obj, taken: sent.append((obj, taken)), later=lambda ms, fn: timers.append(fn))
+    line = lambda i, t="progress": {"type": t, "event": {"step": "install", "status": "progress", "log": "line %d" % i}}
+    logs = lambda: [m["event"]["log"] for obj, _t in sent if obj["type"] == "many" for m in obj["msgs"]]
+
+    def tick():
+        todo, timers[:] = timers[:], []
+        for fn in todo:
+            fn()
+    for i in range(5):
+        pq.push(line(i))
+    check(sent == [] and len(timers) == 1, "lines wait for each other")
+    tick()
+    check(len(sent) == 1 and logs() == ["line %d" % i for i in range(5)], "and go out together, in order")
+    for i in range(5, 12005):
+        pq.push(line(i))
+    tick()
+    check(len(sent) == 1 and len(pq.lines) <= 2 * pq.KEEP, "a page that has not taken the last bundle gets no other; %d of 12000 lines are kept meanwhile" % len(pq.lines))
+    end = {"type": "progress", "event": {"step": "install", "status": "ok", "msg": "done"}}
+    pq.push(end)
+    check(sent[-1][0] is end and logs()[-1] == "line 12004", "a step that ends is never dropped, and comes after the lines before it")
+    sent[0][1]()
+    sent[1][1]()
+    pq.push(line(1, "other"))
+    tick()
+    check(sent[-1][0]["type"] == "many", "it answered: the next bundle goes out")
+    pq.reset()
+    pq.push(line(2))
+    tick()
+    n = len(sent)
+    sent[-2][1]()                                        # the answer of the page that is gone
+    pq.push(line(3))
+    tick()
+    check(n == len(sent) and pq.waiting, "a page that died: its late answer does not count for the new one")
 
 
 def machine_answers():
@@ -1091,9 +1154,9 @@ def run():
           % [e.get("status") for e in evs])
     check(evs[-1]["held"]["result"] == "awaiting_verify" and not evs[-1].get("synthetic"),
           "the backend's own done event is the verdict")
-    n0 = CHUNKS[0]
-    wait_for(lambda: False, 400)
-    check(CHUNKS[0] - n0 == 0, "held reader is idle after EOF too")
+    quiet = lambda n: (wait_for(lambda: CHUNKS[0] != n, 400), CHUNKS[0] == n)[1]
+    # the end of file itself may come after the verdict on a busy computer: one more read, then none
+    check(quiet(CHUNKS[0]) or quiet(CHUNKS[0]), "held reader is idle after EOF too")
 
     out.clear()
     b.handle(json.dumps({"cmd": "verifyHeld", "ref": REF, "timeout": 5}))
@@ -1763,6 +1826,7 @@ def run():
           "Remove on another machine: one named package, and only a well-formed name is passed on (%s)" % calls)
     machine_password(rows, core, mapt)
     never_stuck()
+    page_queue()
     machine_answers()
     side_by_side(rows, core, mbrew, mapt)
     del os.environ["RIVET_COLLECT_CMD"]

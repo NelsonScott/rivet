@@ -86,7 +86,7 @@
       check(/^Updating 2 of 2/.test(txt('.ew-bulk-run', place('ha'))) && /^Updating 1 of 1/.test(txt('.ew-bulk-run', place('m:laptop'))), 'each card counts its own rows');
       check(qa('[data-action="ew-bulk-stop"]').length === 1 && txt('[data-action="ew-bulk-stop"]') === 'Stop after these', 'one Stop, for all of them');
       noJargon();
-      count = new MutationObserver(() => { paints++; }); count.observe(q('#main'), { childList: true });
+      count = new MutationObserver(() => { paints++; }); count.observe(q('#main'), { childList: true, subtree: true });
     });
     then(() => {}, 20);
     then(() => { count.disconnect(); check(paints > 0 && paints <= 26, 'three streams at once: ' + paints + ' paints in 2 s (at most one every 100 ms)'); });

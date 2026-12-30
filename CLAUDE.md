@@ -70,6 +70,11 @@ scripts/test.sh list     # what is in each tier, with counts
 - Every script that starts a nested shell sources `app/qa/nested-shell.sh` and calls
   `qa_mask_services` first: portals, gvfs, evolution and the file indexer stay off the private bus
   (they cost about 10 inotify instances a session and would index the real HOME).
+- The window and the page under stress (2026-12-30): e2e `flood`, `frozen*`, `window*`, `big*`, `buttons*`, `small`
+  (`WINDOW_SCENARIOS`). They get `qa/driver-lib.js` and a real mouse and window manager from outside the page
+  (`qa/hands.py`, a shell extension in the nested shell); a console error fails them. A new button must change something
+  or ask for something when pressed, and say why (a title) while it is grey, or `buttons*` fails. `QA_APPDIR=<checkout>/app`
+  runs any scenario on another version. With `RIVET_QA_JS` set, Restart now never reaches logind.
 - Known red on 2026-12-24, both older than the tiers: e2e `looks` (the "AI" tag is 4.19:1 in Nord
   dark) and e2e `abuse-noclaude` (the check `!/restart/i` meets "No restart needed.").
 - Small gives every test module a scratch `RIVET_STATE_DIR` / `RIVET_CONFIG_DIR`; a module run

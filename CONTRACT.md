@@ -1,5 +1,11 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Added 2026-12-30 c: `{"type": "many", "msgs": [...]}`.** Lines of output (`progress` / `other` events with
+> `status: "progress"`) reach the page in bundles of at most 300, about every 50 ms and never before the page took
+> the last one (`PageQueue` in `app/rivet_app.py`); of a burst the oldest lines are dropped, the log file has them all.
+> `msgs` are messages as before, to be handled in order. Every other message still comes by itself, after the
+> lines that came before it, and is never dropped. The page keeps the last 200 lines, each cut at 400 characters.
+>
 > **Changed 2026-12-30: side by side (`backend/lanes.py`, the run engine in `app/rivet_app.py`).** Why: a ticked
 > Update now did everything one after the other, although this PC, a Mac and Home Assistant do not touch each
 > other; and the page drove what came after the system update, so when it froze (Dec 29) the ticked rows never ran
@@ -25,8 +31,8 @@
 >   every lane after its current row.
 > - *Restart*: Restart now, Restart Rivet (`restart_blocker`, `_restart_tick`) and the check afterwards wait for
 >   all lanes; the bridge refuses an early `restart` ("Not yet: ..."), whatever the page shows.
-> - *A page that dies* is loaded again (3 times a minute at most); a page that does not answer is started again when
->   Rivet is opened again. A closed window comes back when a question waits. The run notices none of it.
+> - *A page that dies* is loaded again (3 times a minute at most); a page that does not answer is started again 2 s
+>   after Rivet was opened again, and by itself after 30 s while anything runs (`_page_ping`, 30 c). A closed window comes back when a question waits. The run notices none of it.
 > - *Files*: with more than one lane, the `rivet-apply` processes of machines and Home Assistant get `RIVET_LANE` and write
 >   `apply-<lane>.log`; `apply.log` stays this PC's. Every patch of a shared file is read, changed and written
 >   inside `common.state_lock()`. Each of a run's processes holds run_lock shared, so the routine never works
@@ -2158,7 +2164,8 @@ view shows the investigation live (steps card + log drawer), then the diagnosis 
 what happened, reboot verdict, actions, fix card with the exact commands, risk and root chips,
 evidence under Show details), then **Run the fix** → streamed → Fixed / The fix did not work.
 Python pushes to JS by evaluating `window.rivet.receive(<json>)` with messages:
-`{"type":"state", "state": <state.json>}`, `{"type":"progress", "event": <apply event>}`,
+`{"type":"state", "state": <state.json>, "shakes": {row id: package}}` (`shakes`, 2026-12-30: the system updates
+the other machines and Home Assistant wait for, `lanes.SHAKES`; only for what a checkbox says), `{"type":"progress", "event": <apply event>}`,
 `{"type":"settings", "settings": {...}}`, `{"type":"error", "msg"}`, `{"type":"run", "run", "replay"?}` (2026-12-30).
 `quitSteam` (amended 2026-11-10): `flatpak kill com.valvesoftware.Steam`, then the Steam-only
 re-check with `--wait-gone 5` (see "Steam-only re-check"); no collector run, no `checking` state,
