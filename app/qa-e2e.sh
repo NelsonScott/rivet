@@ -37,7 +37,8 @@
 # result screen; a failed system run keeps them ticked; only Other rows: no system run at all; the
 # bridge's start order is checked in its log); "other-hacore" / "other-hacore-none" (2026-11-10) show the
 # investigated Home Assistant core row (red: touches MQTT / amber: none touch), its confirmation, the
-# expected restart and the outcome (back on the new version / rolled back); "other-machines" (2026-12-27) shows
+# expected restart and the outcome (back on the new version / rolled back); "other-haos" (2026-12-29) installs Home Assistant OS
+# from its row (no question; back on the old version, then ticked with an add-on and back on the new one); "other-machines" (2026-12-27) shows
 # Other machines from the real machines.py through fixtures/fake_ssh.py (groups, status lines, colours, no Update); "other-machines-apply" (2026-12-27 b) switches "apply" on and runs the
 # real rivet-apply through fake_ssh.py (confirmation, a streamed run, amber / green / "Updated, but", the hold); "newer" (2026-12-27 j) runs the app from a scratch git
 # checkout, commits there under the open window and restarts it for real (qa/driver-newer.js); "other-real" looks at THIS box's state.json, presses
@@ -57,10 +58,10 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam newer held other-bulk other-hacore other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real steam newer held other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
   [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
@@ -315,6 +316,13 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=$APPLY_SC \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py" ;;
   esac
+  if [ "$SC" = other-haos ]; then
+    # 2026-12-29: Home Assistant OS. The row comes from the REAL collect_ha, Install in HA runs the REAL
+    # ha_system.py, both against a fake_ha.py on 127.0.0.1 whose "VM" reboots.
+    DRIVER=$HERE/qa/driver-other.js; LIMIT=130; APPLY_SC=haos
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=haos \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
+  fi
   if [ "$SC" = other-machines ]; then
     # 2026-12-27: Other machines. fake-collect runs the REAL machines.py through fixtures/fake_ssh.py
     # before the app starts (a Mac, a self-patching Pi, a NAS that is off, a box that refuses the key).
@@ -601,6 +609,14 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     echo "$SC: bridge ran the core install with --confirmed $n time(s) (want 1)"; [ "$n" = 1 ] || EXTRA=bad
     if python3 -c "import json,sys; r=[p for m,p in json.load(open(sys.argv[1])) if m=='POST']; print('$SC: fake HA got POSTs:', r); sys.exit(r != ['/api/config/core/check_config','/api/services/update/install'])" "$QAHOME/.local/state/rivet/fake-ha-requests.json"; then :; else EXTRA=bad; fi ;;
   esac
+  if [ "$SC" = other-haos ]; then
+    seq=$(grep -oE "\[rivet\] other update: .*--other-update .*" "$LOG" | sed -E 's/.*--other-update //' | tr '\n' ' ')
+    want="ha:update.home_assistant_operating_system_update ha:update.samba_share_update ha:update.home_assistant_operating_system_update "
+    echo "$SC: bridge order: ${seq:-nothing} (want: $want)"; [ "$seq" = "$want" ] || EXTRA=bad
+    for n in 1 2; do
+      python3 -c "import json,sys; r=[p for m,p in json.load(open(sys.argv[1])) if m=='POST']; print('$SC: run $n, fake HA got POSTs:', r); sys.exit(r != ['/api/config/core/check_config','/api/services/update/install'])" "$QAHOME/.local/state/rivet/fake-ha-requests-$n.json" || EXTRA=bad
+    done
+  fi
   if [ "$SC" = newer ]; then
     n=$(grep -c 'qa: new python code' "$LOG"); m=$(grep -c "new python code, pid $PY\$" "$LOG")
     echo "$SC: the new Python code started $n time(s) (want 1), and it is the process that is running: $m (want 1)"

@@ -1972,7 +1972,9 @@ class Bridge:
 
     # Rows ticked for "Update now" (2026-11-10, `ticked: true`): the same queue, but an id only has
     # to be updatable from its own row (the per-row Update / Install in HA), not safe: ticking it
-    # was the confirmation. HA OS / supervisor / firmware and Open / Copy rows still never run.
+    # was the confirmation. Open / Copy rows still never run.
+    # 2026-12-29: HA OS / supervisor / firmware too, where Home Assistant can install them (their
+    # action says so); they run after everything else, see HA_LAST.
     # HA core (2026-11-10, later the same day) is tickable: it runs LAST, after the add-ons and
     # integrations and their one Home Assistant restart, with --confirmed.
     # 2026-12-27 r: a row of another machine is never ticked (it was, from 2026-12-27 b until the
@@ -1980,8 +1982,15 @@ class Bridge:
     @staticmethod
     def other_tickable(it):
         return bool(it) and (it.get("source") != "machine"
-                             and it.get("status") == "ok" and it.get("action") in ("update", "ha_install")
-                             and it.get("kind") not in ("os", "supervisor", "firmware"))
+                             and it.get("status") == "ok" and it.get("action") in ("update", "ha_install"))
+
+    # What a batch runs at its end, in this order (app.js ewCoreLast has the same): each one takes
+    # something away for a while, and HA OS takes the whole VM down.
+    HA_LAST = {"firmware": 1, "supervisor": 2, "core": 3, "os": 4}
+
+    @classmethod
+    def ha_last(cls, it):
+        return cls.HA_LAST.get(it.get("kind"), 0) if it and it.get("source") == "ha" else 0
 
     @staticmethod
     def is_core(it):
@@ -2027,8 +2036,10 @@ class Bridge:
                                             "Not part of a bulk update: %s needs its own click (or is gone).") % name,
                                       result="refused", clear=False)
         # Home Assistant core goes last: it restarts Home Assistant, so every other row (and the one
-        # restart the integrations need) is done first; the order is otherwise the ticked one
-        b["queue"].sort(key=lambda rid: 1 if self.is_core(rows.get(rid)) else 0)
+        # restart the integrations need) is done first; the order is otherwise the ticked one.
+        # 2026-12-29: firmware and the supervisor go before it, HA OS after it (HA_LAST)
+        b["queue"].sort(key=lambda rid: self.ha_last(rows.get(rid)))
+        b["last"] = [rid for rid in b["queue"] if self.ha_last(rows.get(rid))]
         b["core"] = [rid for rid in b["queue"] if self.is_core(rows.get(rid))]
         log("other update many%s: %d to run, %d refused" % (" (ticked)" if ticked else "", len(b["queue"]), len(b["refused"])))
         self._batch = b
@@ -2047,8 +2058,8 @@ class Bridge:
         b = self._batch
         if b is None:
             return False
-        core_next = bool(b["queue"]) and not b["stop"] and b["queue"][0] in (b.get("core") or [])
-        if (b["stop"] or not b["queue"] or core_next) and b["restart"] and not b["restarted"] and not b["ha_down"]:
+        last_next = bool(b["queue"]) and not b["stop"] and b["queue"][0] in (b.get("last") or [])
+        if (b["stop"] or not b["queue"] or last_next) and b["restart"] and not b["restarted"] and not b["ha_down"]:
             # an integration from this run waits for a restart: ONE restart for the whole run
             b["restarted"] = True
             log("other update many: restarting Home Assistant once for the integrations")

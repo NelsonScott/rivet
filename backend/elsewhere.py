@@ -804,7 +804,7 @@ def ha_used_by(kind: str, title: str, a: dict, entity_id: str, info: dict) -> st
     if kind == "core":
         return "Home Assistant on the HA VM. Installing restarts Home Assistant."
     if kind == "os":
-        return "The HA VM's operating system. Installing reboots the VM."
+        return "The HA VM's operating system."
     if kind == "supervisor":
         return "The HA VM's supervisor. It also updates itself."
     if kind == "firmware":

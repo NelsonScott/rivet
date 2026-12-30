@@ -64,7 +64,7 @@
   const btnText = (id) => txt('.ew-btn .btn', row(id));
   const SEV = { major: 0, minor: 1, patch: 2, unknown: 3 };
   let wait = 0, bad = 0, sel0 = -1, count0 = ''; const t0 = Date.now();
-  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-machines-(apply|tailscale|remove|fix|page)$/.test(SC) ? 150000 : /^other-(tick|hacore|hacs)/.test(SC) ? 110000 : 55000;
+  const LIMIT_MS = SC === 'other' || SC === 'elsewhere' || SC === 'other-bulk' || SC === 'other-remove' || SC === 'other-fix' || /^other-machines-(apply|tailscale|remove|fix|page)$/.test(SC) ? 150000 : /^other-(tick|hacore|haos|hacs)/.test(SC) ? 110000 : 55000;
   const check = (cond, what) => { if (!cond) { bad++; log('CHECK FAILED: ' + what); } else log('ok: ' + what); };
   const steps = [];
   const then = (fn, w) => steps.push([fn, w || 3]);
@@ -108,8 +108,8 @@
     check(qa('.ew-row:not(.mg-row) .risk').length === 0, 'no severity dot on a row of this PC / Home Assistant');
     check(qa('.ew-row:not(.mg-row)').every(r => r.querySelectorAll('.badge').length === (r.dataset.status === 'rebuilt' ? 0 : 1)), 'every such row carries exactly one badge (a rebuilt image none)');
     // 2026-11-10: a checkbox on exactly the rows with Update / Install in HA (never Open, Copy,
-    // a runbook, HA OS / firmware), none ticked by default
-    const tickable = (r) => !r.classList.contains('mg-row') && r.dataset.status === 'ok' && /^(update|ha_install)$/.test(r.dataset.act) && !/home_assistant_operating_system|firmware/.test(r.dataset.id) && !r.querySelector('.ew-manual');
+    // a runbook, firmware Home Assistant only reports), none ticked by default
+    const tickable = (r) => !r.classList.contains('mg-row') && r.dataset.status === 'ok' && /^(update|ha_install)$/.test(r.dataset.act) && !r.querySelector('.ew-manual');
     check(qa('.ew-row').every(r => !!r.querySelector('.cb[data-action="ew-tick"]') === tickable(r)), 'a checkbox on every Update / Install in HA row and on no other row');
     check(qa('.ew-row .cb.on').length === 0 && !st().ewTicked.size, 'no Other-software row starts ticked');
     check(qa('.ew-row').every(r => !r.querySelector('.ew-what, .ew-used')), 'what it is / used by are not in the collapsed rows');
@@ -160,14 +160,14 @@
       check(!row('ha:update.samba_share_update').querySelector('.ew-hint') && !row('uv:ruff').querySelector('.ew-hint'), 'rows with nothing to warn about are one line');
       check(btnText('npm:pnpm') === 'Update' && btnText('uv:ruff') === 'Update' && btnText('podman:docker.io/library/nginx:1.27') === 'Update', 'user-level rows get Update');
       check(btnText('ha:update.matter_server_update') === 'Install in HA' && btnText('ha:update.alexa_media_player_update') === 'Install in HA', 'add-ons and HACS integrations get Install in HA');
-      check(btnText('ha:update.home_assistant_operating_system_update') === 'Open in HA ↗' && btnText('ha:update.smart_plug_firmware') === 'Open in HA ↗', 'HA OS and firmware stay Open in HA');
+      check(btnText('ha:update.home_assistant_operating_system_update') === 'Install in HA' && btnText('ha:update.smart_plug_firmware') === 'Open in HA ↗', 'HA OS (2026-12-29): Install in HA; firmware Home Assistant only reports stays Open');
       check(btnText('ha:update.home_assistant_core_update') === 'Install in HA', 'HA core (2026-11-10): Install in HA, after its release check');
       check(btnText('gnome-ext:tilingshell@ferrarodomenico.com') === 'Open ↗', 'GNOME extensions stay Open');
       check(qa('.ew-row').some(r => r.dataset.status === 'failed' && /CHECK FAILED/.test(txt('.badge', r))), 'a failed collector says CHECK FAILED');
       check(qa('.ew-row').some(r => r.dataset.status === 'cant_check' && /CAN.T CHECK/.test(txt('.badge', r))), 'an AppImage says CAN’T CHECK');
       const bulk = (g) => txt(`.ew-group[data-group="${g}"] .ew-bulk`);
       check(bulk('pc') === 'Update the safe ones (2)' && bulk('ha') === 'Update the safe ones (3)' && bulk('containers') === 'Update the safe ones (2)', 'each group offers its safe ones; HA add-ons and integrations at any non-major bump (' + [bulk('pc'), bulk('ha'), bulk('containers')] + ')');
-      check(/^Open only: installing it restarts Home Assistant/.test(txt('.ew-hint', row('ha:update.home_assistant_operating_system_update'))), 'HA OS says in the row why it is Open only');
+      check(/^Installing reboots the Home Assistant VM/.test(txt('.ew-hint', row('ha:update.home_assistant_operating_system_update'))), 'HA OS says in the row what installing costs');
       check(Number(txt('.summary .stat b')) === st().doc.summary.total, 'summary total unchanged by Other software');
       q('.ew-link').click();
     }, 4);
@@ -1260,7 +1260,6 @@
         : /^AI ?2 of 4 breaking changes touch what you use\. Canned answer from qa\/fake-claude\.py \(core-touches\)\.$/.test(txt('.ew-hint', r)), 'the one plain line, from the real check');
       check(!!r.querySelector('.ew-hint .ai-tag') && r.querySelector('.ew-hint').classList.contains('bad') === !none, 'tagged AI; red text only when it touches something');
       check(btnText(CORE) === 'Install in HA' && !!r.querySelector('.cb[data-action="ew-tick"]'), 'Install in HA, and a checkbox for Update now');
-      check(btnText('ha:update.home_assistant_operating_system_update') === 'Open in HA ↗' && /^Open only/.test(txt('.ew-hint', row('ha:update.home_assistant_operating_system_update'))), 'HA OS stays Open only');
       check(!(grp().querySelector('.ew-bulk') || { title: '' }).title.includes('Core'), 'core is not in "Update the safe ones"');
       scrollTo(grp(), 20);
     }, 2);
@@ -1334,6 +1333,81 @@
     then(() => shot(SC + '-done-' + theme()), 8);
     toggleTheme();
     then(() => shot(SC + '-done-' + theme()), 8);
+  }
+
+  // 2026-12-29: Home Assistant OS from its row, the row made by the REAL collect_ha and installed by the REAL
+  // ha_system.py against fake_ha.py, which reboots its "VM" (its port really closes):
+  //   first   Install in HA, no question: it comes back on the OLD version -> red, says so, can be tried again
+  //   then    ticked together with Samba share, the OS first: Samba runs first, the OS last -> UPDATED
+  if (SC === 'other-haos') {
+    const OS = 'ha:update.home_assistant_operating_system_update', SAMBA = 'ha:update.samba_share_update';
+    const grp = () => q('.ew-group[data-group="ha"]');
+    const cb = (id) => row(id).querySelector('.cb[data-action="ew-tick"]');
+    let samba = '';
+    then(() => push(nothingPending), 3);
+    then(() => {
+      const r = row(OS);
+      log('os row: ' + txt('.name', r) + ' ' + txt('.ver', r) + ' {' + txt('.badge', r) + '/' + r.querySelector('.badge').className + '} btn=' + btnText(OS) + ' hint="' + txt('.ew-hint', r) + '"');
+      shapeChecks(st().doc);
+      check(btnText(OS) === 'Install in HA' && !!cb(OS), 'Install in HA and a checkbox, like an add-on');
+      check(r.querySelector('.badge').classList.contains('minor') && txt('.ew-hint', r) === 'Installing reboots the Home Assistant VM, about 5 minutes without your automations.', 'amber, and one line says what it costs');
+      check(r.dataset.safe === '0' && !(grp().querySelector('.ew-bulk') || { title: '' }).title.includes('Operating'), 'never in "Update the safe ones"');
+      scrollTo(grp(), 20);
+    }, 2);
+    then(() => shot(SC + '-row-' + theme()), 8);
+    toggleTheme();
+    then(() => { scrollTo(grp(), 20); shot(SC + '-row-' + theme()); }, 8);
+    then(() => row(OS).click(), 2);
+    then(() => {
+      const x = q(`.ew-expand[data-id="${OS}"]`);
+      check(/check_config, then update\.install update\.home_assistant_operating_system_update 18\.4 \(backup first\)/.test(txt('.notes', x)) && /waits until the VM has rebooted/.test(x.textContent), 'details: the exact calls and what Rivet waits for');
+      check(/reboots the Home Assistant VM/.test(txt('.ew-about', x)), 'details: what it costs is still there');
+      scrollTo(row(OS), 40);
+    }, 2);
+    then(() => shot(SC + '-details-' + theme()), 8);
+    then(() => row(OS).click(), 2);
+    then(() => row(OS).querySelector('[data-action="ew-update"]').click(), 1);
+    then(() => check(!q('.ew-confirm') && !!runOf(OS), 'the click runs it: no question'), 1);
+    until(() => runOf(OS) && /VM is rebooting, this is expected/.test(txt('.st', runOf(OS))), 'the VM goes away (expected)', () => {
+      check(/check_config/.test(txt('.ew-log', runOf(OS))) && /update\/install/.test(txt('.ew-log', runOf(OS))), 'the stream shows check_config, then the install call');
+      scrollTo(row(OS), 40);
+      shot(SC + '-rebooting-' + theme());
+    });
+    until(() => runOf(OS) && /^ew-run (ok|fail)/.test(runOf(OS).className), 'the first install ends', () => {
+      log('end 1: ' + runOf(OS).className + ' "' + txt('.st', runOf(OS)) + '"');
+      check(runOf(OS).classList.contains('fail') && /came back on HA OS 18\.3, not 18\.4: the update did not take/.test(txt('.st', runOf(OS))), 'back on the old version: failed, and says what is running');
+      check(btnText(OS) === 'Install in HA' && !!cb(OS), 'the row can be tried again');
+      scrollTo(row(OS), 40);
+    });
+    // the fake check after the run swaps the "up to date" page for the full list: scroll after that
+    then(() => scrollTo(row(OS), 40), 8);
+    then(() => shot(SC + '-failed-' + theme()), 8);
+    toggleTheme();
+    then(() => scrollTo(row(OS), 40), 3);
+    then(() => shot(SC + '-failed-' + theme()), 8);
+    then(() => { cb(OS).click(); }, 2);
+    then(() => {
+      check(st().ewTicked.has(OS) && !q('.ew-confirm'), 'a tick is a tick: no question');
+      cb(SAMBA).click();
+    }, 2);
+    then(() => {
+      check(st().ewTicked.has(OS) && st().ewTicked.has(SAMBA), 'both ticked, the OS first');
+      q('[data-action="update-now"]').click();
+    }, 1);
+    until(() => runOf(OS) && runOf(OS).classList.contains('running'), 'the OS starts', () => {
+      samba = (runOf(SAMBA) || {}).className || 'none';
+      check(/ ok/.test(samba), 'Samba share was done before the OS started (' + samba + ')');
+    });
+    until(() => runOf(OS) && /^ew-run (ok|fail)/.test(runOf(OS).className) && !st().ewBatch, 'the ticked run ends', () => {
+      log('end 2: ' + runOf(OS).className + ' "' + txt('.st', runOf(OS)) + '"');
+      check(runOf(OS).classList.contains('ok') && /is now 18\.4, and Home Assistant is running again/.test(txt('.st', runOf(OS))), 'on the new version, and running again');
+      check(/that worked before still do/.test(txt('.st', runOf(OS))), 'and what worked before was compared');
+      check(txt('.badge', row(OS)) === 'UPDATED' && /now 18\.4/.test(txt('.ver', row(OS))) && !st().ewTicked.size, 'the row reads UPDATED, now 18.4, and is no longer ticked');
+      scrollTo(row(OS), 40);
+    });
+    then(() => shot(SC + '-done-' + theme()), 8);
+    toggleTheme();
+    then(() => { scrollTo(row(OS), 40); shot(SC + '-done-' + theme()); }, 8);
   }
 
   // QA_CUT=n (env of qa-e2e.sh): run only the first n steps, to bisect a failure

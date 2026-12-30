@@ -1056,18 +1056,22 @@
   // Ticked for Update now (2026-11-10, same rule as Bridge.other_tickable): a row whose own button
   // is Update / Install in HA. Unticked by default, and no Select all / Safe only / Security only
   // ever ticks one: only a click on its checkbox does, so a major version is never swept in.
-  // HA core (2026-11-10) is tickable too, after its own confirmation (ew-tick opens it), and runs last.
+  // HA core (2026-11-10) is tickable too, after its own confirmation (ew-tick opens it), and runs last
+  // (2026-12-29: HA OS after it).
   function ewTickable(it) {
     // 2026-12-27 r: never a row of another machine (its own button is the one way to run it)
-    return !!it && !ewMachine(it) && it.status === 'ok' && (it.action === 'update' || it.action === 'ha_install') && !/^(os|supervisor|firmware)$/.test(it.kind || '');
+    return !!it && !ewMachine(it) && it.status === 'ok' && (it.action === 'update' || it.action === 'ha_install');
   }
   function ewCore(it) { return !!it && it.source === 'ha' && it.kind === 'core'; }
+  // 2026-12-29: HA OS, the supervisor and device firmware, where Home Assistant can install them: a tick or
+  // a click runs them without a question (`reason` says what it costs), after every other row, OS last
+  function ewSystem(it) { return !!it && it.source === 'ha' && it.action === 'ha_install' && /^(os|supervisor|firmware)$/.test(it.kind || ''); }
   function ewItemById(id) { return ewItems().find(i => i.id === id) || null; }
   function ewTickedIds() { return [...state.ewTicked].filter(id => ewTickable(ewItemById(id))); }
   // the ticked rows through otherUpdateMany (no confirmation: ticking was it); rows stream as in a bulk run.
   // Home Assistant core goes last (the bridge orders it the same way): it restarts Home Assistant.
   function ewCoreLast(ids) {
-    const rank = (id) => (ewCore(ewItemById(id)) ? 1 : 0);
+    const rank = (id) => { const it = ewItemById(id); return ewCore(it) ? 3 : ewSystem(it) ? { firmware: 1, supervisor: 2, os: 4 }[it.kind] : 0; };
     return ids.map((id, i) => [id, i]).sort((a, b) => (rank(a[0]) - rank(b[0])) || (a[1] - b[1])).map(p => p[0]);
   }
   function ewStartTicked(ids) {
@@ -1142,7 +1146,8 @@
       const cls = { green: 'patch', yellow: 'minor', red: 'major' }[cc.risk] || 'minor';
       return `<span class="badge ${cls}" title="${esc(cc.step === 'patch' ? 'A patch release in the same month' : 'A monthly release: it can carry breaking changes')}">${cc.step === 'patch' ? 'PATCH' : 'MONTHLY'}</span>`;
     }
-    const [cls, text] = EW_BADGE[it.severity] || EW_BADGE.unknown;
+    const [sev, text] = EW_BADGE[it.severity] || EW_BADGE.unknown;
+    const cls = ewSystem(it) && it.risk === 'yellow' ? 'minor' : sev;      // 2026-12-29: amber whatever the step, the word still says which
     return `<span class="badge ${cls}">${cls === 'grey' && ewDigest(it) ? 'NEW BUILD' : text}</span>`;
   }
   // the one muted line a row may carry under its name: what matters BEFORE pressing its button
@@ -1168,7 +1173,8 @@
       const cc = it.core_check;
       return [cc.risk === 'red' ? 'bad' : cc.status === 'checked' || cc.status === 'no_breaking' ? '' : 'warn', cc.line, !!cc.ai];
     }
-    if (it.source === 'ha' && /^(core|os|supervisor)$/.test(it.kind || '')) return ['', 'Open only: installing it restarts Home Assistant, so you do it there.'];
+    if (ewSystem(it)) return it.reason ? ['', it.reason] : null;
+    if (it.source === 'ha' && /^(core|os|supervisor)$/.test(it.kind || '')) return ['', 'Open only: Home Assistant cannot install this one by itself here.'];
     if (it.pulled) return ['', it.hint || 'Pulled. Restart it to use the new image.'];
     if (it.warning && state.ewConfirm !== it.id) return ['warn', it.warning];
     if (ewUnused(it)) return ['', 'Nothing uses it; consider removing.'];
@@ -1180,6 +1186,7 @@
   // (another machine by its name, like every other word; `alias`: as ssh knows it, for the tooltips)
   function ewDoes(it, alias) {
     if (it.action === 'ha_install' && ewCore(it)) return `Home Assistant: check_config, then update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ' (no backup: this Home Assistant cannot take one with the update)'}, then wait while it restarts (up to 30 min)`;
+    if (ewSystem(it)) return `Home Assistant: ${it.kind === 'os' ? 'check_config, then ' : ''}update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ''}, then wait until it is back on ${it.latest || 'the new version'}`;
     if (it.action === 'ha_install') return `Home Assistant: update.install ${it.entity_id || ''} ${it.latest || ''}${it.backup ? ' (backup first)' : ''}${ewIntegration(it) ? ', then one Home Assistant restart to load it' : ''}`;
     // another machine: the exact remote commands, as rivet-apply rebuilds them (machines_apply.plan)
     if (ewMachine(it) && /^(update|turn_on|restart_update)$/.test(it.action || '')) return (it.does || []).map(c => `${(!alias && it.machine_label) || it.host || 'ssh'} $ ${c}`).join('\n');
@@ -1446,6 +1453,7 @@
     if (ewMachine(it) && it.status === 'failed' && it.ssh_said) about += `<p class="small ew-ssh-said">ssh said: ${esc(it.ssh_said)}</p>`;
     if (it.status === 'rebuilt') about += `<p class="small ew-rebuilt">${esc(it.hint || 'Image rebuilt upstream (same version).')}</p>`;
     if (it.source === 'podman' && it.newest_tag && it.newest_tag !== it.latest && it.status === 'ok') about += `<p class="small">Newest tag in the repo: ${esc(it.newest_tag)}.</p>`;
+    if (ewSystem(it) && it.reason && it.status === 'ok') about += `<p>${esc(it.reason)}</p>`;
     if (ewCore(it) && it.core_check && it.status === 'ok') about += ewCoreDetails(it, it.core_check);
     if (ewMachine(it) && it.status === 'ok') about += ewMachineDetails(it);
     if (ewMachine(it)) about += ewAfterDetails(it);
@@ -1465,8 +1473,9 @@
       : it.source === 'podman' && it.stateful ? (it.runbook ? `It holds data, so Rivet never updates it. Upgrade it by hand following the runbook (${it.runbook_title || 'see the link'}).` : 'It holds data, so Rivet never updates it. Upgrade it by hand (back up its data first).')
       : it.action === 'update' ? 'Update runs this as you (no root, no prompt) and shows the output here:'
       : it.action === 'ha_install' && ewCore(it) ? 'Install in HA asks first, checks the configuration, asks Home Assistant to install it (update.install), then waits while Home Assistant restarts and checks it came back on the new version:'
+      : ewSystem(it) ? `Install in HA asks Home Assistant to install it, waits until ${it.kind === 'os' ? 'the VM has rebooted' : 'it has restarted'}, and checks that it runs the new version:`
       : it.action === 'ha_install' ? 'Install in HA asks Home Assistant to install it (update.install), then waits until it is done:'
-      : it.source === 'ha' && /^(core|os|supervisor)$/.test(it.kind || '') ? 'This restarts or reboots the Home Assistant VM, so it stays a manual step: do it in Home Assistant.'
+      : it.source === 'ha' && /^(core|os|supervisor)$/.test(it.kind || '') ? 'Home Assistant only reports this one here: update it there.'
       : (it.status === 'failed' ? (src.error || it.hint || 'The check failed; the next check tries again.')
         : it.command ? 'Run this yourself in a terminal:' : (it.hint || 'Nothing Rivet can do from here.'));
     return `<div class="expand ew-expand" data-id="${esc(it.id)}">
