@@ -31,8 +31,8 @@
 >   every lane after its current row.
 > - *Restart*: Restart now, Restart Rivet (`restart_blocker`, `_restart_tick`) and the check afterwards wait for
 >   all lanes; the bridge refuses an early `restart` ("Not yet: ..."), whatever the page shows.
-> - *A page that dies* is loaded again (3 times a minute at most); a page that does not answer is started again when
->   Rivet is opened again. A closed window comes back when a question waits. The run notices none of it.
+> - *A page that dies* is loaded again (3 times a minute at most); a page that does not answer is started again 2 s
+>   after Rivet was opened again, and by itself after 30 s while anything runs (`_page_ping`, 30 c). A closed window comes back when a question waits. The run notices none of it.
 > - *Files*: with more than one lane, the `rivet-apply` processes of machines and Home Assistant get `RIVET_LANE` and write
 >   `apply-<lane>.log`; `apply.log` stays this PC's. Every patch of a shared file is read, changed and written
 >   inside `common.state_lock()`. Each of a run's processes holds run_lock shared, so the routine never works

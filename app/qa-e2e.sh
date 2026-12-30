@@ -49,6 +49,7 @@
 # "other-local" (2026-12-29) runs a local action (the owner's script behind a firmware row) through the real backend (qa/driver-local.js).
 # "flood" (2026-12-30): 12,000 lines and more of output without a pause, and real mouse clicks meanwhile (qa/driver-flood.js,
 # qa/hands.py: how long until each shows on the screen, does every click count, memory, the log files).
+# "frozen", "frozen-long", "frozen-open", "frozen-alone" (2026-12-30): the page's process is stopped in the middle of a run (qa/driver-frozen.js).
 # "steam" (2026-11-10) drives the Steam-only re-check (qa/driver-steam.js): focus and Quit Steam
 # against qa/fake-flatpak.sh, and checks that the fake collector never ran. Every scenario gets
 # that fake as `flatpak` (Steam running unless the scratch state.json says otherwise), so no run
@@ -63,12 +64,12 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-lanes-after other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups flood"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-lanes-after other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups flood frozen frozen-long frozen-open frozen-alone"
 # driven with a real mouse and a real window manager (qa/hands.py): they get qa/driver-lib.js in front of their driver
-WINDOW_SCENARIOS="flood"
+WINDOW_SCENARIOS="flood frozen frozen-long frozen-open frozen-alone"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real flood steam newer held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real flood frozen frozen-long frozen-open frozen-alone steam newer held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
   [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
@@ -409,6 +410,17 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-routine \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
+  case "$SC" in frozen|frozen-long|frozen-open|frozen-alone)
+    # 2026-12-30: the page's process is stopped (SIGSTOP: alive, but it answers nothing) in the middle of a run on three
+    # places: for 20 s, for longer than the whole run, and until somebody clicks Rivet's icon again;
+    # frozen-alone: nobody does anything, Rivet starts the page again by itself (after 8 s here, 30 s for real)
+    DRIVER=$HERE/qa/driver-frozen.js; LIMIT=80; APPLY_SC=lanes; ENVX="QA_LANES_SYS=0.5 QA_LANES_SSH_SLOW=0.3"
+    [ "$SC" = frozen ] && ENVX="QA_LANES_SYS=2.2"
+    [ "$SC" = frozen-open ] && ENVX="QA_LANES_SYS=1.2"
+    [ "$SC" = frozen-alone ] && ENVX="QA_LANES_SYS=1.8 RIVET_QA_FROZEN_S=8"
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=lanes \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py" ;;
+  esac
   if [ "$SC" = flood ]; then
     # 2026-12-30: 12,000 lines of output as fast as they come, and real clicks meanwhile
     DRIVER=$HERE/qa/driver-flood.js; LIMIT=60; ENVX="FAKE_APPLY_SLOW=4"
@@ -693,6 +705,12 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     python3 "$HERE/qa/lanes-times.py" "$QAHOME/.local/state/rivet/lanes-times.log" || EXTRA=bad
     ls "$QAHOME/.local/state/rivet/logs" | grep '^apply' | tr '\n' ' '; echo "<- log files"
   fi
+  case "$SC" in frozen|frozen-long|frozen-open|frozen-alone)
+    # every ticked row ran exactly once, whatever the page did
+    got=$(awk '{ print $3 }' "$QAHOME/.local/state/rivet/lanes-times.log" | sort | tr '\n' ' ')
+    want="ha:update.home_assistant_operating_system_update ha:update.samba_share_update machine:laptop:brew system uv:ruff "
+    echo "$SC: ran: $got"; [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; } ;;
+  esac
   if [ "$SC" = flood ]; then
     F=$QAHOME/.local/state/rivet
     for step in install:apply.log other:apply-ha.log; do

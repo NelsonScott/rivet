@@ -14,6 +14,8 @@ The mouse and the window live in the nested shell only (qa/hands@rivet.qa over i
   stop | cont                           SIGSTOP / SIGCONT to the page's process
   mem                                   PSS in MB of the app and of the page's process
   snap name                             PNG of the whole nested screen
+  seq steps: [...]                      these, one after the other (for what the page cannot ask for: it is stopped)
+  wait ms | until log [ms]              ... until the app's log has a line that matches
   touch name                            an empty file in the scratch state dir (a fake waits for it)
 """
 import json
@@ -139,6 +141,19 @@ def do(c):
         return {"app": pss(app_py()), "page": sum(pss(p) for p in web())}
     if what == "snap":
         return {"ok": call("Snap", "(s)", os.path.join(SHOTS, re.sub(r"[^A-Za-z0-9_.-]", "_", c["name"]) + ".png"))}
+    if what == "seq":
+        return {"steps": [do(x) for x in c["steps"]]}
+    if what == "wait":
+        time.sleep(c["ms"] / 1000)
+        return {}
+    if what == "until":
+        end = time.time() + c.get("ms", 60000) / 1000
+        while time.time() < end:
+            with open(LOG, errors="replace") as fh:
+                if any(re.search(c["log"], ln) and "[HANDS]" not in ln for ln in fh):
+                    return {"seen": True}
+            time.sleep(.1)
+        return {"seen": False}
     if what == "touch":
         open(os.path.join(os.environ["QA_STATE_DIR"], os.path.basename(c["name"])), "w").close()
         return {}

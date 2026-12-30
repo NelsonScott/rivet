@@ -3117,6 +3117,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
         self.bridge = None
         self._hidden_while_busy = False
         self._queue = PageQueue(self._send)
+        self._ping_at, self._ping_gen, self._looking = None, 0, False      # see _page_ping
         self._page_deaths = []         # when the page's process died, see _on_page_died
         self.restart_env = None        # set by restart_app: main() starts the app again with it
 
@@ -3127,15 +3128,52 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
             log("activate: Rivet is already open; raising its window")
             self._hidden_while_busy = False
             self.win.present()
-            if not self.webview.get_property("is-web-process-responsive"):
-                # 2026-12-30: a frozen page. The run is not in it, so a new page costs nothing.
-                log("activate: the page does not answer; starting it again")
-                self.webview.terminate_web_process()
+            # 2026-12-30: is the page frozen? The run is not in it, so a new page costs nothing.
+            self._page_ping()
+            GLib.timeout_add(self.OPEN_ANSWER_MS, lambda: (self._page_silent(self.OPEN_ANSWER_MS / 1000), False)[1])
             self._on_focus()
             return
         self.build()
         self.win.present()
         self._recheck_steam()          # opened: not only on focus (a window may open unfocused)
+
+    # WebKit's own "is-web-process-responsive" only turns false once somebody clicks or types into the frozen page, so
+    # Rivet asks by itself: a script that does nothing, and how long its answer takes (2026-12-30).
+    OPEN_ANSWER_MS = 2000              # Rivet was opened again: this long, then the page is started again
+    PAGE_LOOK_S = 5                    # while anything runs: asked this often ...
+    PAGE_FROZEN_S = int(os.environ.get("RIVET_QA_FROZEN_S") or 30)      # ... and silent this long = started again
+
+    def _page_ping(self):
+        if self._ping_at is not None or not self.webview:
+            return
+        self._ping_at = time.monotonic()
+        gen = self._ping_gen
+
+        def answered(view, res, _u=None):
+            try:
+                view.evaluate_javascript_finish(res)
+            except GLib.Error:
+                pass
+            if gen == self._ping_gen:
+                self._ping_at = None
+        self.webview.evaluate_javascript("0", -1, None, None, None, answered, None)
+
+    def _page_silent(self, seconds):
+        """No answer for that long: end the page's process; `web-process-terminated` loads it again."""
+        if self._ping_at is None or time.monotonic() - self._ping_at < seconds - .1:
+            return False
+        log("the page has not answered for %d s; starting it again" % (time.monotonic() - self._ping_at))
+        self._ping_at, self._ping_gen = None, self._ping_gen + 1
+        self.webview.terminate_web_process()
+        return True
+
+    def _page_look(self):
+        if not self.bridge.busy:
+            self._looking = False
+            return False
+        if not self._page_silent(self.PAGE_FROZEN_S):
+            self._page_ping()
+        return True
 
     PAGE_DEATHS = 3                    # in a minute: more often, and loading it again does not help
 
@@ -3143,6 +3181,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
         """The page's own process crashed, ran out of memory or was ended: load it again. It asks for the
         run with `ready` and paints it where it is (2026-12-30)."""
         self._queue.reset()
+        self._ping_at, self._ping_gen = None, self._ping_gen + 1
         now = time.monotonic()
         self._page_deaths = [t for t in self._page_deaths if now - t < 60] + [now]
         again = len(self._page_deaths) <= self.PAGE_DEATHS
@@ -3158,7 +3197,10 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
             self.win.present()
 
     def _on_busy_changed(self, busy):
-        """Bridge callback: an operation that outlived a close has finished."""
+        """Bridge callback: an operation began (watch the page), or one that outlived a close has finished."""
+        if busy and not self._looking and self.webview:
+            self._looking = True
+            GLib.timeout_add_seconds(self.PAGE_LOOK_S, self._page_look)
         if busy or not self._hidden_while_busy or not self.win:
             return
         self._hidden_while_busy = False
