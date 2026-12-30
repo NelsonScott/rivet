@@ -923,6 +923,9 @@ def run(em, item_id: str, state: dict, *, remove: bool = False, confirmed: bool 
         if it.get("source") == "machine":
             import machines_apply            # 2026-12-27 b: another machine, over ssh
             return machines_apply.run(em, it, state, confirmed=confirmed)
+        if it.get("action") == "local":
+            import local_actions             # 2026-12-29: your own script, looked up in local-actions.json
+            return local_actions.run(em, it, confirmed=confirmed)
         if it.get("source") == "ha" and it.get("kind") == "core":
             return run_core(em, it, confirmed=confirmed)
         if it.get("source") == "ha":

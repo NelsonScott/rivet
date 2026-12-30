@@ -137,6 +137,8 @@ def refusal(it: dict | None, item_id: str) -> str | None:
         return machines_macos.hands_off(it)
     if is_machine(it):
         return machines_fix.refusal(it)
+    if it.get("action") == "local":                       # 2026-12-29: your own script; Claude knows nothing about it
+        return f"{it.get('name') or item_id} runs your own script; Rivet cannot fix that one."
     if (it.get("last_run") or {}).get("result") not in FAILED:
         return f"{it.get('name') or item_id} has no failed run to fix."
     return None

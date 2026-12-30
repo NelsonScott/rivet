@@ -9,7 +9,7 @@ with its own deadline, and `collect()` folds them into the `elsewhere` object:
            command, what, used_by, ai, warning, where, action, confirm, + per-source facts}
     severity: major | minor | patch | unknown      status: ok | cant_check | failed | updated
                                                            | rebuilt (podman: same version, new digest)
-    action:   update | ha_install | open | copy | runbook | null
+    action:   update | ha_install | open | copy | runbook | local | null
 
 Collecting never installs, upgrades or pulls anything; the Update / Install in HA buttons
 go through `rivet-apply --other-update ID`, Remove (an unused HA add-on) through
@@ -1380,6 +1380,8 @@ def collect(prev: dict | None = None, *, only: list[str] | None = None, env=None
         print(f"know.enrich failed: {type(exc).__name__}: {exc}", flush=True)
     for i in items:
         decide_action(i)
+    import local_actions
+    local_actions.offer(items)      # 2026-12-29: your own script for a row Rivet cannot update
     items.sort(key=sort_key)
     return {
         **({"machines": machines} if machines is not None else {}),
