@@ -582,7 +582,7 @@
       check(btnText(BREW) === 'Update' && !upd(BREW).querySelector('.ic-key') && dot(BREW) === 'yellow', 'MacBook has "apply": Homebrew says Update (no key: nothing asks for a password), yellow dot');
       check(hint(BREW) === 'ffmpeg jumps from 7 to 9. The other 8 are routine.', 'its one sentence (' + hint(BREW) + ')');
       check(qa('.ew-group.machine .cb').map(c => c.dataset.id).join() === BREW + ',machine:laptop:su-command-line-tools-for-xcode', 'a checkbox on Homebrew and Command Line Tools: macOS restarts the Mac, the NAS is on hold, the rest has nothing to run (' + qa('.ew-group.machine .cb').map(c => c.dataset.id) + ')');
-      check(/^Include in Update now \(after the system updates\): laptop \$ brew upgrade -- ffmpeg/.test(cb(BREW).title), 'its title says what the tick will run');
+      check(/^Include in Update now \(at the same time as the system updates\): laptop \$ brew upgrade -- ffmpeg/.test(cb(BREW).title), 'its title says what the tick will run');
       // Tailscale (2026-12-27 f) and macOS install themselves: no row, one quiet line
       // k: macOS itself has a button now (Install and restart, driver-apple.js), so it is a row
       check(!row(TS) && txt('.ew-btn .btn', row(MACOS)) === 'Install and restart…' && /^Looks after itself: /.test(foot('laptop', 'self')), 'Tailscale is not a row; macOS has "Install and restart" (' + foot('laptop', 'self') + ')');
@@ -1144,7 +1144,7 @@
     const nowCount = () => txt('[data-action="update-now"] .count');
     const heroBtns = () => qa('.hero .actions .btn');
     const noneSelected = () => { for (let k = 0; k < 2 && st().selected.size; k++) q('[data-action="select-all-global"]').click(); };
-    let meta0 = '', sel1 = 0, sawApplying = false, ranDuringApply = false;
+    let meta0 = '', sel1 = 0, sawApplying = false, ranDuringApply = false, haDuringApply = false;
     const ids = SC === 'other-tick-only' ? [VERD, PNPM] : [RUFF, SAMBA];
     then(() => {
       shapeChecks(st().doc);
@@ -1178,6 +1178,20 @@
     }, 2);
     then(() => shot(SC + '-list-' + theme()), 8);
     if (SC === 'other-tick-only') {
+      // 2026-12-30 b: two answers that are no run. The messages are the bridge's own (selftest never_stuck).
+      then(() => {
+        st().starting = true;                                  // clicked, and the bridge was busy: a batch that ran nothing
+        window.rivet.receive({ type: 'other', event: { step: 'batch', status: 'done', batch: { ids, ran: [], refused: ids, ticked: true, stopped: false } } });
+        check(!st().starting, 'refused as a whole: Update now is alive again');
+        st().starting = true;                                  // clicked, a password was typed, and then nothing could start
+        window.rivet.receive({ type: 'run', run: { id: 0, phase: 'asking', ticked: true, items: ['dnf:nano'], ids, lanes: [] } });
+        window.rivet.receive({ type: 'run', run: null });
+        window.rivet.receive({ type: 'error', msg: 'The updates could not start: No space left on device. Nothing was changed.' });
+        check(st().view === 'updates' && /No space left/.test(txt('.toast')) && !st().starting && st().ewTicked.size === 2, 'it could not start after the password: one line over the list, the ticks stay');
+        const lane = { id: 'pc', kind: 'pc', label: 'This PC', ids, now: null, over: true, ran: ids, refused: [], skipped: [], held: [], left: [], done: [], waits: null };
+        window.rivet.receive({ type: 'other', event: { step: 'batch', status: 'done', batch: { ids, later: ['npm:x', 'npm:y'], ran: ids, refused: [], ticked: true, stopped: false, lanes: [lane] } } });
+        check(/One run takes 2 rows\. 2 more wait for the next run; they stay ticked\.$/.test(txt('.toast')), 'more rows than one run takes: ' + txt('.toast'));
+      }, 2);
       then(() => q('[data-action="update-now"]').click(), 1);
       until(() => q('.ew-bulk-run'), 'the ticked rows start in place', () => {
         log('running: view=' + st().view + ' group="' + txt('.ew-bulk-run') + '" in ' + (q('.ew-bulk-run').closest('.ew-group') || {}).dataset?.group);
@@ -1187,7 +1201,7 @@
         scrollTo(q('.ew-group[data-group="pc"]'), 20);
       });
       then(() => shot(SC + '-running-' + theme()), 6);
-      until(() => !st().ewBatch && !st().ewTickedRun, 'the ticked run ends', () => {
+      until(() => !st().ewBatch && !st().run, 'the ticked run ends', () => {
         const res = ids.map(id => id + '=' + ((runOf(id) || {}).className || 'none'));
         log('done: ' + res.join(' ') + ' toast="' + txt('.toast') + '"');
         check(ids.every(id => runOf(id) && runOf(id).classList.contains('ok')), 'both rows show their outcome in place');
@@ -1203,46 +1217,50 @@
         // watch closely (the fake system run can end within one driver tick): every view the page passes
         // through, and whether an Other row had started while the system run was on screen
         const w = setInterval(() => {
-          if (st().view === 'applying') { sawApplying = true; if (Object.keys(st().ewRuns).length || st().ewBatch) ranDuringApply = true; }
+          if (st().view === 'applying') { sawApplying = true; if (st().ewRuns[ids[0]]) ranDuringApply = true; if (st().ewRuns[ids[1]] || (st().run && st().run.lanes.some(l => l.id === 'ha' && l.now === ids[1]))) haDuringApply = true; }
           if (st().view !== 'applying' && st().view !== 'updates') clearInterval(w);
         }, 10);
         q('[data-action="update-now"]').click();
       }, 1);
       until(() => st().view === 'done', 'the system run ends', () => {
-        check(sawApplying && !ranDuringApply, 'the system run went first: no Other row started while it ran');
+        check(sawApplying && !ranDuringApply && haDuringApply, 'this PC\'s row waited for the system run; Home Assistant\'s did not (2026-12-30)');
       });
       if (SC === 'other-tick-fail') {
         then(() => {
           log('fail: h1="' + txt('main h1') + '" then="' + txt('.then-held') + '" buttons=' + heroBtns().map(b => b.textContent.trim() + (b.disabled ? '(disabled)' : '')).join('|'));
-          check(/fail/i.test(txt('main h1')) && st().apply.thenState === 'held', 'the system run failed');
-          check(txt('.then-held') === 'The 2 ticked Other software updates did not run because the system update failed. They are still ticked.', 'one plain line says the ticked rows did not run');
-          check(!Object.keys(st().ewRuns).length && !st().ewBatch && !q('.ew-then'), 'nothing in Other software ran');
-          check(heroBtns().every(b => !b.disabled), 'the result buttons are live (nothing else runs)');
+          check(/fail/i.test(txt('main h1')) && st().apply.held.join() === ids[0], 'the system run failed');
+          check(txt('.then-held') === 'The 1 ticked Other software update of this PC did not run because the system update failed. It is still ticked.', 'one plain line says this PC\'s row did not run');
+          check(heroBtns().every(b => b.disabled) && txt('.then-note') === 'The buttons below work when Home Assistant is finished.', 'Fix it, Check again and Back are grey, and one line says what they wait for: ' + txt('.then-note'));
+          shot(SC + '-waits-' + theme());
         }, 2);
+        until(() => st().run && st().run.phase === 'over', 'Home Assistant finishes on its own', () => {
+          check(Object.keys(st().ewRuns).join() === ids[1] && qa('.ew-then .ew-row').map(r => r.dataset.id).join() === ids[1] && runOf(ids[1]).classList.contains('ok'), 'Home Assistant\'s row ran and is on the result screen');
+          check(heroBtns().every(b => !b.disabled), 'the result buttons are live (nothing else runs)');
+        });
         then(() => shot(SC + '-result-' + theme()), 8);
         toggleTheme();
         then(() => shot(SC + '-result-' + theme()), 8);
         then(() => q('[data-action="back-to-list"]').click(), 2);
         until(() => st().view === 'updates' && q('.ew-row'), 'back on the list', () => {
-          check(ids.every(id => row(id).querySelector('.cb.on')) && st().ewTicked.size === 2, 'the two rows are still ticked');
-          check(nowCount() === String(st().selected.size + 2), 'and still counted: ' + nowCount());
+          check(row(ids[0]).querySelector('.cb.on') && st().ewTicked.size === 1, 'the row that did not run is still ticked');
+          check(nowCount() === String(st().selected.size + 1), 'and still counted: ' + nowCount());
           scrollTo(q('.ew-h'), 10);
         });
         then(() => shot(SC + '-list-after-' + theme()), 8);
       } else {
         until(() => q('.ew-then .ew-bulk-run'), 'the ticked rows start on the result screen', () => {
           log('result: h1="' + txt('main h1') + '" then="' + txt('.ew-then .ew-sub') + '" buttons=' + heroBtns().map(b => b.textContent.trim() + (b.disabled ? '(disabled)' : '')).join('|'));
-          check(/^Updating 1 of 2/.test(txt('.ew-then .ew-bulk-run')) && !!q('.ew-then [data-action="ew-bulk-stop"]'), 'the result screen says Updating 1 of 2, with Stop after this one');
+          check(/^Updating 1 of 1/.test(txt('.ew-then [data-place="pc"] .ew-bulk-run')) && qa('.ew-then [data-action="ew-bulk-stop"]').length === 1, 'This PC\'s card says Updating 1 of 1, and there is one Stop');
           check(qa('.ew-then .ew-row').map(r => r.dataset.id).join() === ids.join(), 'it lists exactly the ticked rows, in order');
           check(heroBtns().length > 0 && heroBtns().every(b => b.disabled && /still updating/.test(b.title)), 'Done / Restart now are disabled with the reason meanwhile');
-          check(/wait until these finish/.test(txt('.then-note')), 'and a line says so');
+          check(/^The buttons below work when this PC (is|and Home Assistant are) finished\.$/.test(txt('.then-note')), 'and a line says what for: ' + txt('.then-note'));
           shot(SC + '-running-' + theme());
         });
         until(() => st().apply && st().apply.thenState === 'done', 'the ticked rows finish', () => {
           const res = ids.map(id => id + '=' + ((runOf(id) || {}).className || 'none'));
           log('then done: ' + res.join(' ') + ' sum="' + txt('.then-sum') + '"');
           check(ids.every(id => runOf(id) && runOf(id).classList.contains('ok')), 'each row shows its outcome on the result screen');
-          check(txt('.then-sum') === '2 done', 'the sub-heading sums it up: 2 done');
+          check(qa('.then-sum').map(e => e.textContent).join() === '2 done,1 done,1 done', 'the sub-heading sums it up: 2 done');
           check(heroBtns().every(b => !b.disabled), 'Done is live again');
           check(!st().ewTicked.size, 'the rows that ran are no longer ticked');
         });

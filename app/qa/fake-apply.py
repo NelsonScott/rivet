@@ -44,6 +44,16 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+if os.environ.get("RIVET_FAKE_SCENARIO") == "lanes" and not os.environ.get("QA_LANES_INNER"):
+    # 2026-12-30, e2e other-lanes: when each run of the bridge began and ended, for the wall time against the
+    # sum. The run itself is this same file, one process further down.
+    import subprocess
+    t0 = time.time()
+    rc = subprocess.call([sys.executable, os.path.abspath(__file__)] + sys.argv[1:], env=dict(os.environ, QA_LANES_INNER="1"))
+    with open(os.path.join(os.environ["RIVET_STATE_DIR"], "lanes-times.log"), "a") as fh:
+        fh.write("%.2f %.2f %s\n" % (t0, time.time(), "system" if "--plan" in sys.argv else sys.argv[2]))
+    sys.exit(rc)
+
 
 def held_world():
     backend = os.path.join(HERE, "..", "..", "backend")
@@ -193,7 +203,7 @@ if "--other-update" in sys.argv and sys.argv[sys.argv.index("--other-update") + 
     srv.stop()
     sys.exit(rc)
 
-if os.environ.get("RIVET_FAKE_SCENARIO") == "haos" and "--other-update" in sys.argv \
+if os.environ.get("RIVET_FAKE_SCENARIO") in ("haos", "lanes") and "--other-update" in sys.argv \
         and sys.argv[sys.argv.index("--other-update") + 1] == "ha:update.home_assistant_operating_system_update":
     # Home Assistant OS (2026-12-29): the REAL ha_system.py against fake_ha.py, whose "VM" reboots. The
     # first run comes back on the old version, the next one on the new. Requests: fake-ha-requests-<n>.json.
@@ -202,7 +212,8 @@ if os.environ.get("RIVET_FAKE_SCENARIO") == "haos" and "--other-update" in sys.a
     import fake_ha
     sd = os.environ.get("RIVET_STATE_DIR") or os.path.expanduser("~/.local/state/rivet")
     first = not os.path.exists(os.path.join(sd, "fake-ha-requests-1.json"))
-    srv = fake_ha.FakeHA("rollback" if first else "ok", kind="os", down_s=4.0, progress_polls=2).start()
+    lanes = os.environ["RIVET_FAKE_SCENARIO"] == "lanes"          # goes well at once, and takes its time
+    srv = fake_ha.FakeHA("rollback" if first and not lanes else "ok", kind="os", down_s=14.0 if lanes else 4.0, progress_polls=2).start()
     os.environ.update(srv.env(), RIVET_HA_POLL_S="0.5", RIVET_HA_BACK_OLD_S="2")
     import rivet_apply
     rc = rivet_apply.main(sys.argv[1:])
@@ -230,6 +241,8 @@ if _mrow and _mrow[0].startswith("machine:"):
         env.update(FAKE_SSH_AFTER="", FAKE_SSH_BREW="ok", FAKE_SSH_MACOS="nologin")
     if os.environ.get("RIVET_FAKE_SCENARIO") == "machines-remove":       # 2026-12-27 g; the app asks for the password (h)
         env.update(FAKE_SSH_OLD="leftover,rar,only", FAKE_SSH_REMOVE="caskpassword")
+    if os.environ.get("RIVET_FAKE_SCENARIO") == "lanes":                 # 2026-12-30: all goes well, about 20 s
+        env.update(FAKE_SSH_AFTER="", FAKE_SSH_BREW="ok", FAKE_SSH_SLOW=os.environ.get("QA_LANES_SSH_SLOW", "0.95"))
     os.execve(sys.executable, [sys.executable, os.path.join(backend, "rivet_apply.py")] + sys.argv[1:], env)
 
 if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "other-local" \
@@ -430,6 +443,18 @@ def simple():
                          "release": {"version": int(v), "downloaded": True, "status": "ok", "disabled_repos": ["copr:copr.fedorainfracloud.org:someone:tool"], "size": "3.1 GiB", "packages": 1834, "nvidia": True, "cause": None}},
              "release": {"version": int(v), "downloaded": True, "status": "ok", "size": "3.1 GiB", "nvidia": True}},
         ]
+    elif scenario == "lanes":
+        # 2026-12-30: a kernel day of about 18 s, ending in a verified module and a restart to offer
+        pk = ["kernel-core", "mesa-dri-drivers", "systemd", "glibc", "firefox", "selinux-policy"]
+        evs += [{"step": "install", "status": "progress", "pct": 15 * (i + 1), "msg": "Upgrade " + x, "log": "Upgrade " + x} for i, x in enumerate(pk)]
+        evs += [
+            {"step": "install", "status": "ok", "pct": 100, "msg": "RPM transaction complete.", "log": None},
+            {"step": "akmod", "status": "start", "pct": 0, "msg": "Waiting for the NVIDIA module to build\u2026", "log": None},
+            {"step": "akmod", "status": "ok", "pct": 100, "msg": "The NVIDIA module is built.", "log": None},
+            {"step": "verify", "status": "ok", "pct": 100, "msg": "The NVIDIA module is verified.", "log": None},
+            {"step": "done", "status": "ok", "pct": 100, "msg": "Applied %d package(s)." % n, "log": None,
+             "reboot_required": True, "kmod_verified": True, "summary": "Applied %d package(s)." % n},
+        ]
     else:
         evs += [
             {"step": "install", "status": "ok", "pct": 100, "msg": "RPM transaction complete.", "log": None},
@@ -438,7 +463,7 @@ def simple():
         ]
     for e in evs:
         print(json.dumps(e) if isinstance(e, dict) else e, flush=True)
-        time.sleep(0.15)
+        time.sleep(float(os.environ.get("QA_LANES_SYS", "1.2")) if scenario == "lanes" else 0.15)
     return 3 if scenario == "crash" else 1 if scenario == "kmodfail" else 0
 
 

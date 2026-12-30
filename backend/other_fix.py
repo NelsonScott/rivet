@@ -146,9 +146,20 @@ def refusal(it: dict | None, item_id: str) -> str | None:
 
 
 # --------------------------------------------------------------------------- evidence
+def _ended(lines: list[str]) -> str:
+    """When the run in these log lines ended (its last `ts`), "" for none."""
+    try:
+        return str(json.loads(lines[-1]).get("ts") or "") if lines else ""
+    except (ValueError, AttributeError):
+        return ""
+
+
 def apply_excerpt(item_id: str, path: Path | None = None, limit: int = APPLY_LINES) -> list[str]:
-    """The apply.log lines of this row's LAST run: back from its last `done` to the previous `done`."""
-    path = path or (LOG_DIR / "apply.log")
+    """The apply.log lines of this row's LAST run: back from its last `done` to the previous `done`.
+    2026-12-30: a run beside others logs to apply-<lane>.log; the newest run of the row counts."""
+    if path is None:
+        found = [apply_excerpt(item_id, p, limit) for p in [LOG_DIR / "apply.log", *sorted(LOG_DIR.glob("apply-*.log"))]]
+        return max(found, key=lambda lines: _ended(lines))
     try:
         with open(path, "rb") as fh:
             fh.seek(0, 2)

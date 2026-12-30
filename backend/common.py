@@ -122,6 +122,14 @@ def rotate_log(path: Path) -> bool:
         return False
 
 
+def apply_log_name() -> str:
+    """apply.log, or apply-<lane>.log for a run the app started beside others (RIVET_LANE, 2026-12-30):
+    the readers of these files (the doctor, Fix it) look for one run in one piece, and a rotation must
+    not take the file away under a system update."""
+    lane = os.environ.get("RIVET_LANE", "")
+    return f"apply-{lane}.log" if re.fullmatch(r"[a-z0-9-]{1,80}", lane) else "apply.log"
+
+
 def open_log(name: str):
     """Append handle on LOG_DIR/<name> (rotated first), or None when that fails."""
     try:

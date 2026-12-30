@@ -23,7 +23,7 @@ import datetime as _dt
 import json
 import re
 
-from common import STATE_DIR, now_iso, write_json_atomic
+from common import STATE_DIR, now_iso, state_lock, write_json_atomic
 
 PATH = STATE_DIR / "machines-left.json"
 KEEP_S = 30 * 86400
@@ -99,8 +99,11 @@ def current(mid: str, thing: str, behind: dict, now: float) -> dict:
         if name in behind and str(behind[name]) == e["latest"] and age is not None and age <= KEEP_S:
             keep[name] = e
     if keep != mine:
-        doc.setdefault(mid, {})[thing] = keep
-        _save(doc)
+        with state_lock():                      # 2026-12-30: another machine's run may be writing its own part now
+            doc = load()
+            now_mine = (doc.get(mid) or {}).get(thing) or {}
+            doc.setdefault(mid, {})[thing] = {n: e for n, e in now_mine.items() if n in keep or mine.get(n) != e}
+            _save(doc)
     return {name: e["why"] for name, e in keep.items()}
 
 
@@ -108,13 +111,14 @@ def record(mid: str, thing: str, left: dict, done: list) -> None:
     """After a run: `left` = {package: (latest it was tried for, why)} goes in, `done` comes out."""
     if thing not in THINGS or not (left or done):
         return
-    doc = load()
-    mine = doc.setdefault(mid, {}).setdefault(thing, {})
-    before = json.dumps(mine, sort_keys=True)
-    for name in done:
-        mine.pop(name, None)
-    for name, (latest, why) in left.items():
-        if latest:
-            mine[name] = {"latest": str(latest), "why": str(why or no_reason(thing))[:200], "at": now_iso()}
-    if json.dumps(mine, sort_keys=True) != before:
-        _save(doc)
+    with state_lock():                          # 2026-12-30: two machines may finish at the same moment
+        doc = load()
+        mine = doc.setdefault(mid, {}).setdefault(thing, {})
+        before = json.dumps(mine, sort_keys=True)
+        for name in done:
+            mine.pop(name, None)
+        for name, (latest, why) in left.items():
+            if latest:
+                mine[name] = {"latest": str(latest), "why": str(why or no_reason(thing))[:200], "at": now_iso()}
+        if json.dumps(mine, sort_keys=True) != before:
+            _save(doc)

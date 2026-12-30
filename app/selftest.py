@@ -249,8 +249,8 @@ def machine_password(rows, core, mapt):
     check([m for m in out if m.get("type") == "password"] == [{"type": "password", "ids": ids + [macos["id"]]}], "the page only hears that the asking is over")
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": ids}))
     wait_for(lambda: batch(out) and not b.applying, 8000)
-    check(calls()[1:] == ["--other-update npm:a", "--other-update machine:laptop:brew --password-stdin right",
-                          "--other-update machine:laptop:su-clt --password-stdin right", "--other-update machine:nas:apt"],
+    check(in_lanes(calls()[1:], ["--other-update npm:a"], ["--other-update machine:laptop:brew --password-stdin right",
+                          "--other-update machine:laptop:su-clt --password-stdin right"], ["--other-update machine:nas:apt"]),
           "the local row, both MacBook rows with the password, the NAS row without it: no second question (%s)" % calls())
     check(len(Box.made) == 2 and b._pw is None and canary not in repr(vars(b)), "forgotten when the run is over")
     everything += out
@@ -266,8 +266,25 @@ def machine_password(rows, core, mapt):
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [mpw["id"], local["id"]]}))
     wait_for(lambda: batch(out) and not b.applying, 8000)
     said = next(e["summary"] for e in dones(out) if e["other_id"] == mpw["id"])
-    check(calls()[-1] == "--other-update npm:a" and batch(out)["skipped"] == [mpw["id"]] and not said.startswith("Skipped")
+    check("--other-update npm:a" in calls() and batch(out)["skipped"] == [mpw["id"]] and not said.startswith("Skipped")
           and not any(m.get("type") == "error" for m in out), "wrong twice: that row says so itself (%s), the rest runs, no error screen" % said)
+    everything += out
+    # 2026-12-30: one message for the whole run; the questions come first, one box at a time, and nothing starts before
+    seen = []
+
+    class Watched(Box):
+        def __init__(self, spec, answer):
+            seen.append((sum(not x.closed for x in Box.made), [c for c in calls() if not c.startswith("--check-password")]))
+            Box.__init__(self, spec, answer)
+    b, out = fresh([RIGHT, RIGHT], [local, mpw, second, mixed])
+    b.ask_password = Watched
+    b.handle(json.dumps({"cmd": "apply", "items": ["kernel"], "then": ids}))
+    asked = [m["run"]["phase"] for m in out if m.get("type") == "run"]
+    check(b.busy and b.only_asking and not b.applying and asked == ["asking"], "Update now with a machine that wants its password: asking, nothing changes yet")
+    wait_for(lambda: batch(out) and not b.applying, 9000)
+    check(seen == [(0, []), (0, [])] and len(calls()) == 7 and any(c.startswith("--plan") for c in calls()),
+          "two machines, two boxes, never both open, and not even the system update runs before the last answer (%s)" % seen)
+    check(b._pw is None and canary not in repr(vars(b)), "and neither password outlives the run")
     everything += out
     b, out = fresh([RIGHT], [mpw])
     b.handle(json.dumps({"cmd": "machinePassword", "ids": [mpw["id"]]}))
@@ -292,6 +309,415 @@ def machine_password(rows, core, mapt):
     check(canary not in json.dumps(everything) and "n0t-it" not in json.dumps(everything) and found == [],
           "it is in no message to the page and in no file (%s)" % found)
     os.environ["RIVET_APPLY_CMD"] = keep
+
+
+FAKE_LANES = '''#!/usr/bin/python3
+import json, os, sys, time
+a = sys.argv[1:]
+rid = "system" if a[0] == "--plan" else a[1]
+def note(what):
+    fd = os.open(os.environ["LANES_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+    os.write(fd, ("%.3f %s %s | %s | %s\\n" % (time.time(), what, rid, " ".join(a), os.environ.get("RIVET_LANE", ""))).encode())
+    os.close(fd)
+def ev(**k):
+    print(json.dumps(k), flush=True)
+if a[0] == "--check-password":
+    sys.stdin.readline()
+    ev(step="done", status="ok", summary="ok", other={"password": "ok"})
+    sys.exit(0)
+note("start")
+fail = rid in os.environ.get("LANES_FAIL", "").split(",")
+if rid == "system":
+    ev(step="download", status="start", pct=0, msg="1 of 3", log="Downloading kernel")
+    ev(step="download", status="ok", pct=100, msg="all here", log="Downloaded")
+    ev(step="install", status="start", pct=10, msg="installing kernel", log="Installing kernel")
+else:
+    ev(step="other", status="start", pct=0, msg="Updating " + rid, log="$ update " + rid)
+end = time.time() + float(os.environ.get("LANES_S", "0.5"))
+while time.time() < end or os.path.exists(os.path.join(os.environ["LANES_HOLD"], rid.replace(":", "_"))):
+    time.sleep(0.02)
+note("end")
+if rid == "system":
+    ev(step="done", status="fail" if fail else "ok", pct=100, summary="failed" if fail else "Applied", cause="failed" if fail else None,
+       reboot_required=not fail, kmod_verified=None if fail else True, results={}, warnings=[])
+elif a[0] == "--ha-restart":
+    ev(step="done", status="ok", summary="Restarted.", other={"id": rid, "result": "restarted", "items": []})
+else:
+    ev(step="done", status="fail" if fail else "ok", summary=rid + (" failed" if fail else " updated"),
+       other={"id": rid, "result": "failed" if fail else "updated", "item": None, "restart_pending": rid.endswith("integ"),
+              "needs_password": rid in os.environ.get("LANES_PW", "").split(",")})
+sys.exit(1 if fail else 0)
+'''
+
+
+def never_stuck():
+    """2026-12-30 b, the review of side by side: whatever goes wrong, a run ends, says so, and the next one works."""
+    print("\nside by side, when Rivet itself trips:")
+    say, hold, fake = (os.path.join(TMP, n) for n in ("stuck-calls.log", "stuck-hold", "fake-stuck.py"))
+    os.makedirs(hold, exist_ok=True)
+    with open(fake, "w") as fh:
+        fh.write(FAKE_LANES)
+    os.chmod(fake, 0o755)
+    keep = {k: os.environ.get(k) for k in ("RIVET_APPLY_CMD", "LANES_LOG", "LANES_HOLD", "LANES_S", "LANES_FAIL", "LANES_PW", "RIVET_COLLECT_CMD")}
+    os.environ.update(RIVET_APPLY_CMD=fake, LANES_LOG=say, LANES_HOLD=hold, LANES_S="0.2", LANES_FAIL="", LANES_PW="", RIVET_COLLECT_CMD="/bin/true")
+
+    def row(rid, **k):
+        return dict({"id": rid, "source": rid.split(":")[0], "name": rid.split(":")[-1], "status": "ok", "action": "update", "severity": "patch"}, **k)
+    npm, npm2 = row("npm:a"), row("npm:b")
+    mac = row("machine:laptop:brew", machine="laptop", machine_label="MacBook", confirm=True, password={"names": ["x"], "only": True})
+    addon = row("ha:update.addon", action="ha_install", kind="addon")
+
+    def state(*items, **k):
+        U.write_json_atomic(U.STATE_FILE, dict({"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0}, "elsewhere": {"items": list(items)}}, **k))
+
+    asked = []
+
+    class Box:
+        def __init__(self, spec, answer):
+            asked.append(spec["label"])
+            GLib.idle_add(lambda: (answer("ok", "CANARY"), False)[1])
+
+        def busy(self, _t):
+            pass
+
+        def close(self):
+            pass
+
+    def begin():
+        open(say, "w").close()
+        got = []
+        b = U.Bridge(got.append)
+        b.ask_password = Box
+        return b, got
+    go = lambda b, **k: b.handle(json.dumps(k))
+    started = lambda: [ln.split(" ")[2] for ln in open(say).read().splitlines() if ln.split(" ")[1] == "start"]
+    errors = lambda got: [m["msg"] for m in got if m.get("type") == "error"]
+    done = lambda got, rid: [m["event"] for m in got if m.get("type") == "other" and m["event"].get("step") == "done" and m["event"].get("other_id") == rid]
+    batch = lambda got: next((m["event"]["batch"] for m in got if m.get("type") == "other" and m["event"].get("step") == "batch"), None)
+    quiet = lambda b: wait_for(lambda: b._collect_proc is None and not b._procs and not b.busy, 6000)
+    state(npm, npm2, mac, addon)
+
+    # 1. the plan file cannot be written (a full /tmp)
+    real = U.write_json_atomic
+
+    def full(path, obj):
+        if "rivet-plan" in path:
+            raise OSError(28, "No space left on device")
+        return real(path, obj)
+    for what, then in (("no password asked", [npm["id"]]), ("after a password box", [mac["id"], npm["id"]])):
+        b, got = begin()
+        U.write_json_atomic = full
+        go(b, cmd="apply", items=["dnf:nano"], then=then)
+        wait_for(lambda: errors(got), 4000)
+        U.write_json_atomic = real
+        check(b._run is None and not b.busy and b._pw is None and b.restart_blocker() is None and started() == [],
+              "the plan cannot be written, %s: no run, no password kept, nothing started" % what)
+        check(errors(got) == ["The updates could not start: No space left on device. Nothing was changed."]
+              and [m.get("run", 0) for m in got if m.get("type") == "run"][-1] is None, "and the page gets one sentence (%s)" % errors(got))
+        got.clear()
+        go(b, cmd="apply", items=["dnf:nano"], then=[npm["id"]])
+        wait_for(lambda: batch(got), 6000)
+        check(started() == ["system", npm["id"]], "there is space again: the next Update now works (%s)" % started())
+        quiet(b)
+    # ... and anything else before the first process
+    b, got = begin()
+    plan, U.LANES.plan = U.LANES.plan, lambda *a, **k: 1 / 0
+    go(b, cmd="otherUpdateMany", ids=[mac["id"]], ticked=True)
+    wait_for(lambda: errors(got), 4000)
+    U.LANES.plan = plan
+    check(b._run is None and b._pw is None and len(errors(got)) == 1 and "could not start" in errors(got)[0], "a bug while planning, after the password: the same")
+
+    # 3. an exception between two rows
+    b, got = begin()
+    spawn = b._other_spawn
+
+    def trips(msg, flag, **k):
+        if msg["id"] == npm["id"]:
+            raise RuntimeError("boom")
+        return spawn(msg, flag, **k)
+    b._other_spawn = trips
+    go(b, cmd="apply", items=["dnf:nano"], then=[npm["id"], npm2["id"], addon["id"]])
+    wait_for(lambda: batch(got), 6000)
+    check(b._run is None and b._last_run["restart"] == "restart" and sorted(started()) == sorted(["system", npm2["id"], addon["id"]]),
+          "a row Rivet trips over: the rest of its place and the others run, the run ends and the restart is offered")
+    check([e["other"]["result"] for e in done(got, npm["id"])] == ["failed"] and "error of its own (boom)" in done(got, npm["id"])[0]["summary"], "and that row says so")
+    quiet(b)
+    b, got = begin()
+    b._row = lambda rid: 1 / 0
+    b._password_need = lambda it: None
+    b._run_begin([], [npm["id"], npm2["id"]], False)
+    wait_for(lambda: batch(got), 4000)
+    check(b._run is None and not b.busy and len(done(got, npm["id"]) + done(got, npm2["id"])) == 2, "one that hits every row: each says so, and it still ends")
+    # "the system update pulls the ground away": tailscale is in it, so the other places wait for its end
+    quiet(b)
+    ids = [npm["id"], npm2["id"], mac["id"], addon["id"]]
+    for fail in ("", "system"):
+        b, got = begin()
+        os.environ["LANES_FAIL"] = fail
+        open(os.path.join(hold, "system"), "w").close()
+        go(b, cmd="apply", items=["dnf:nano", "dnf:tailscale"], then=ids)
+        wait_for(lambda: "system" in started(), 4000)
+        wait_for(lambda: False, 400)
+        alone = started() == ["system"]
+        view = {x["id"]: x["waits"] for x in [m["run"] for m in got if m.get("type") == "run"][-1]["lanes"]}
+        got.clear()
+        go(b, cmd="runState")
+        again = {x["id"]: x["waits"] for x in got[0]["run"]["lanes"]}
+        os.unlink(os.path.join(hold, "system"))
+        wait_for(lambda: batch(got), 6000)
+        when = {ln.split(" ")[2] + " " + ln.split(" ")[1]: float(ln.split(" ")[0]) for ln in open(say).read().splitlines()}
+        check(alone and all(when[i + " start"] >= when["system end"] for i in (mac["id"], addon["id"])),
+              "tailscale in the system update%s: the Mac and Home Assistant start when it is over, not before" % (", which fails" if fail else ""))
+        check(when[mac["id"] + " start"] < when[addon["id"] + " end"] and when[addon["id"] + " start"] < when[mac["id"] + " end"], "and then side by side")
+        check(view == again and view["pc"] is None and "tailscale" in view["m:laptop"] and view["ha"] == view["m:laptop"],
+              "the page is told why, a page loaded later too")
+        check((npm["id"] in started()) == (not fail) and sorted(batch(got)["held"]) == (sorted([npm["id"], npm2["id"]]) if fail else []),
+              "this PC's rows: as on any day")
+        quiet(b)
+    os.environ["LANES_FAIL"] = ""
+    b, got = begin()
+    open(os.path.join(hold, "system"), "w").close()
+    go(b, cmd="apply", items=["dnf:nano", "dnf:tailscale"], then=ids)
+    wait_for(lambda: "system" in started(), 4000)
+    go(b, cmd="otherStop")
+    os.unlink(os.path.join(hold, "system"))
+    wait_for(lambda: batch(got), 6000)
+    check(started() == ["system"] and b._run is None, "Stop while they wait: they never start, and the run ends")
+    # 2. every click on Update now gets an answer that frees the button: a run, a batch or an error
+    quiet(b)
+    answers = lambda got: [m.get("type") if m.get("type") != "other" else "batch" for m in got
+                           if m.get("type") in ("run", "error") or (m.get("type") == "other" and m["event"].get("step") == "batch")]
+    b, got = begin()
+    b.TICK_WAIT_MS = 400
+    b._applying = True
+    go(b, cmd="otherUpdateMany", ids=[npm["id"]], ticked=True)
+    wait_for(lambda: answers(got), 3000)
+    check(answers(got) == ["batch"] and started() == [], "Update now while something else runs for good: the answer is a batch that ran nothing")
+    got.clear()
+    go(b, cmd="apply", items=["dnf:nano"], then=[npm["id"]])
+    check(answers(got) == ["error"], "with a system update in it: an error")
+    b._applying = False
+    for cmd in ({"cmd": "otherUpdateMany", "ids": ["", None], "ticked": True}, {"cmd": "apply", "items": [], "then": ["x" * 400]}):
+        got.clear()
+        go(b, **cmd)
+        check(answers(got) == ["error"], "ids that are none: an error, not silence")
+    # 5. a machine's password goes when that machine is over
+    b, got = begin()
+    os.environ["LANES_PW"] = mac["id"]
+    open(os.path.join(hold, "ha_update.addon"), "w").close()
+    asked.clear()
+    go(b, cmd="otherUpdateMany", ids=[mac["id"], addon["id"]], ticked=True)
+    wait_for(lambda: b._run and any(x["kind"] == "machine" and x["now"] for x in b._run["lanes"]), 4000)
+    had = b._pw
+    wait_for(lambda: b._run and any(x["kind"] == "machine" and x["over"] for x in b._run["lanes"]), 4000)
+    check(had is not None and b._run is not None and "CANARY" not in repr(b._pw) and "laptop" not in b._pw, "the Mac is over, Home Assistant still works: its password is forgotten already")
+    os.unlink(os.path.join(hold, "ha_update.addon"))
+    wait_for(lambda: b._run is None, 6000)
+    check(asked == ["MacBook"] and b._pw is None, "it was asked for once")
+    go(b, cmd="otherPassword", id=mac["id"])
+    wait_for(lambda: started().count(mac["id"]) == 2, 4000)
+    check(asked == ["MacBook"] * 2 and started().count(mac["id"]) == 2, "a step that came back for the password: the click asks again, then runs")
+    os.environ["LANES_PW"] = ""
+    # 6. the module check passed later on: a page loaded again does not get the old verdict back
+    quiet(b)
+    cause = "The NVIDIA kernel module for the new kernel could not be verified — do not reboot until it is."
+    for error, status in ((None, "ok"), ("disk full", "fail")):
+        b, got = begin()
+        b._sys_proc = None
+        b._system_spawn = lambda items: True
+        go(b, cmd="apply", items=["dnf:kernel"], then=[])
+        b._forward_event(json.dumps({"step": "done", "status": "fail", "cause": cause, "summary": "x", "error": error, "kmod_verified": False,
+                                     "reboot_required": True, "results": {"dnf": {"missing": []}}}))
+        check(b._last_run and b._last_run["restart"] == "blocked", "the module is not verified: blocked")
+        b._recheck_events([{"step": "done", "status": "ok", "kmod_verified": True, "reboot_required": True, "summary": "Verified."}])
+        got.clear()
+        go(b, cmd="ready")
+        m = next(m for m in got if m.get("type") == "run")
+        ev = m["replay"]["system"][-1]
+        check(m["run"]["restart"] == "restart" and ev["kmod_verified"] is True and ev["status"] == status and "do not reboot" not in str(ev.get("cause")),
+              "the re-check lifts it: a page loaded again may restart%s" % (", and what else failed stays failed" if error else ""))
+    # 8. more ticked rows than one run takes: nothing is dropped without a word
+    quiet(b)
+    many = [row("npm:p%d" % i) for i in range(55)]
+    state(*many)
+    b, got = begin()
+    b._other_spawn = lambda msg, flag, at=None, **k: (b._other_push_done(msg["id"], "x", at=at), False)[1]
+    go(b, cmd="otherUpdateMany", ids=[r["id"] for r in many], ticked=True)
+    first = next(m["run"] for m in got if m.get("type") == "run")
+    check(len(first["ids"]) == 50 and first["later"] == batch(got)["later"] == ["npm:p%d" % i for i in range(50, 55)] and len(batch(got)["ran"]) == 50,
+          "55 ticked: 50 run, and the page is told which 5 wait for the next run")
+    for k, v in keep.items():
+        os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
+def side_by_side(rows, core, mbrew, mapt):
+    """2026-12-30, CONTRACT.md "Side by side": one run made of lanes, and the bridge owns all of it."""
+    print("\nside by side: this PC, each machine and Home Assistant at once; the bridge owns the run:")
+    say = os.path.join(TMP, "lanes-calls.log")
+    fake = os.path.join(TMP, "fake-lanes.py")
+    with open(fake, "w") as fh:
+        fh.write(FAKE_LANES)
+    os.chmod(fake, 0o755)
+    hold = os.path.join(TMP, "lanes-hold")
+    os.makedirs(hold, exist_ok=True)
+    old = os.environ.get("RIVET_APPLY_CMD")
+    os.environ.update(RIVET_APPLY_CMD=fake, LANES_LOG=say, LANES_HOLD=hold, LANES_S="0.4", LANES_FAIL="")
+    lamp = {"id": "ha:update.lamp_fw", "source": "ha", "name": "Lamp", "kind": "firmware", "status": "ok", "severity": "patch",
+            "action": "local", "button": "Run it", "local": {"before": "Plug it in.", "minutes": 5}}
+    integ = next(r for r in rows if r["id"] == "ha:update.integ")
+    second = dict(rows[0], id="npm:b", name="b")
+    brew2 = dict(mbrew, id="machine:laptop:cask", name="Casks", confirm=False)
+    U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0},
+                                       "elsewhere": {"items": rows + [second, core, mbrew, brew2, mapt, lamp]}})
+    ids = ["npm:a", "npm:b", mbrew["id"], brew2["id"], mapt["id"], core["id"], integ["id"], lamp["id"]]
+
+    def begin(push=None):
+        open(say, "w").close()
+        got = []
+        return U.Bridge(push or got.append), got
+
+    def ran():
+        return [dict(zip(("t", "what", "id"), ln.split(" | ")[0].split(" "))) for ln in open(say).read().splitlines()]
+
+    def started():
+        return [r["id"] for r in ran() if r["what"] == "start"]
+
+    def at(rid, what):
+        return next(float(r["t"]) for r in ran() if r["id"] == rid and r["what"] == what)
+
+    def batch(got):
+        return next((m["event"]["batch"] for m in got if m.get("type") == "other" and m["event"].get("step") == "batch"), None)
+    runs = lambda got: [m for m in got if m.get("type") == "run"]
+    go = lambda b, **k: b.handle(json.dumps(dict({"cmd": "apply"}, **k)))
+
+    b, got = begin()
+    open(os.path.join(hold, "machine_nas_apt"), "w").close()
+    go(b, items=["kernel"], then=ids)
+    wait_for(lambda: len(started()) >= 4, 6000)
+    check(sorted(started()[:4]) == sorted(["system", mbrew["id"], mapt["id"], integ["id"]]),
+          "one message starts four at once: the system update, each machine, Home Assistant (%s)" % started())
+    check(b.applying and b.restart_blocker() == "an update is running", "Restart Rivet waits")
+    wait_for(lambda: any(m.get("type") == "progress" and m["event"].get("step") == "done" for m in got) and "npm:b" in started()
+             and at(core["id"], "end") if core["id"] in started() and any(r["id"] == core["id"] and r["what"] == "end" for r in ran()) else False, 9000)
+    wait_for(lambda: b._run and sum(x["over"] for x in b._run["lanes"]) == 3, 6000)
+    check(at("npm:a", "start") >= at("system", "end") and at("npm:b", "start") >= at("npm:a", "end"), "this PC: the system update, then its other rows, one by one")
+    check(at(brew2["id"], "start") >= at(mbrew["id"], "end"), "one machine: one row at a time")
+    order = [i for i in started() if i.startswith("ha:")]
+    check(order == [integ["id"], "ha:_restart", core["id"]], "Home Assistant: the integration, its one restart, core last (%s)" % order)
+    got.clear()
+    b.handle(json.dumps({"cmd": "restart"}))
+    b.handle(json.dumps({"cmd": "restartApp"}))
+    check([m["msg"] for m in got if m.get("type") == "error"] and runs(got) == [] and b._run["restart"] is None
+          and [m.get("refused") for m in got if m.get("type") == "version"] == ["an update is running"],
+          "the PC is long done and one machine still works: no restart of the computer, none of Rivet, no offer yet")
+    b.handle(json.dumps({"cmd": "refresh"}))
+    check(b._collect_proc is None and b._run["refresh"], "a check waits as well")
+    check(b._local_ask is None and lamp["id"] not in started(), "and the owner's own script has not been asked about")
+    # the page asks where the run is
+    got.clear()
+    b.handle(json.dumps({"cmd": "runState"}))
+    m = runs(got)[0]
+    lanes = {x["id"]: x for x in m["run"]["lanes"]}
+    check(list(lanes) == ["pc", "m:laptop", "m:nas", "ha", "local"] and lanes["m:nas"]["now"] == mapt["id"] and lanes["pc"]["over"] and not lanes["local"]["over"]
+          and m["run"]["phase"] == "running", "runState: every lane, what runs in it now, what is over")
+    rep = m["replay"]
+    check([e["step"] for e in rep["system"]] == ["download", "install", "done"] and rep["system"][0]["status"] == "ok" and "Installing kernel" in rep["log"],
+          "with the system update's steps, its log and its verdict to paint from")
+    dn = [e["other_id"] for e in rep["other"] if e["step"] == "done"]
+    check(sorted(dn) == sorted(["npm:a", "npm:b", mbrew["id"], brew2["id"], integ["id"], core["id"], "ha:_restart"])
+          and any(e["other_id"] == mapt["id"] and e["msg"] == "Updating " + mapt["id"] for e in rep["other"]), "and each row's result, or its last words")
+    got.clear()
+    b.handle(json.dumps({"cmd": "ready"}))
+    check(len(runs(got)) == 1 and "replay" in runs(got)[0], "a page that loads again gets the same without asking")
+    os.unlink(os.path.join(hold, "machine_nas_apt"))
+    wait_for(lambda: b._local_ask is not None, 6000)
+    check(b._local_ask and all(x["over"] for x in b._run["lanes"] if x["id"] != "local"), "everything over: now the script asks")
+    b.handle(json.dumps({"cmd": "localAnswer", "id": lamp["id"], "go": True}))
+    got.clear()
+    wait_for(lambda: batch(got), 6000)
+    bt = batch(got)
+    check(sorted(started()) == sorted(["system", "ha:_restart"] + ids), "every ticked row ran once, none twice")
+    last = runs(got)[-1]["run"]
+    check(last["phase"] == "over" and last["restart"] == "restart" and b._run is None, "only now is the restart offered")
+    check(sorted(bt["ran"]) == sorted(ids) and [x["id"] for x in bt["lanes"]] == list(lanes), "the end says what ran, place by place")
+    log_of = {ln.split(" | ")[0].split(" ")[2]: ln.split(" | ")[2].strip() for ln in open(say).read().splitlines()}
+    check(log_of["system"] == log_of["npm:a"] == log_of[lamp["id"]] == "" and log_of[mapt["id"]] == "m-nas" and log_of[core["id"]] == "ha",
+          "a machine and Home Assistant write their own log file")
+    lines = open(say).read()
+    check("--other-update %s --confirmed" % core["id"] in lines and "--other-update %s --confirmed" % mbrew["id"] in lines
+          and "%s --confirmed" % brew2["id"] not in lines, "--confirmed: core and the row that asks, through their ticks; nothing else")
+    got.clear()
+    b.handle(json.dumps({"cmd": "ready"}))
+    check(runs(got) and runs(got)[0]["run"]["phase"] == "over" and runs(got)[0]["run"]["restart"] == "restart", "a page loaded after the end still gets the result and the restart")
+    b.handle(json.dumps({"cmd": "runSeen", "id": last["id"]}))
+    got.clear()
+    b.handle(json.dumps({"cmd": "ready"}))
+    check(runs(got) == [], "until its result was seen")
+    wait_for(lambda: b._collect_proc is None and not b._procs, 6000)
+
+    # one lane fails
+    os.environ["LANES_FAIL"] = mbrew["id"]
+    b, got = begin()
+    go(b, items=["kernel"], then=[i for i in ids if i != lamp["id"]])
+    wait_for(lambda: batch(got), 9000)
+    check(len(started()) == len(ids) + 1 and batch(got)["lanes"][1]["ran"] == [mbrew["id"], brew2["id"]], "a failed row stops nothing: not its machine's next one, not the others")
+    os.environ["LANES_FAIL"] = "system"
+    wait_for(lambda: b._collect_proc is None and not b._procs, 6000)
+    b, got = begin()
+    go(b, items=["kernel"], then=ids)
+    wait_for(lambda: batch(got), 9000)
+    bt = batch(got)
+    check(sorted(bt["held"]) == sorted(["npm:a", "npm:b", lamp["id"]]) and sorted(bt["ran"]) == sorted([mbrew["id"], brew2["id"], mapt["id"], core["id"], integ["id"]])
+          and "npm:a" not in started(), "the system update fails: this PC's rows are held, the machines and Home Assistant go on (%s)" % bt["held"])
+    check(runs(got)[-1]["run"]["restart"] == "none", "and there is nothing to restart for")
+    os.environ["LANES_FAIL"] = ""
+
+    # Stop
+    wait_for(lambda: b._collect_proc is None and not b._procs, 6000)
+    b, got = begin()
+    go(b, items=["kernel"], then=ids)
+    wait_for(lambda: len(started()) == 4, 6000)
+    b.handle(json.dumps({"cmd": "otherStop"}))
+    wait_for(lambda: batch(got), 9000)
+    bt = batch(got)
+    check(sorted(i for i in started() if i != "ha:_restart") == sorted(["system", mbrew["id"], mapt["id"], integ["id"]]) and bt["stopped"],
+          "Stop: each lane ends after the row it is in (%s)" % started())
+    check({x["id"]: x["left"] for x in bt["lanes"]} == {"pc": ["npm:a", "npm:b"], "m:laptop": [brew2["id"]], "m:nas": [], "ha": [core["id"]], "local": [lamp["id"]]},
+          "and the end says what was left, place by place")
+
+    # no page at all: every push is lost, one even raises nothing back
+    wait_for(lambda: b._collect_proc is None and not b._procs, 6000)
+    b, _ = begin(push=lambda _m: None)
+    busy = []
+    b.on_busy_changed = busy.append
+    go(b, items=["kernel"], then=[i for i in ids if i != lamp["id"]])
+    wait_for(lambda: b._run is None, 9000)
+    check(sorted(started()) == sorted(["system", "ha:_restart"] + [i for i in ids if i != lamp["id"]]) and busy == [True, False],
+          "nobody listening: the bridge finishes the plan by itself, then the window may come back")
+    check(b._last_run["restart"] == "restart", "and the restart offer waits for whoever looks next")
+    wait_for(lambda: b._collect_proc is None and not b._procs, 6000)
+
+    # what a page may not do
+    b, got = begin()
+    go(b, items=["kernel"], then=["npm:a; rm -rf /", "npm:a", 7, {"command": "id"}])
+    second_run = len(got)
+    go(b, items=["kernel"], then=["npm:b"])
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": ["npm:b"]}))
+    b.handle(json.dumps({"cmd": "otherUpdate", "id": "npm:b"}))
+    wait_for(lambda: b._run is None, 9000)
+    check(sorted(started()) == ["npm:a", "system"] and second_run, "a row id that is no row is refused, extra fields go nowhere, and a second run cannot start beside the first")
+    wait_for(lambda: b._collect_proc is None and not b._procs, 6000)
+    os.environ["RIVET_APPLY_CMD"] = "/nonexistent/rivet-apply"
+    b, got = begin()
+    go(b, items=["kernel"], then=[mbrew["id"]])
+    check(b._run is None and started() == [] and [m.get("type") for m in got][-2:] == ["run", "error"] and got[-2]["run"] is None and not b.busy,
+          "the system update cannot start: no lane does, and nothing is left busy")
+    for k in ("LANES_LOG", "LANES_HOLD", "LANES_S", "LANES_FAIL"):
+        os.environ.pop(k, None)
+    if old is None:
+        os.environ.pop("RIVET_APPLY_CMD", None)
+    else:
+        os.environ["RIVET_APPLY_CMD"] = old
 
 
 def machine_answers():
@@ -357,6 +783,12 @@ def machine_answers():
     for k in ("RIVET_MACHINES_FILE", "RIVET_STATE_DIR"):
         os.environ.pop(k)
     os.environ["RIVET_APPLY_CMD"] = keep
+
+
+def in_lanes(calls, *lanes):
+    """What ran is exactly these lanes: each in its own order, side by side in any order (2026-12-30)."""
+    return sorted(calls) == sorted(c for lane in lanes for c in lane) and all(
+        [c for c in calls if c in lane] == list(lane) for lane in lanes)
 
 
 def check(ok, what):
@@ -1036,7 +1468,7 @@ def run():
     out.clear()
     os.environ["FAKE_RELEASE_REFUSE"] = "1"
     b._do_release_reboot(True, 45)
-    wait_for(lambda: any(m.get("type") == "error" for m in out), 4000)
+    wait_for(lambda: any(m.get("type") == "error" and m["msg"].startswith("Not restarted") for m in out), 4000)
     del os.environ["FAKE_RELEASE_REFUSE"]
     check(any(m.get("type") == "error" and m["msg"] == "Not restarted: the permission prompt was dismissed, so nothing ran" for m in out),
           "a refused restart comes back as its cause (%s)" % [m.get("msg") for m in out])
@@ -1044,6 +1476,7 @@ def run():
     b.handle(json.dumps({"cmd": "restart", "release": 46}))
     check(any(m.get("type") == "error" and "Fedora 46 was not downloaded" in m["msg"] for m in out),
           "a different version than the run downloaded is refused")
+    wait_for(lambda: b._procs == [], 4000)
     check(not b.applying and b._procs == [], "nothing left running")
     del os.environ["RIVET_APPLY_CMD"]
 
@@ -1150,7 +1583,7 @@ def run():
     bt = [e for e in oevs() if e.get("step") == "batch"]
     check(len(bt) == 1 and bt[0]["batch"]["ran"] == ["npm:a", "podman:img", "ha:update.t", "ha:update.integ", "ha:update.addmin"] and not bt[0]["batch"]["stopped"],
           "one batch event at the end lists what ran (%s)" % (bt[0]["batch"] if bt else None))
-    check(not b.applying and b._batch is None and b._procs == [], "applying cleared, nothing left queued")
+    check(not b.applying and b._run is None and b._procs == [], "applying cleared, nothing left queued")
 
     print("\nother software: otherStop lets the running row finish and drops the rest:")
     open(os.path.join(TMP, "other-calls.log"), "w").close()
@@ -1180,15 +1613,15 @@ def run():
     b.applying = True               # the system run's rivet-apply sent done but has not exited yet
     tick = ["npm:big", "npm:minor", "npm:warned", "ha:update.addbig", "ha:update.fw", "ha:update.core", "podman:pulled", "npm:gone"]
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": tick, "ticked": True}))
-    check(not oevs() and b._batch is None, "while the system run is still exiting, nothing is refused or started yet")
+    check(not oevs() and b._run is None, "while the system run is still exiting, nothing is refused or started yet")
     GLib.timeout_add(500, lambda: setattr(b, "applying", False) or False)
-    wait_for(lambda: b._batch is not None, 4000)
+    wait_for(lambda: b._run is not None, 4000)
     b.handle(json.dumps({"cmd": "refresh"}))       # the post-apply re-check lands while the rows run
-    check(b._batch is not None and b._batch["refresh"] and b._collect_proc is None
+    check(b._run is not None and b._run["refresh"] and b._collect_proc is None
           and not any(m.get("type") == "state" for m in out), "a check asked for meanwhile is deferred (no stub, no collector)")
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
-    check(calls == ["--other-update npm:big", "--other-update npm:minor", "--other-update npm:warned", "--other-update ha:update.addbig"],
+    check(in_lanes(calls, ["--other-update npm:big", "--other-update npm:minor", "--other-update npm:warned"], ["--other-update ha:update.addbig"]),
           "a major, a minor, a warned row and an HA major add-on all run, in the ticked order (%s)" % calls)
     refused = sorted(e["other_id"] for e in oevs() if e.get("step") == "done" and e["other"]["result"] == "refused")
     check(refused == sorted(["ha:update.fw", "ha:update.core", "podman:pulled", "npm:gone"]),
@@ -1210,15 +1643,15 @@ def run():
     b.TICK_WAIT_MS = 600
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": ["npm:minor"], "ticked": True}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()), 4000)
-    check([e["other"]["result"] for e in oevs() if e.get("step") == "done"] == ["refused"] and b._batch is None,
+    check([e["other"]["result"] for e in oevs() if e.get("step") == "done"] == ["refused"] and b._run is None,
           "a bridge still busy after the wait refuses the ticked rows (one refused done each, a batch event)")
     b.applying = False
     out.clear()
-    b._batch = {"queue": []}
+    b._run = {"phase": "running", "ticked": True, "id": 0, "stop": False}
     b.handle(json.dumps({"cmd": "restart"}))
     check(any(m.get("type") == "error" and m["msg"].startswith("Not yet: Other software is still updating") for m in out),
           "Restart now is refused while Other-software rows run")
-    b._batch = None
+    b._run = None
 
     # ------------------------------------- Home Assistant core (2026-11-10)
     print("\nother software: HA core is tickable, never safe, runs LAST after the one HA restart, with --confirmed:")
@@ -1241,14 +1674,14 @@ def run():
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [osrow["id"], core["id"], sup["id"], "ha:update.integ", fw["id"], "npm:a", "ha:update.fw"], "ticked": True}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
-    check(calls == ["--other-update ha:update.integ", "--other-update npm:a", "--ha-restart ha:_restart",
+    check(in_lanes(calls, ["--other-update npm:a"], ["--other-update ha:update.integ", "--ha-restart ha:_restart",
                     "--other-update ha:update.lamp", "--other-update ha:update.sup",
-                    "--other-update ha:update.home_assistant_core_update --confirmed", "--other-update ha:update.os"],
+                    "--other-update ha:update.home_assistant_core_update --confirmed", "--other-update ha:update.os"]),
           "whatever the order of the ticks: the integration, npm, the ONE HA restart, firmware, supervisor, core, OS last (%s)" % calls)
     refused = [e["other_id"] for e in oevs() if e.get("step") == "done" and e["other"]["result"] == "refused"]
     check(refused == ["ha:update.fw"], "firmware Home Assistant only reports is refused, never run (%s)" % refused)
     bt = [e for e in oevs() if e.get("step") == "batch"]
-    check(bt and bt[0]["batch"]["ran"] == ["ha:update.integ", "npm:a", fw["id"], sup["id"], core["id"], osrow["id"]],
+    check(bt and bt[0]["batch"]["ran"] == ["npm:a", "ha:update.integ", fw["id"], sup["id"], core["id"], osrow["id"]],
           "the batch lists core, then HA OS last")
     out.clear()
     open(os.path.join(TMP, "other-calls.log"), "w").close()
@@ -1267,7 +1700,7 @@ def run():
           "the row's confirmation becomes --confirmed, nothing else does (%s)" % calls)
 
     # ------------------------------------- Other machines (2026-12-27 b)
-    print("\nother machines: tickable (2026-12-29), never in the safe set, after the local rows and before HA core:")
+    print("\nother machines: tickable (2026-12-29), never in the safe set, one lane per machine:")
     mbrew = {"id": "machine:laptop:brew", "source": "machine", "name": "Homebrew", "machine": "laptop", "status": "ok",
              "severity": "patch", "action": "update", "confirm": True, "warning": None}
     mapt = dict(mbrew, id="machine:nas:apt", name="apt packages", machine="nas", confirm=False)
@@ -1292,11 +1725,11 @@ def run():
                          "ids": [core["id"], mbrew["id"], "npm:a", mapt["id"], mcopy["id"], mmac["id"], mts["id"]]}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
-    check(calls == ["--other-update npm:a", "--other-update machine:laptop:brew --confirmed",
-                    "--other-update machine:nas:apt", "--other-update %s --confirmed" % core["id"]],
-          "ticked: the local row, then the machines one at a time (the one that asks with --confirmed), core last (%s)" % calls)
+    check(in_lanes(calls, ["--other-update npm:a"], ["--other-update machine:laptop:brew --confirmed"],
+                   ["--other-update machine:nas:apt"], ["--other-update %s --confirmed" % core["id"]]),
+          "ticked: the local row, each machine, core, side by side (the one that asks with --confirmed) (%s)" % calls)
     refused = [e["other_id"] for e in oevs() if e.get("step") == "done" and e["other"]["result"] == "refused"]
-    check(refused == [mcopy["id"], mmac["id"], mts["id"]], "a Copy row, macOS and the Tailscale setting are refused, never run (%s)" % refused)
+    check(sorted(refused) == sorted([mcopy["id"], mmac["id"], mts["id"]]), "a Copy row, macOS and the Tailscale setting are refused, never run (%s)" % refused)
     out.clear()
     open(os.path.join(TMP, "other-calls.log"), "w").close()
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [mapt["id"], mbrew["id"], "npm:a"]}))
@@ -1329,7 +1762,9 @@ def run():
     check(calls == ["--other-remove machine:laptop:brew --package cask:rar --confirmed"],
           "Remove on another machine: one named package, and only a well-formed name is passed on (%s)" % calls)
     machine_password(rows, core, mapt)
+    never_stuck()
     machine_answers()
+    side_by_side(rows, core, mbrew, mapt)
     del os.environ["RIVET_COLLECT_CMD"]
     print("\nother software: a single integration install is followed by one HA restart; otherFix:")
     fake_claude = os.path.join(TMP, "claude")            # Fix it needs a claude to exist (never run here)
@@ -1356,12 +1791,12 @@ def run():
     d = [e for e in oevs() if e.get("step") == "done"]
     check(d and d[0]["other"]["result"] == "fixed" and d[0]["other_id"] == "ha:update.integ" and d[0]["summary"].startswith("Fixed:"),
           "otherFix runs rivet-apply --other-fix ID and streams its result into the row")
-    b._batch = {"queue": []}
+    b._run = {"phase": "running", "ticked": True, "id": 0, "stop": False}
     out.clear()
     b.handle(json.dumps({"cmd": "otherFix", "id": "ha:update.integ"}))
     b.handle(json.dumps({"cmd": "haRestart"}))
     check([e["other"]["result"] for e in oevs()] == ["refused", "refused"], "Fix it / Restart HA are refused during a bulk run")
-    b._batch = None
+    b._run = None
 
     # ------------------------------------------- abuse pass (2026-11-01, docs/QA-MATRIX.md)
     print("\nabuse: Home Assistant goes away in the middle of a bulk run:")
@@ -1384,7 +1819,7 @@ def run():
     check(dn and dn[0]["other"]["result"] == "failed" and dn[0]["other"]["item"]["last_run"]["result"] == "failed",
           "the unreachable row ends failed (the UI offers Fix it on it)")
     bt = [e for e in oevs() if e.get("step") == "batch"]
-    check(bt and bt[0]["batch"]["skipped"] == ["ha:update.integ"] and not b.applying and b._batch is None,
+    check(bt and bt[0]["batch"]["skipped"] == ["ha:update.integ"] and not b.applying and b._run is None,
           "the batch event lists the skipped row; nothing left queued")
 
     print("\nother machines: Fix it (2026-12-27 i):")
@@ -1456,9 +1891,10 @@ def run():
     check(calls_now() == ["--other-update npm:odd"] and not ask_of(), "one without `before` just runs, without --confirmed")
     b = fresh()
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ticked": True, "ids": [lamp["id"], quiet["id"], core["id"], "ha:update.integ", "npm:a"]}))
-    wait_for(lambda: bool(ask_of()) and not b.applying, 8000)
-    want = ["--other-update ha:update.integ", "--other-update npm:a", "--ha-restart ha:_restart", "--other-update %s --confirmed" % core["id"]]
-    check(calls_now() == want, "ticked first, it still waits until the rest, the HA restart and core are done; then it asks (%s)" % calls_now())
+    wait_for(lambda: bool(ask_of()), 8000)
+    want = calls_now()
+    check(in_lanes(want, ["--other-update ha:update.integ", "--ha-restart ha:_restart", "--other-update %s --confirmed" % core["id"]], ["--other-update npm:a"])
+          and len([e for e in oevs() if e.get("step") == "done"]) == 4, "ticked first, it still waits until the rest, the HA restart and core are done; then it asks (%s)" % calls_now())
     b.handle(json.dumps({"cmd": "localAnswer", "id": lamp["id"], "go": False}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 6000)
     bt = [e["batch"] for e in oevs() if e.get("step") == "batch"][0]
@@ -1471,7 +1907,7 @@ def run():
     wait_for(lambda: bool(ask_of()), 4000)
     b.handle(json.dumps({"cmd": "otherStop"}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()), 4000)
-    check(calls_now() == [] and b._batch is None and b._local_ask is None and [e["batch"]["stopped"] for e in oevs() if e.get("step") == "batch"] == [True],
+    check(calls_now() == [] and b._run is None and b._local_ask is None and [e["batch"]["stopped"] for e in oevs() if e.get("step") == "batch"] == [True],
           "Stop while it asks: nothing runs, nothing is left open")
     b = fresh()
     b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [lamp["id"], quiet["id"]]}))
@@ -1656,7 +2092,7 @@ def run():
     b = U.Bridge(out.append, demo=True)
     b.handle(json.dumps({"cmd": "apply", "items": ["dnf:kernel"]}))
     wait_for(lambda: any(m["event"].get("step") == "done" for m in out if m.get("type") == "progress"), 12000)
-    evs = [m["event"] for m in out]
+    evs = [m["event"] for m in out if m.get("type") == "progress"]
     check(len(evs) == len(U.Bridge.FAKE) + 1, "built-in demo stream emits %d events" % len(evs))
     check(evs[-1]["kmod_verified"] is True, "demo run ends verified and reboot-required")
 
@@ -1803,7 +2239,8 @@ def run():
         b._on_dir_changed(None, tmp_f, Gio_file(U.STATE_FILE), U.Gio.FileMonitorEvent.RENAMED)
         check([m["version"]["disk"]["text"] for m in versions(out)] == ["0.2.0.3 (ccccccc)"], "state.json changed: looked at again")
         for attr, val, why in (("_applying", True, "an update is running"), ("_other", {"id": "x"}, "an update is running"),
-                               ("_batch", {"ids": []}, "an update is running"), ("_held_watch", object(), "an update is running"),
+                               ("_run", {"phase": "running"}, "an update is running"),
+                               ("_run", {"phase": "asking"}, "a password was asked for and its update has not run yet"), ("_held_watch", object(), "an update is running"),
                                ("_doctor", {"done": False}, "a fix is running"), ("_collect_proc", object(), "a check is running")):
             old = getattr(b, attr)
             setattr(b, attr, val)

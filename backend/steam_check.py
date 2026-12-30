@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import rules  # noqa: E402
 import triage as triage_mod  # noqa: E402
-from common import STATE_PATH, load_settings, log, now_iso, run, write_json_atomic  # noqa: E402
+from common import STATE_PATH, load_settings, log, now_iso, run, state_lock, write_json_atomic  # noqa: E402
 
 # the groups rivet-collect builds from apply_rules' items (held rows never went through it)
 RULE_GROUPS = ("dnf", "flatpak", "fwupd")
@@ -114,6 +114,12 @@ def recheck(*, path: Path | None = None, wait: float = 0, probe_fn=probe, settin
         out["skipped"] = "probe-failed"
         log("steam check: flatpak ps failed; state.json left alone", quiet=True)
         return out
+    with state_lock(path.parent):              # 2026-12-30: a row of a run may be patched right now
+        return _write(path, running, out, settings, cache)
+
+
+def _write(path: Path, running: bool, out: dict, settings: dict | None, cache: dict | None) -> dict:
+    """The second half of recheck(), under common.state_lock."""
     # read AFTER the probe/wait, so the read-to-rename window stays a few milliseconds
     try:
         st = os.stat(path)
