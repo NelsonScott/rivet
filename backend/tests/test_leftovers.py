@@ -397,9 +397,15 @@ class ItStays(Base):
         self.assertEqual((n["subversion"]["line"], n["subversion"]["leftover"]),
                          ("No package needs it. You may be starting it yourself (svn, svnadmin, svndumpfilter and 6 more).", False))
         self.assertEqual(n["subversion-libs"]["line"], "Needed by subversion.")
+        (self.dir / "state.json").write_text(json.dumps({"groups": [{"id": "dnf", "items": items}]}))
+
+        def on_disk():                       # an answer changes the row of its update at once, not at the next check
+            n = next(i for i in json.loads((self.dir / "state.json").read_text())["groups"][0]["items"] if i["name"] == "subversion")["needs"]
+            return n["line"], n["leftover"]
         L.choose("subversion.x86_64", facts=self.box.facts())
-        L.put_needs(items, self.box.facts())
-        self.assertEqual((items[3]["needs"]["line"], items[3]["needs"]["leftover"]), ("Nothing needs it any more.", True))
+        self.assertEqual(on_disk(), ("Nothing needs it any more.", True))
+        L.keep("subversion.x86_64", facts=self.box.facts())
+        self.assertEqual(on_disk(), ("It came with something else. No other package needs it now.", False))
 
 
 class InUse(unittest.TestCase):

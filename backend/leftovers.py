@@ -407,15 +407,19 @@ def undo_offer(installed: set) -> dict | None:
             "at": max(r["at"] for r in rows), "until": (first + _dt.timedelta(days=UNDO_DAYS)).isoformat(timespec="seconds")}
 
 
-def patch_state(new: dict, path: Path | None = None) -> None:
-    """Swap `leftovers` in state.json (tmp + rename, under the lock); nothing without a state.json."""
-    path = path or common.STATE_PATH
+def patch_state(facts: dict | None, ans: Answer | None = None) -> None:
+    """The new `leftovers` and the update rows' `needs` in state.json (tmp + rename, under the lock); nothing without one."""
+    path, ans = common.STATE_PATH, ans or work_out(facts)
+    new = section(facts, ans)
     with common.state_lock(path.parent):
         try:
             doc = json.loads(path.read_text())
         except (OSError, ValueError):
             return
         doc["leftovers"] = new
+        for g in doc.get("groups") or []:
+            if g.get("id") == "dnf":
+                put_needs(g.get("items") or [], facts, ans)
         doc["generated_at"] = now_iso()
         write_json_atomic(path, doc)
 
@@ -439,7 +443,7 @@ def keep(na: str, on: bool = True, *, facts: dict | None = None) -> tuple[bool, 
         write_json_atomic(kept_path(), doc)
     if on:
         forget_chosen({na})                  # the newer answer is the one that counts
-    patch_state(section(facts))
+    patch_state(facts)
     name = na.rsplit(".", 1)[0]
     return True, f"Rivet leaves {name} alone from now on." if on else f"{name} is offered again."
 
@@ -465,7 +469,7 @@ def choose(na: str, on: bool = True, *, facts: dict | None = None) -> tuple[bool
             doc.pop(na, None)
         write_json_atomic(chosen_path(), doc)
     now = work_out(facts)
-    patch_state(section(facts, now))
+    patch_state(facts, now)
     if on and na not in now.go:
         return True, f"{name} stays for now: {now.unknown or now.stays.get(na, 'it is not a leftover any more')}."
     return True, f"{name} goes with the leftovers when you tick them." if on else f"{name} is left alone."

@@ -275,7 +275,7 @@ def run(em, plan_id: str, state: dict, *, ok: bool, has_release: bool, resolve_o
                     error=str(exc))
     if not resolve_only and res["done"]:
         try:
-            L.patch_state(L.section(rpm_facts.read()))
+            L.patch_state(rpm_facts.read())
         except Exception as exc:  # noqa: BLE001
             common.log(f"leftovers: the list could not be renewed ({exc})", quiet=True)
     return res
