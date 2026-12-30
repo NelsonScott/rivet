@@ -26,7 +26,7 @@ import datetime as _dt
 import json
 import threading
 
-from common import STATE_DIR, write_json_atomic
+from common import STATE_DIR, state_lock, write_json_atomic
 
 PATH = STATE_DIR / "machines-tailscale.json"
 QUIET_DAYS = 14
@@ -65,7 +65,7 @@ def _save(doc: dict) -> None:
 
 def forget(mid: str) -> None:
     """Current, or not updating itself: the clock is off."""
-    with _LOCK:
+    with _LOCK, state_lock():
         doc = _load()
         if doc.pop(mid, None) is not None:
             _save(doc)
@@ -73,7 +73,7 @@ def forget(mid: str) -> None:
 
 def behind_days(mid: str, installed: str, now: float) -> int:
     """Whole days this Mac has been behind while set to update itself; starts the clock if needed."""
-    with _LOCK:
+    with _LOCK, state_lock():
         doc = _load()
         e = doc.get(mid) or {}
         try:

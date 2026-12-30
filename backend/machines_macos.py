@@ -22,7 +22,7 @@ import os
 import re
 import threading
 
-from common import STATE_DIR, now_iso, write_json_atomic
+from common import STATE_DIR, now_iso, state_lock, write_json_atomic
 from elsewhere_apply import Refused
 import machines_apple as MAP
 
@@ -140,7 +140,7 @@ def _load() -> dict:
 
 
 def _put(mid: str, entry: dict | None) -> None:
-    with _LOCK:
+    with _LOCK, state_lock():
         doc = _load()
         if entry is None and mid not in doc:
             return

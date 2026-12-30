@@ -61,7 +61,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import LOG_DIR, STATE_PATH, LineStream, emit_line, now_iso, open_log, root_prefix, root_refusal  # noqa: E402
+from common import LOG_DIR, STATE_PATH, LineStream, apply_log_name, emit_line, now_iso, open_log, root_prefix, root_refusal  # noqa: E402
 import app_version  # noqa: E402
 import flatpak_nvidia  # noqa: E402
 
@@ -97,7 +97,7 @@ class Emitter:
     def __init__(self, stream=sys.stdout):
         self.stream = stream
         self.stdout_gone = False
-        self.logfh = open_log("apply.log")
+        self.logfh = open_log(apply_log_name())       # apply.log, or the lane's own (2026-12-30)
 
     def emit(self, step, status, pct=None, msg="", log=None, **extra):
         ev = {
@@ -129,7 +129,7 @@ class Emitter:
             "error": None,
             "warnings": [],
             "results": {},
-            "log_path": str(LOG_DIR / "apply.log"),
+            "log_path": str(LOG_DIR / apply_log_name()),
         }
         ev.update(extra)
         emit_line(self, json.dumps(ev))
