@@ -45,6 +45,9 @@ an eye on the software GNOME Software never sees.
   for Home Assistant to come back on the new version. Home Assistant OS, the supervisor
   and device firmware install from their row too, wherever Home Assistant can do it: Rivet
   waits out the reboot and checks that the new version runs.
+- Each system package says what it is and what needs it. The packages nothing needs any
+  more are one row you can tick to remove: exactly those or nothing, and you can put them
+  back for 30 days. Nothing is guessed, and Rivet never ticks it for you.
 - When a run fails, Fix it asks Claude Code to look at the logs and propose a fix you
   approve step by step.
 - A new Fedora release shows up as one more row, unticked, with a note on which of your

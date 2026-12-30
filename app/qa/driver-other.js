@@ -265,7 +265,7 @@
     then(() => { check(q('#list').scrollTop > 0, 'the "other updates" segment scrolls to its section'); q('#list').scrollTop = 0; }, 2);
     then(() => shot('strip-after-runs-' + theme()), 8);
     // --- no rows anywhere: the trimmed hero
-    then(() => push(d => { d.groups = []; d.summary = { total: 0, total_bytes: 0 }; d.elsewhere.items = []; }), 3);
+    then(() => push(d => { d.groups = []; d.summary = { total: 0, total_bytes: 0 }; d.elsewhere.items = []; delete d.leftovers; }), 3);
     then(() => {
       log('empty: h1="' + txt('main h1') + '" p="' + txt('main .hero p') + '" fine="' + txt('main .hero .fine') + '"');
       check(!!q('.hero.trimmed') && txt('main h1') === 'You’re up to date' && !q('.status-strip'), 'nothing anywhere: the hero, trimmed');
@@ -282,7 +282,7 @@
     then(() => push(nothingPending), 3);
     then(() => {
       check(!!q('.status-strip') && !q('main .hero') && /^Fedora and Flatpak: up to date · 2 held back, 1 to try · 17 other updates · 1 check failed$/.test(txt('.st-line')), 'the strip, as one sentence: "' + txt('.st-line') + '"');
-      const strip = q('.status-strip').getBoundingClientRect(), h = q('.ew-h').getBoundingClientRect();
+      const strip = q('.status-strip').getBoundingClientRect(), h = q('#list .group-h').getBoundingClientRect();
       check(strip.height <= 80 && h.top - strip.bottom <= 44, 'compact: the first section starts right under the strip (' + Math.round(strip.height) + ' px, gap ' + Math.round(h.top - strip.bottom) + ')');
       shot('strip-' + theme());
     }, 8);
