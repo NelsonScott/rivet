@@ -332,7 +332,7 @@ class HomeAssistant(unittest.TestCase):
         doc = E.collect(registry=[("ha", "Home Assistant", lambda c: r, 2, 0)])
         by = {i["name"]: i for i in doc["items"]}
         self.assertEqual({n: (i["kind"], i["action"]) for n, i in by.items()}, {
-            "Home Assistant Core": ("core", "open"), "Home Assistant Operating System": ("os", "open"),
+            "Home Assistant Core": ("core", "open"), "Home Assistant Operating System": ("os", "ha_install"),
             "Zigbee2MQTT": ("other", "open"), "Samba share": ("addon", "ha_install"),
             "Matter Server": ("addon", "ha_install"), "Alexa Media Player": ("integration", "ha_install"),
             "Smart Plug Firmware": ("firmware", "open")})
@@ -343,6 +343,8 @@ class HomeAssistant(unittest.TestCase):
         self.assertIn("34 entities", by["Alexa Media Player"]["used_by"])
         self.assertIn("HA restart", by["Alexa Media Player"]["used_by"])
         self.assertIn("Acme", by["Smart Plug Firmware"]["used_by"])
+        self.assertTrue(by["Smart Plug Firmware"]["link"].endswith("/config/updates"))      # 0 features: HA only reports it
+        self.assertNotIn("reason", by["Smart Plug Firmware"])
         self.assertTrue(by["Matter Server"]["what"].startswith("The Matter controller"))   # know.STATIC
         # 2026-10-31 (c): the add-on's slug, its page via HA's my-link handler, "unused" for Remove?
         self.assertEqual(by["Matter Server"]["addon_slug"], "core_matter_server")

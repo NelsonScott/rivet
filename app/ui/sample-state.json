@@ -702,16 +702,19 @@
         "hint": "Update in Home Assistant: Settings \u203a System \u203a Updates",
         "command": null,
         "what": "HA OS, the Linux system the Home Assistant VM boots.",
-        "used_by": "The HA VM's operating system. Installing reboots the VM.",
+        "used_by": "The HA VM's operating system.",
         "ai": [],
         "warning": null,
         "where": null,
-        "action": "open",
+        "action": "ha_install",
         "confirm": false,
         "kind": "os",
         "entity_id": "update.home_assistant_operating_system_update",
-        "installable": false,
-        "backup": true
+        "installable": true,
+        "backup": true,
+        "risk": "yellow",
+        "reason": "Installing reboots the Home Assistant VM, about 5 minutes without your automations.",
+        "ha_link": "http://homeassistant.local:8123/config/updates"
       },
       {
         "id": "npm:verdaccio",

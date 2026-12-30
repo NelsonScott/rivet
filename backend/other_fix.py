@@ -114,9 +114,10 @@ def verbs_for(it: dict) -> list[str]:
         return machines_fix.verbs(it)
     if it.get("source") == "ha" and it.get("kind") == "integration":
         return ["state", "logs", "retry", "restart", "reload"]
-    if it.get("source") == "ha" and it.get("kind") == "core":
+    if it.get("source") == "ha" and it.get("kind") in ("core", *E.HA_SYSTEM):
         # 2026-11-10: installing core again restarts Home Assistant and needs the user's
         # confirmation, so Fix it on a failed core install only reads and explains
+        # (2026-12-29: so do HA OS, the supervisor and firmware; the row's own button tries again)
         return ["state", "logs"]
     return ["state", "logs", "retry"]
 
@@ -173,7 +174,7 @@ def apply_excerpt(item_id: str, path: Path | None = None, limit: int = APPLY_LIN
 
 def _terms(it: dict, domain: str | None) -> list[str]:
     out = {"hacs", "restart"}
-    if it.get("kind") == "core":
+    if it.get("kind") in ("core", *E.HA_SYSTEM):
         # a failed core update: what HA said while it (re)started, and the integrations the
         # release check said the update touches
         out |= {"error", "setup of", "failed", "backup", "update", "rollback", "safe mode", "recovery mode"}
@@ -386,7 +387,7 @@ def run(em, item_id: str, state: dict, *, dry: bool = False, ctx: E.Ctx | None =
             it = row                      # the canned story, whatever the live row says now
     why = refusal(it, item_id)
     if not why and not dry and (it or {}).get("source") == "ha" and EA.core_running():
-        why = f"{it.get('name')}: {EA.CORE_BUSY}."
+        why = f"{it.get('name')}: {EA.busy_line()}."
     if not why and not dry and is_machine(it):
         import machines_routine                             # 2026-12-27 s: its "What changed"
         em = machines_routine.Recorder(em, it)

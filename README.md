@@ -43,7 +43,8 @@ an eye on the software GNOME Software never sees.
   between your version and the new one is checked against the integrations your Home
   Assistant uses, and installing it checks the configuration, takes a backup and waits
   for Home Assistant to come back on the new version. Home Assistant OS, the supervisor
-  and device firmware are left to Home Assistant itself.
+  and device firmware install from their row too, wherever Home Assistant can do it: Rivet
+  waits out the reboot and checks that the new version runs.
 - When a run fails, Fix it asks Claude Code to look at the logs and propose a fix you
   approve step by step.
 - A new Fedora release shows up as one more row, unticked, with a note on which of your

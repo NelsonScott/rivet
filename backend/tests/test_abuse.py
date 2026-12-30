@@ -831,7 +831,7 @@ class Privilege(unittest.TestCase):
 
     def test_other_software_health_and_collect_never_escalate(self):
         for name in ("elsewhere.py", "elsewhere_apply.py", "other_fix.py", "health.py", "rivet_collect.py",
-                     "sources.py", "know.py", "triage.py", "ha_core.py"):
+                     "sources.py", "know.py", "triage.py", "ha_core.py", "ha_system.py"):
             code = "\n".join(ln.split("#", 1)[0] for ln in (BACKEND / name).read_text().splitlines())
             self.assertNotRegex(code, r"\bpkexec\b|\bsudo\b|root_prefix", name)
         # Other machines (2026-12-27): reading another box never escalates, here or there. The word

@@ -1228,26 +1228,31 @@ def run():
              "action": "ha_install", "confirm": False, "warning": None}
     sup = dict(osrow, id="ha:update.sup", kind="supervisor")
     check(U.Bridge.other_tickable(core) and not U.Bridge.other_safe(core), "core: tickable, never in the safe set")
-    check(not any(U.Bridge.other_tickable(r) or U.Bridge.other_safe(r) for r in (osrow, sup, rows[6])),
-          "OS / supervisor / firmware: neither tickable nor safe, even with an install action")
+    fw = dict(osrow, id="ha:update.lamp", kind="firmware")
+    check(all(U.Bridge.other_tickable(r) and not U.Bridge.other_safe(r) for r in (osrow, sup, fw)),
+          "OS / supervisor / firmware with an install action (2026-12-29): tickable, never in the safe set")
+    check(not any(U.Bridge.other_tickable(r) or U.Bridge.other_safe(r) for r in (rows[6], dict(osrow, action="open"))),
+          "what Home Assistant only reports (Open) is neither")
     U.write_json_atomic(U.STATE_FILE, {"schema": 1, "status": "ok", "groups": [], "summary": {"total": 0},
-                                       "elsewhere": {"items": rows + [core, osrow]}})
+                                       "elsewhere": {"items": rows + [core, osrow, sup, fw]}})
     open(os.path.join(TMP, "other-calls.log"), "w").close()
     out = []
     b = U.Bridge(out.append)
-    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [core["id"], "ha:update.integ", "npm:a", "ha:update.os"], "ticked": True}))
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [osrow["id"], core["id"], sup["id"], "ha:update.integ", fw["id"], "npm:a", "ha:update.fw"], "ticked": True}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
     check(calls == ["--other-update ha:update.integ", "--other-update npm:a", "--ha-restart ha:_restart",
-                    "--other-update ha:update.home_assistant_core_update --confirmed"],
-          "ticked first, core still runs last: the integration, npm, the ONE HA restart, then core (%s)" % calls)
+                    "--other-update ha:update.lamp", "--other-update ha:update.sup",
+                    "--other-update ha:update.home_assistant_core_update --confirmed", "--other-update ha:update.os"],
+          "whatever the order of the ticks: the integration, npm, the ONE HA restart, firmware, supervisor, core, OS last (%s)" % calls)
     refused = [e["other_id"] for e in oevs() if e.get("step") == "done" and e["other"]["result"] == "refused"]
-    check(refused == ["ha:update.os"], "HA OS is refused, never run (%s)" % refused)
+    check(refused == ["ha:update.fw"], "firmware Home Assistant only reports is refused, never run (%s)" % refused)
     bt = [e for e in oevs() if e.get("step") == "batch"]
-    check(bt and bt[0]["batch"]["ran"] == ["ha:update.integ", "npm:a", core["id"]], "the batch lists core last")
+    check(bt and bt[0]["batch"]["ran"] == ["ha:update.integ", "npm:a", fw["id"], sup["id"], core["id"], osrow["id"]],
+          "the batch lists core, then HA OS last")
     out.clear()
     open(os.path.join(TMP, "other-calls.log"), "w").close()
-    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [core["id"], "npm:a"]}))
+    b.handle(json.dumps({"cmd": "otherUpdateMany", "ids": [core["id"], osrow["id"], "npm:a"]}))
     wait_for(lambda: any(e.get("step") == "batch" for e in oevs()) and not b.applying, 8000)
     calls = [c for c in open(os.path.join(TMP, "other-calls.log")).read().split("\n") if c]
     check(calls == ["--other-update npm:a"], "\"Update the safe ones\" never sweeps core in, and passes no --confirmed (%s)" % calls)
