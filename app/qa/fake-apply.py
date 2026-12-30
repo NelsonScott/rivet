@@ -283,13 +283,13 @@ def flood(step, n, long=4000, **extra):
     import rivet_apply
     em = rivet_apply.Emitter()
     enough = os.path.join(os.environ["RIVET_STATE_DIR"], "flood-enough")
-    i, end = 0, time.time() + 30
+    i, end = 0, time.time() + float(os.environ.get("QA_FLOOD_MAX_S") or 30)
     # after the first n (no pause at all) 5,000 lines a second, until the driver has made its clicks
     while i < n or (step == "install" and not os.path.exists(enough) and time.time() < end):
         i += 1
         em.emit(step, "progress", pct=min(99, i * 100 // n), msg="[%5d] Upgrade package-%d" % (i, i),
                 log="flood %d %s" % (i, ("scriptlet output " * (long // 17)) if i % 8 == 0 else "package-%d-0:1.2.3-4.fc44.x86_64" % i), **extra)
-        if i >= n and i % 500 == 0:
+        if i >= n and i % int(os.environ.get("QA_FLOOD_BATCH") or 500) == 0:
             time.sleep(0.1)
     with open(os.path.join(os.environ["RIVET_STATE_DIR"], "flood-lines"), "a") as fh:
         fh.write("%s %d\n" % (step, i))

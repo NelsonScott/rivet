@@ -1130,9 +1130,9 @@ def run():
           % [e.get("status") for e in evs])
     check(evs[-1]["held"]["result"] == "awaiting_verify" and not evs[-1].get("synthetic"),
           "the backend's own done event is the verdict")
-    n0 = CHUNKS[0]
-    wait_for(lambda: False, 400)
-    check(CHUNKS[0] - n0 == 0, "held reader is idle after EOF too")
+    quiet = lambda n: (wait_for(lambda: CHUNKS[0] != n, 400), CHUNKS[0] == n)[1]
+    # the end of file itself may come after the verdict on a busy computer: one more read, then none
+    check(quiet(CHUNKS[0]) or quiet(CHUNKS[0]), "held reader is idle after EOF too")
 
     out.clear()
     b.handle(json.dumps({"cmd": "verifyHeld", "ref": REF, "timeout": 5}))

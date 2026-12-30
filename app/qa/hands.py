@@ -11,7 +11,11 @@ The mouse and the window live in the nested shell only (qa/hands@rivet.qa over i
                                         finger does. With `watch`: ms from the press until that pixel of the
                                         SCREEN had another colour (`glass`), at most 5000.
   wheel n | resize w h | maximize | unmaximize | close | open (what a click on Rivet's icon does)
+                                        resize / maximize / unmaximize with corner {right, bottom, want}: `followed` =
+                                        ms until the window has its new size AND the page's mark is in its corner
   stop | cont                           SIGSTOP / SIGCONT to the page's process
+  colour right bottom [want]            the colour of the screen that far from the window's lower right corner; with
+                                        `want` it waits up to 3 s for it (`ms`: how long that took)
   mem                                   PSS in MB of the app and of the page's process
   snap name                             PNG of the whole nested screen
   seq steps: [...]                      these, one after the other (for what the page cannot ask for: it is stopped)
@@ -122,9 +126,20 @@ def do(c):
     if what == "wheel":
         return call("Wheel", "(i)", c["n_"]) or {}
     if what in ("resize", "maximize", "unmaximize", "close"):
+        was, t0 = frame(), time.time()
         call("Window", "(sii)", what, int(c.get("w", 0)), int(c.get("h", 0)))
-        time.sleep(.4)
-        return {"frame": frame()}
+        corner = c.get("corner")
+        if not corner:
+            time.sleep(.4)
+            return {"frame": frame()}
+        # timed out here, not in the page: a page that stands still would only start its clock when it is free again
+        while True:
+            f = frame()
+            moved = f and (f["w"], f["h"]) != (was["w"], was["h"])
+            got = call("Watch", "(ddi)", f["x"] + f["w"] - corner["right"], f["y"] + f["h"] - corner["bottom"], 0) if moved else None
+            if got == corner["want"] or time.time() - t0 > 8:
+                return {"frame": f, "colour": got, "followed": round((time.time() - t0) * 1000)}
+            time.sleep(.02)
     if what == "open":
         bus.call_sync("xyz.scottnelson.Rivet", "/xyz/scottnelson/Rivet", "org.freedesktop.Application", "Activate",
                       GLib.Variant("(a{sv})", ({},)), None, Gio.DBusCallFlags.NO_AUTO_START, 5000, None)
@@ -137,6 +152,14 @@ def do(c):
         for p in pids:
             os.kill(p, signal.SIGSTOP if what == "stop" else signal.SIGCONT)
         return {"pids": pids}
+    if what == "colour":
+        t0 = time.time()
+        while True:
+            f = frame()
+            got = call("Watch", "(ddi)", f["x"] + f["w"] - c["right"], f["y"] + f["h"] - c["bottom"], 0) if f else None
+            if not c.get("want") or got == c["want"] or time.time() - t0 > 3:
+                return {"colour": got, "frame": f, "ms": round((time.time() - t0) * 1000)}
+            time.sleep(.03)
     if what == "mem":
         return {"app": pss(app_py()), "page": sum(pss(p) for p in web())}
     if what == "snap":

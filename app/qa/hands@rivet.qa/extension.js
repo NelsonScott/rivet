@@ -74,8 +74,7 @@ export default class extends Extension {
     Window(what, w, h) {
         const win = this._win();
         if (!win) return;
-        const r = win.get_frame_rect();
-        if (what === 'resize') win.move_resize_frame(true, r.x, r.y, w, h);
+        if (what === 'resize') win.move_resize_frame(true, 40, 50, w, h);
         else if (what === 'move') win.move_frame(true, w, h);
         else if (what === 'maximize') win.maximize();
         else if (what === 'unmaximize') win.unmaximize();
@@ -88,6 +87,10 @@ export default class extends Extension {
         const shot = new Shell.Screenshot(), t0 = GLib.get_monotonic_time();
         const pick = async () => { const [c] = await shot.pick_color(x, y); return c.to_string(); };
         let first = null, now = null;
+        if (x < 0 || y < 0 || x >= global.stage.width || y >= global.stage.height) {      // the shell would crash
+            invocation.return_error_literal(Gio.DBusError.quark(), Gio.DBusError.INVALID_ARGS, `${x},${y} is not on the screen`);
+            return;
+        }
         try {
             first = await pick();
             invocation.return_value(new GLib.Variant('(s)', [first]));       // the caller presses now

@@ -27,7 +27,7 @@ const QA = (function () {
   }
   try { n = Math.max(0, ...answers().map(a => a.n)) + 1; } catch (e) { /* no file yet */ }      // a page loaded again counts on
   const ask = (m) => { m.n = ++n; console.log('[HANDS] ' + JSON.stringify(m)); return m.n; };
-  const hands = async (m, ms) => { const id = ask(m); return until(() => answers().find(a => a.n === id), '', ms || 20000); };
+  const hands = async (m, ms) => { const id = ask(m); const a = await until(() => answers().find(x => x.n === id), '', ms || 20000); if (!a || a.error) throw new Error('hands: ' + m.do + ': ' + (a ? a.error : 'no answer')); return a; };
   // a click with the real mouse in the middle of what is there NOW; watch = [x, y] of the page: how long until it shows
   function at(e) { const r = (typeof e === 'string' ? q(e) : e).getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; }
   const press = (e, more) => { const [x, y] = Array.isArray(e) ? e : at(e); return hands(Object.assign({ do: 'click', x, y, ih: innerHeight }, more || {})); };

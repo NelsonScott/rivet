@@ -50,6 +50,8 @@
 # "flood" (2026-12-30): 12,000 lines and more of output without a pause, and real mouse clicks meanwhile (qa/driver-flood.js,
 # qa/hands.py: how long until each shows on the screen, does every click count, memory, the log files).
 # "frozen", "frozen-long", "frozen-open", "frozen-alone" (2026-12-30): the page's process is stopped in the middle of a run (qa/driver-frozen.js).
+# "window", "window-result", "window-fix", "window-password" (2026-12-30): resize, maximise, close and open the window in every phase; the page
+# has to follow on the screen, nothing may be cut off or covered (qa/driver-window.js).
 # "steam" (2026-11-10) drives the Steam-only re-check (qa/driver-steam.js): focus and Quit Steam
 # against qa/fake-flatpak.sh, and checks that the fake collector never ran. Every scenario gets
 # that fake as `flatpak` (Steam running unless the scratch state.json says otherwise), so no run
@@ -64,12 +66,12 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-lanes-after other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups flood frozen frozen-long frozen-open frozen-alone"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-lanes-after other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password"
 # driven with a real mouse and a real window manager (qa/hands.py): they get qa/driver-lib.js in front of their driver
-WINDOW_SCENARIOS="flood frozen frozen-long frozen-open frozen-alone"
+WINDOW_SCENARIOS="flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real flood frozen frozen-long frozen-open frozen-alone steam newer held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real flood frozen frozen-long frozen-open frozen-alone window window-result window-fix window-password steam newer held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
   [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
@@ -421,12 +423,28 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=lanes \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py" ;;
   esac
+  if [ "$SC" = window ] || [ "$SC" = window-result ]; then
+    # 2026-12-30: the window is resized, maximised, closed and opened in every phase (window: list, running; window-result: result, checking)
+    DRIVER=$HERE/qa/driver-window.js; LIMIT=75; APPLY_SC=flood
+    ENVX="FAKE_APPLY_SLOW=4 QA_FLOOD_LINES=${QA_FLOOD_LINES:-12000} QA_FLOOD_BATCH=${QA_FLOOD_BATCH:-500} QA_FLOOD_MAX_S=90 QA_COLLECT_S=25"
+    mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json"
+  fi
+  if [ "$SC" = window-fix ]; then
+    # ... and on a failed update, while Fix it streams, and on what it found
+    DRIVER=$HERE/qa/driver-window.js; LIMIT=75; APPLY_SC=fail; ENVX="RIVET_FAKE_PACE=1.6"
+  fi
+  if [ "$SC" = window-password ]; then
+    # ... and with a machine's password box open
+    DRIVER=$HERE/qa/driver-window.js; LIMIT=80; APPLY_SC=machines-password; ENVX="FAKE_SSH_PASSWORD=qa-c4nary-pw"
+    HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-password \
+      RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
+  fi
   if [ "$SC" = flood ]; then
     # 2026-12-30: 12,000 lines of output as fast as they come, and real clicks meanwhile
     DRIVER=$HERE/qa/driver-flood.js; LIMIT=60; ENVX="FAKE_APPLY_SLOW=4"
     mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json"
   fi
-  APPDIR=$HERE
+  APPDIR=${QA_APPDIR:-$HERE}        # QA_APPDIR=<another checkout>/app: these checks on that version of the app
   if [ "$SC" = newer ]; then
     # 2026-12-27 j: the app runs from a scratch checkout of this tree, so a commit can land under the open
     # window and Restart Rivet can really restart it (single instance on, as for a user)
@@ -711,6 +729,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     want="ha:update.home_assistant_operating_system_update ha:update.samba_share_update machine:laptop:brew system uv:ruff "
     echo "$SC: ran: $got"; [ "$got" = "$want" ] || { echo "$SC: wanted $want"; EXTRA=bad; } ;;
   esac
+  case "$SC" in window|window-result) ;; *) false ;; esac && rm -f "$QAHOME"/.local/state/rivet/logs/apply*.log*
   if [ "$SC" = flood ]; then
     F=$QAHOME/.local/state/rivet
     for step in install:apply.log other:apply-ha.log; do
