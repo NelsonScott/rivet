@@ -252,4 +252,12 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   QA: `test_machines_words`, selftest "queued restart", e2e `other-machines*`, `other-machines-page` (the real
   bridge on the fixtures of `other-machines-routine`, every answer a click), `newer` (`FAKE_APPLY_SLOW` keeps a
   run long enough).
+- Local actions (2026-12-29, `backend/local_actions.py`, `docs/LOCAL-ACTIONS.md`): the owner's own script behind a
+  row Rivet cannot run (`local-actions.json` in RIVET_CONFIG_DIR; no file = nothing changes). `offer()` runs after
+  `decide_action` and only over `open` / `copy` / null, so a new kind of row that must never get one belongs in
+  `eligible()`. The run believes neither the page nor state.json about what to start; exit 0 is a claim that the
+  collector's own check judges, 75 = needs you. `before` is asked by the bridge when the row's turn comes
+  (`_local_ask`), never by the tick; only Continue becomes `--confirmed`. Local rows run last in a batch. The scripts
+  themselves are private and never go in this repo.
+  QA: `backend/fixtures/local-action.sh` (one story per run), selftest "local actions", e2e `other-local`.
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

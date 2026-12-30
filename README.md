@@ -198,6 +198,9 @@ Optional parts, shown only when present:
   button turns its automatic updates on (with `"apply": true`; otherwise the row says
   where to click at the Mac).
 
+A row that Rivet has no way to install (a device whose firmware only its maker's app can
+update, say) can run a script of your own: see [docs/LOCAL-ACTIONS.md](docs/LOCAL-ACTIONS.md).
+
 ## Claude Code, optional
 
 Rivet works fully without Claude Code: the fixed rules colour every update, each one
