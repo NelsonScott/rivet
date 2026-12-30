@@ -368,7 +368,17 @@
       // a verdict line (ok / fail) always reaches the details log, next to its raw tool line
       if (!ev.log || ev.status === 'ok' || ev.status === 'fail') pushLog(a, ev.msg, ev.status === 'fail' || ev.warning ? 'warn' : ev.status === 'ok' ? 'ok' : null);
     }
-    render();
+    renderProgress();
+  }
+  // 2026-12-29: a release download sends 11,000 lines in 30 s (one per package). A full render per line
+  // left the page minutes behind: stuck on an old step, blank rows, clicks dead, and the "done" that
+  // starts the ticked rows never handled. So: the first line of a burst paints at once, the rest at
+  // most every 100 ms. Every other render (a click, the verdict) is immediate and cancels the timer.
+  let _progressAt = 0, _progressTimer = null;
+  function renderProgress() {
+    const now = Date.now();
+    if (now - _progressAt >= 100) { _progressAt = now; render(); return; }
+    if (!_progressTimer) _progressTimer = setTimeout(() => { _progressTimer = null; _progressAt = Date.now(); render(); }, 100);
   }
 
   function pushLog(a, line, cls) {
@@ -637,6 +647,7 @@
   const SCROLLERS = ['#list', '.hero.result', '.empty-held', '.applying', '.loading', '.modal-b'];
 
   function render() {
+    if (_progressTimer) { clearTimeout(_progressTimer); _progressTimer = null; }
     try {
       renderAll();
     } catch (err) {
