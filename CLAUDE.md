@@ -39,7 +39,7 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 811 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh small    # 832 backend tests (one process per module, in parallel) + look contrast
 scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
@@ -274,7 +274,10 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   the page, and never keep something only the page knows. A new kind of row gets its lane in `lanes.lane_of`; anything
   that must wait for everything asks `Bridge.busy`. Anything two processes may write goes inside `common.state_lock()`
   (not re-entrant). A failed system update holds this PC's rows and the scripts, not the other machines. "lane" is never
-  shown. NOT proven on real machines: a dnf run that updates ssh, NetworkManager or Python while another lane works.
-  QA: `test_lanes` (three writers at once), selftest `side_by_side`, e2e `other-lanes` (`qa/lanes-times.py` prints
+  shown. `lanes.SHAKES` (b) is the list of packages whose update makes machines and Home Assistant wait for its end: a
+  package that restarts the network, or that ssh or rivet-apply need to start, belongs there with its words and a line in
+  `test_lanes.FAMILIES`. Whatever fails before the first process goes through `_run_drop`; a bug in `_lane_step`
+  ends its row, not the run (selftest `never_stuck`). NOT proven on real machines: a dnf run that updates ssh, NetworkManager or Python while another lane works.
+  QA: `test_lanes` (three writers at once), selftest `side_by_side`, e2e `other-lanes-after`, `other-lanes` (`qa/lanes-times.py` prints
   both times; `kill -9` on the page half way).
 - Looks (`app/ui/looks/`) only re-point CSS custom properties; see its README.

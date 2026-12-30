@@ -14,13 +14,13 @@
 >   `otherUpdateMany {ids, ticked: true}` as before. The bridge asks each machine's password first, one box at a
 >   time, before any process starts. No new question.
 > - *The run*: message `{"type": "run", "run": {id, phase: asking | running | over, ticked, items, ids, stop,
->   restart: none | restart | release | blocked, started_at, lanes: [{id, kind: pc | machine | ha | local, label,
->   ids, now, over, ran, refused, skipped, held, left, done}]}}` at every change. `now` is a row id, `_system` or
+>   restart: none | restart | release | blocked, later: [ids], started_at, lanes: [{id, kind: pc | machine | ha | local, label,
+>   ids, now, over, waits, ran, refused, skipped, held, left, done}]}}` at every change. `now` is a row id, `_system` or
 >   `ha:_restart`. `runState {}` (and `ready`) sends it again with `replay: {system, log, other, rows}`, enough to
 >   paint a run from nothing. It is kept after the end until `runSeen {}`; `run: null` = there is none.
 > - *Events*: a row event of a run carries `lane` beside `event`. The `batch` event also carries `lanes`, `held`
 >   and `ticked`.
-> - *One lane failing* does not stop the others. A failed system update holds the rest of `pc` and `local`
+> - *One lane failing* does not stop the others (a system update that cannot even start is not that: then nothing runs). A failed system update holds the rest of `pc` and `local`
 >   (`held`, still ticked); machines and Home Assistant go on (until today it held everything). `otherStop` ends
 >   every lane after its current row.
 > - *Restart*: Restart now, Restart Rivet (`restart_blocker`, `_restart_tick`) and the check afterwards wait for
@@ -29,7 +29,21 @@
 >   Rivet is opened again. A closed window comes back when a question waits. The run notices none of it.
 > - *Files*: with more than one lane, the `rivet-apply` processes of machines and Home Assistant get `RIVET_LANE` and write
 >   `apply-<lane>.log`; `apply.log` stays this PC's. Every patch of a shared file is read, changed and written
->   inside `common.state_lock()`. All of a run's processes hold run_lock shared, so the routine stays out.
+>   inside `common.state_lock()`. Each of a run's processes holds run_lock shared, so the routine never works
+>   beside one. The lock is a process's, not the run's: while a password box is open, or between two rows when only
+>   one place is left, the hourly routine can take it, and the next row is then refused ("Not now: Rivet is doing
+>   the routine things") and stays ticked.
+> - *When the system update pulls the ground away (2026-12-30 b, `lanes.SHAKES`)*: with Tailscale, NetworkManager,
+>   the firewall, systemd, ssh, Python, glibc, openssl-libs, avahi or Rivet itself in it, every machine and Home
+>   Assistant start when the system update is over, failed or not, and then run side by side. Their lane has `waits`, one
+>   sentence saying why (null on other days, and once they may start). Decided from the dnf names of the run, plus
+>   the packages of the same build that come along (`lanes.package_names`).
+> - *Never stuck (b)*: if anything fails before the first process runs, nothing starts anywhere (also no machine): `run:
+>   null`, one `error`, every password forgotten. A bug between two rows ends that row as `failed` and the place goes
+>   on. Every Update now click is answered by a `run`, a `batch` or an `error`.
+> - *50 rows a run (b)*: `later` (in the run and in the `batch` event) = the ticked ids beyond it. They stay ticked.
+> - *A password* is forgotten when its machine's lane is over (b).
+> - *After a re-check that lifts the NVIDIA block* the kept run says so too (b), so a page loaded again may restart.
 > - It supersedes every "local rows, then machine rows, then core" and "nothing runs when the system update failed"
 >   below. `machinePassword` still works; the page no longer sends it.
 > QA: `test_lanes`, selftest `side_by_side`, e2e `other-lanes` (prints both times; the page is killed half way).

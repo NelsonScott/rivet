@@ -45,7 +45,7 @@
 # nothing. other / other-row / other-bulk run with show_containers on in the scratch settings.json. "looks" picks every look x light/dark through Preferences > Look and scans the painted
 # text contrast (qa/driver-looks.js); "looks-real" shoots the looks on THIS box's state.json.
 # "other-lanes" (2026-12-30) runs this PC, a Mac and Home Assistant side by side (about 20 s each), kills the page in the middle, and
-# prints the wall time against the sum (qa/driver-lanes.js).
+# prints the wall time against the sum (qa/driver-lanes.js). "other-lanes-after": tailscale is in the system update, so they wait for it.
 # "other-local" (2026-12-29) runs a local action (the owner's script behind a firmware row) through the real backend (qa/driver-local.js).
 # "steam" (2026-11-10) drives the Steam-only re-check (qa/driver-steam.js): focus and Quit Steam
 # against qa/fake-flatpak.sh, and checks that the fake collector never ran. Every scenario gets
