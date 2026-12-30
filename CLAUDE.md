@@ -162,8 +162,9 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   read-only check (`after_check`: services still started, nothing missing, no broken links /
   dpkg consistent, no newly failed unit): a problem makes the row "Updated, but
   ..." in yellow and nothing is repaired or rolled back. `"hold_when_unwell": true` refuses while
-  health.json lists a check or the last state.json is an error. Machine rows are never ticked for Update now
-  (changed 2026-12-27 r: `other_tickable` refuses them; each has its own button) and never in the safe set.
+  health.json lists a check or the last state.json is an error. Machine rows with Update can be ticked for
+  Update now (2026-12-29, gone for two days in r): after the local rows, before HA core, `--confirmed` for a yellow
+  one because the tick was the consent; `machinePassword` asks once per machine before anything runs. Never in the safe set.
   QA: `fake_ssh.py` stories (`FAKE_SSH_BREW` / `_APT` / `_AFTER`), selftest "other machines",
   e2e `other-machines-apply`.
 - Tailscale on a Mac (2026-12-27 f, `backend/machines_tailscale.py`): no row while the app updates
@@ -239,8 +240,9 @@ RIVET_TEST_GPU=1 RIVET_PERF_ONLY=scroll scripts/perf.sh --compare baseline-gpu  
   row's data, never from its id); what wants nothing is words in a foot line (`mgSplit`), not a row. `reason`
   is short and `detail` holds the long text (`backend/machines_words.py`, a hook at the end of
   `machines.check_one`): a new machine row with a long reason gets its sentence THERE, and tests read
-  `detail or reason`. A key and "…" on a button = it asks for the password; no sentence says so. Machine rows
-  are never ticked (`other_tickable`), so `machinePassword` is gone. A run's outcome is the row's sentence and
+  `detail or reason`. A key and "…" on a button = it asks for the password; no sentence says so. A machine row's
+  checkbox (2026-12-29, `ewTickable` / `other_tickable`, the same rule twice) sits left of the dot, `mgTicks` decides the
+  column for all machine cards at once; a tick never opens a panel. A run's outcome is the row's sentence and
   goes when `elsewhere.checked_at` changes (a fixture that keeps it constant keeps results forever). The
   removal of ONE package lives in that package's row (`mgPkgRun`). Restart Rivet queues behind a run
   (`restartApp {when_done}`, `_restart_tick`, `version.queued`). The routine question, "What changed" and

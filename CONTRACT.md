@@ -1,11 +1,25 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Changed 2026-12-29: a tick is the consent.** A click on the checkbox of an Other-software row ticks it, a
+> second click unticks it; no row opens a panel for it any more (Home Assistant core and yellow machine rows
+> did). What the row will do is in the checkbox's title and the row's details. The row's own button keeps its
+> confirmation.
+> - *Rows of other machines are tickable again* (taken away in r): `action: "update"`, left of the dot; the other
+>   machine rows get an empty slot, and no slot at all when no machine row on the page is tickable. Never:
+>   `turn_on`, `restart_update`, a row on hold (page only; rivet-apply refuses it), `button: "Clean up"`, Remove.
+> - *The batch* (`otherUpdateMany {ticked: true}`): local rows, then machine rows one at a time, then core.
+>   `--confirmed` goes with core and with every machine row that has `confirm: true`.
+> - *`machinePassword {ids}` and the message `{"type": "password", "ids"}` are back* (see "With that machine's
+>   password"). A password that was wrong twice is that row's own sentence (`skipped`), not an error screen.
+> - *Result screen*: machine rows sit in a card per machine under its name. A ticked run is counted as done /
+>   failed / waiting on you / not run, there and in the toast.
+
 > **Changed 2026-12-27 (r): the redesign of Other machines, the page's side (`app/ui/app.js` "Other
 > machines, redesigned", `backend/machines_words.py`).** Why: a machine's group asked for too much reading:
 > word tags, tick boxes, banners to dismiss and rows for things that want nothing.
 > - *A machine's group.* Each row is a risk dot (a spinner while it runs, a green tick when done), a name,
 >   ONE sentence and ONE button whose label is the verb (`button`, or Update / Turn on / Install and restart
->   by `action`), all buttons in one column of one width. No word tag, no tick box, no banner, no Dismiss.
+>   by `action`), all buttons in one column of one width. No word tag, no tick box (2026-12-29: back), no banner, no Dismiss.
 >   The page draws a row from its data (`action`, `password`, `risk`, `reason`, `can_fix`, `status`,
 >   `last_run`, `after_check`), never from a list of known ids.
 > - *What wants nothing is not a row.* It is words in a quiet line at the foot of the card: "Looks after
@@ -18,9 +32,8 @@
 >   after an update). Readers that want the whole text use `detail || reason`. `self_handled: true` on a
 >   macOS row of a Mac that installs its own updates.
 > - *The key.* A button that asks for that machine's password first carries a key and "…" (`password`
->   on the row, or a run that ended `needs_password`). No sentence says it. `machinePassword` and the
->   message `{"type": "password"}` are gone: a machine row can no longer be ticked for Update now
->   (`other_tickable` refuses `source: "machine"`), so nothing asks before a batch.
+>   on the row, or a run that ended `needs_password`). No sentence says it.
+>   (r also took machine rows out of Update now; 2026-12-29 put them back.)
 > - *A package Homebrew no longer offers* (a member with `remove`, not `kept`) is one row of its own:
 >   [Remove <name>], which keeps its one confirmation, and a quiet "Keep it" = `machineKeep {id, package}`.
 > - *Results.* The outcome of a run is the row's own sentence, green with a tick when all is well, and
@@ -986,7 +999,7 @@ with **Update now**.
   `action` `update` / `ha_install`, `kind` not os/supervisor/firmware (2026-12-27 b: a row of
   another machine too, see "Other machines"; it runs after the local rows) (UI `ewTickable`, bridge
   `Bridge.other_tickable`, the same rule; HA core since the second 2026-11-10 change, see "Home
-  Assistant core, investigated": ticking it opens its confirmation first). Open, Copy, runbook, Fix
+  Assistant core, investigated"; ticking never opens a confirmation). Open, Copy, runbook, Fix
   it, Remove and rebuilt rows have none; a card that has tickable rows gives the others an empty slot
   so the names line up.
 - **Ticking.** Unticked by default, always. Only a click on the row's checkbox ticks it: Select all
@@ -1100,8 +1113,8 @@ supervisor and device firmware stay Open only (done by hand in Home Assistant).
   <v>?", patch / monthly, "Home Assistant restarts…", the config check and the backup (or that there
   is none), the line, up to 4 touches with what to do, the exact calls, **Release notes ↗**, Cancel /
   **Install and restart** (danger-styled when red). Confirming sends `otherUpdate {id, confirmed:
-  true}`. The checkbox (Update now) opens the same panel with **Tick for Update now**; unticking is
-  direct. The details show the line, every touch, "N breaking changes in the notes…; checked against
+  true}`. The checkbox (Update now) asks nothing (2026-12-29: the tick is the consent); its title says it
+  runs last and restarts Home Assistant. The details show the line, every touch, "N breaking changes in the notes…; checked against
   N integrations…", the releases read (links) and the rating rule.
 - **Install** (`rivet-apply --other-update ID --confirmed`, `elsewhere_apply.run_core`; the bridge adds
   `--confirmed` only for `otherUpdate` with `confirmed: true` and for core in a ticked batch; without it
@@ -1466,8 +1479,7 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
       `otherPassword {id}`: the same rivet-apply command again, plus `--password-stdin`. A write
       script that goes through `machines_apply.remote()` needs nothing else: `remote` checks the
       password and wraps the script when one is held.
-    - *(Gone 2026-12-27 r: machine rows cannot be ticked any more, see the top of this file.)*
-      *Ticked for Update now.* `machinePassword {ids}` asks first, once per machine, before anything
+    - *Ticked for Update now.* `machinePassword {ids}` asks first, once per machine, before anything
       starts, and ends with `{"type": "password", "ids"}`; then the run begins. **Skip** (or a
       password that was wrong twice) leaves out only the packages that need it; a row with nothing
       else ends `skipped` and stays ticked. Never part of "Update the safe ones".
@@ -1638,9 +1650,8 @@ old VPN client for weeks and nothing said so; the boxes next to the PC age like 
   - **Ticked for Update now, never the safe set.** A machine row with `action: "update"` has the
     checkbox of every other Update row (`Bridge.other_tickable`, `ewTickable`), unticked by default.
     In a ticked batch machine rows run after every local row, one at a time, and before Home
-    Assistant core, which stays last. A row with `confirm: true` follows Home Assistant core's rule:
-    ticking it opens its confirmation first ("Tick for Update now"), and the bridge passes
-    `--confirmed` for it in the ticked batch. `source: "machine"` is never in the Safe set
+    Assistant core, which stays last. Ticking asks nothing, also for a row with
+    `confirm: true` (2026-12-29: the tick is the consent); the bridge passes `--confirmed` for it in the ticked batch. `source: "machine"` is never in the Safe set
     (`Bridge.other_safe`, `ewSafe`). Fix it is a click of its own (above), never part of a batch.
   - **Privilege.** Nothing escalates on this PC. The word `sudo` exists only inside `APT_SCRIPT`'s
     text (`test_abuse.Privilege`); `test_machines_apply.WriteCommands` pins the complete list of
@@ -2006,8 +2017,8 @@ during a bulk run; `--demo` plays a canned removal; see Other software, "Remove 
 `otherFix {id}` / `haRestart {}` (2026-11-01 c: see "Fix it on a failed row" and "HA core
 restart"; both through `otherUpdate`'s plumbing, refused during a bulk run),
 `otherPassword {id}` / `machinePassword {ids}` (2026-12-27 h: open the password box for a run that ended
-asking for it / before Update now; neither ever carries a password; see "With that machine's password";
-r: `machinePassword` is removed), `restartCancel {}` (r),
+asking for it / before Update now; neither ever carries a password; see "With that machine's
+password"), `restartCancel {}` (r),
 the four held-back commands above, and `fixIt {log?}` / `runFix {fix: path}` (2026-09-22: one
 rivet-doctor process at a time, a second click is ignored; `runFix` accepts only a file inside
 `~/.local/state/rivet/doctor/`). Doctor output is pushed as
