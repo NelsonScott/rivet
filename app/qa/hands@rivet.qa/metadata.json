@@ -1,0 +1,1 @@
+{"uuid": "hands@rivet.qa", "name": "Rivet QA hands", "description": "QA only: a mouse and a window manager for the nested shell of app/qa-e2e.sh. Never installed.", "shell-version": ["50", "51", "52"]}

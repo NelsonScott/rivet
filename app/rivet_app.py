@@ -714,7 +714,7 @@ class Bridge:
         self.push({"type": "state", "state": dict(doc, status="checking", generated_at=now)})
 
     def _collect_read(self, stream, ctx):
-        stream.read_bytes_async(self.CHUNK, GLib.PRIORITY_DEFAULT, None, self._collect_chunk, ctx)
+        stream.read_bytes_async(self.CHUNK, self.READ_PRIORITY, None, self._collect_chunk, ctx)
 
     def _collect_chunk(self, stream, res, ctx):
         # Drain the collector's stderr: a pipe nobody reads fills up after 64 KB and
@@ -841,10 +841,13 @@ class Bridge:
         self._read_chunk(proc.get_stdout_pipe(), proc)
         return True
 
-    CHUNK = 4096
+    CHUNK = 16384
+    # Behind GTK's own work (a redraw is 120): with the default priority a run that prints without a pause got
+    # every turn of the main loop, and a click showed on the screen a second or two later (2026-12-30).
+    READ_PRIORITY = GLib.PRIORITY_DEFAULT_IDLE
 
     def _read_chunk(self, stream, proc):
-        stream.read_bytes_async(self.CHUNK, GLib.PRIORITY_DEFAULT, None, self._on_chunk, proc)
+        stream.read_bytes_async(self.CHUNK, self.READ_PRIORITY, None, self._on_chunk, proc)
 
     def _on_chunk(self, stream, res, proc):
         # Raw chunked reads, split on newlines here. A zero-length read is EOF
@@ -1009,7 +1012,7 @@ class Bridge:
         return ctx
 
     def _held_read(self, stream, ctx):
-        stream.read_bytes_async(self.CHUNK, GLib.PRIORITY_DEFAULT, None, self._held_chunk, ctx)
+        stream.read_bytes_async(self.CHUNK, self.READ_PRIORITY, None, self._held_chunk, ctx)
 
     def _held_chunk(self, stream, res, ctx):
         # Same rules as _on_chunk: a zero-length read is EOF and only EOF, and no
@@ -1278,7 +1281,7 @@ class Bridge:
         return ctx
 
     def _doctor_read(self, stream, ctx):
-        stream.read_bytes_async(self.CHUNK, GLib.PRIORITY_DEFAULT, None, self._doctor_chunk, ctx)
+        stream.read_bytes_async(self.CHUNK, self.READ_PRIORITY, None, self._doctor_chunk, ctx)
 
     def _doctor_chunk(self, stream, res, ctx):
         # Same rules as _on_chunk: zero-length read = EOF, and nothing may escape.
@@ -2541,7 +2544,7 @@ class Bridge:
         self.push({"type": "other", "event": ev})
 
     def _other_read(self, stream, ctx):
-        stream.read_bytes_async(self.CHUNK, GLib.PRIORITY_DEFAULT, None, self._other_chunk, ctx)
+        stream.read_bytes_async(self.CHUNK, self.READ_PRIORITY, None, self._other_chunk, ctx)
 
     def _other_chunk(self, stream, res, ctx):
         # Same rules as _on_chunk: a zero-length read is EOF and only EOF, nothing may escape.
@@ -2883,6 +2886,67 @@ class Bridge:
 
 
 # ---------------------------------------------------------------- GTK shell
+class PageQueue:
+    """What goes to the page, in order, with the output of a run in bundles (2026-12-30).
+
+    A run can print 12,000 lines in a few seconds. One script call per line kept the page busy for minutes, and a
+    page that did not answer had all of them piling up in memory. Now lines of output wait here and go out together,
+    {"type": "many", "msgs": [...]}, and the next bundle only when the page has taken the last one. Meanwhile the
+    oldest lines beyond KEEP are dropped: the page shows only the last ones anyway and the log file has them all.
+    Everything else (a step that starts or ends, a result, a state) is never dropped and never overtaken.
+
+    send(obj, taken): hand one message to the page, call taken() when it was handled (or can never be)."""
+    GAP_MS = 50
+    KEEP = 300
+
+    def __init__(self, send, later=GLib.timeout_add):
+        self.send, self.later = send, later
+        self.lines, self.waiting, self.timer, self.gen, self.dropped = [], False, False, 0, 0
+
+    @staticmethod
+    def is_line(obj):
+        ev = obj.get("event") if obj.get("type") in ("progress", "other") else None
+        return isinstance(ev, dict) and ev.get("status") == "progress" and ev.get("step") != "done"
+
+    def push(self, obj):
+        if not self.is_line(obj):
+            self.flush()
+            self.send(obj, None)
+            return
+        self.lines.append(obj)
+        if len(self.lines) > 2 * self.KEEP:              # in one go now and then, not one by one
+            self.dropped += len(self.lines) - self.KEEP
+            del self.lines[:-self.KEEP]
+        if not self.waiting and not self.timer:
+            self.timer = True
+            self.later(self.GAP_MS, self._tick)
+
+    def _tick(self):
+        self.timer = False
+        if not self.waiting:
+            self.flush()
+        return False
+
+    def flush(self):
+        if not self.lines:
+            return
+        out, self.lines, self.waiting = self.lines[-self.KEEP:], [], True
+        gen = self.gen
+        self.send({"type": "many", "msgs": out}, lambda: self._taken(gen))
+
+    def _taken(self, gen):
+        if gen != self.gen:
+            return                                       # an answer of a page that is gone
+        self.waiting = False
+        if self.lines and not self.timer:
+            self.timer = True
+            self.later(self.GAP_MS, self._tick)
+
+    def reset(self):
+        """The page's process is gone: what was on its way is lost, and the new page gets the whole run anyway."""
+        self.lines, self.waiting, self.gen = [], False, self.gen + 1
+
+
 class PasswordBox:
     """The password of another machine, typed into a GTK entry inside Rivet's window (2026-12-27 h).
     answer(kind, password): ok | cancel | without. The box stays open while the password is checked
@@ -3052,6 +3116,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
         self.webview = None
         self.bridge = None
         self._hidden_while_busy = False
+        self._queue = PageQueue(self._send)
         self._page_deaths = []         # when the page's process died, see _on_page_died
         self.restart_env = None        # set by restart_app: main() starts the app again with it
 
@@ -3077,6 +3142,7 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
     def _on_page_died(self, _view, why):
         """The page's own process crashed, ran out of memory or was ended: load it again. It asks for the
         run with `ready` and paints it where it is (2026-12-30)."""
+        self._queue.reset()
         now = time.monotonic()
         self._page_deaths = [t for t in self._page_deaths if now - t < 60] + [now]
         again = len(self._page_deaths) <= self.PAGE_DEATHS
@@ -3224,15 +3290,28 @@ class RivetApp(Adw.Application if HAVE_ADW else Gtk.Application):
 
     # --------------------------------------------------------- bridge glue
     def push(self, obj):
+        self._queue.push(obj)
+
+    def _send(self, obj, taken):
         if not self.webview:
             return
         payload = json.dumps(json.dumps(obj, ensure_ascii=False))
         js = "window.rivet && window.rivet.receive(JSON.parse(%s));" % payload
+
+        def ran(view, res, _u=None):
+            try:
+                view.evaluate_javascript_finish(res)
+            except GLib.Error as exc:                    # the page went away under it
+                log("page: %s" % exc.message)
+            taken()
+        cb = ran if taken else None
         try:
-            self.webview.evaluate_javascript(js, -1, None, None, None, None, None)
+            self.webview.evaluate_javascript(js, -1, None, None, None, cb, None)
         except TypeError:
             # older/newer signature: (script, length, world, source, cancellable, cb, data)
             self.webview.evaluate_javascript(js, -1, None, None, None)
+            if taken:
+                GLib.idle_add(lambda: (taken(), False)[1])
 
     def on_script_message(self, _ucm, value):
         # WebKit 6.0 hands over a JSCValue; older bindings wrap it.

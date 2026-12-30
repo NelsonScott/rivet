@@ -1,5 +1,11 @@
 # Rivet — component contract (v1, 2026-09-15)
 
+> **Added 2026-12-30 c: `{"type": "many", "msgs": [...]}`.** Lines of output (`progress` / `other` events with
+> `status: "progress"`) reach the page in bundles of at most 300, about every 50 ms and never before the page took
+> the last one (`PageQueue` in `app/rivet_app.py`); of a burst the oldest lines are dropped, the log file has them all.
+> `msgs` are messages as before, to be handled in order. Every other message still comes by itself, after the
+> lines that came before it, and is never dropped. The page keeps the last 200 lines, each cut at 400 characters.
+>
 > **Changed 2026-12-30: side by side (`backend/lanes.py`, the run engine in `app/rivet_app.py`).** Why: a ticked
 > Update now did everything one after the other, although this PC, a Mac and Home Assistant do not touch each
 > other; and the page drove what came after the system update, so when it froze (Dec 29) the ticked rows never ran

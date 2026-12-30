@@ -22,6 +22,8 @@ RIVET_FAKE_SCENARIO picks the story:
               `release` step (canned dnf5 system-upgrade lines) -> done ok with `release`
               {version 45, downloaded}. --release-reboot 45: records the call in
               $RIVET_STATE_DIR/release-reboot.calls and ends done ok WITHOUT rebooting.
+  flood       (2026-12-30) the system update prints 12,000 lines without a pause (QA_FLOOD_LINES), Home
+              Assistant rows 3,000, through the REAL Emitter: the page under load.
   (any)       --other-update ID: a canned Other-software run for that row, done ok; the
               nginx image row always fails (2026-10-31 b; couchdb until 2026-11-01, when
               containers that hold data lost their Update button).
@@ -274,6 +276,29 @@ if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "ot
     srv.stop()
     sys.exit(rc)
 
+def flood(step, n, long=4000, **extra):
+    """2026-12-30, e2e flood: n lines as fast as the reader takes them, one in eight `long` characters long,
+    through the REAL Emitter (stdout and apply.log, as rivet-apply does it). Returns the Emitter."""
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "backend"))
+    import rivet_apply
+    em = rivet_apply.Emitter()
+    enough = os.path.join(os.environ["RIVET_STATE_DIR"], "flood-enough")
+    i, end = 0, time.time() + 30
+    # after the first n (no pause at all) 5,000 lines a second, until the driver has made its clicks
+    while i < n or (step == "install" and not os.path.exists(enough) and time.time() < end):
+        i += 1
+        em.emit(step, "progress", pct=min(99, i * 100 // n), msg="[%5d] Upgrade package-%d" % (i, i),
+                log="flood %d %s" % (i, ("scriptlet output " * (long // 17)) if i % 8 == 0 else "package-%d-0:1.2.3-4.fc44.x86_64" % i), **extra)
+        if i >= n and i % 500 == 0:
+            time.sleep(0.1)
+    with open(os.path.join(os.environ["RIVET_STATE_DIR"], "flood-lines"), "a") as fh:
+        fh.write("%s %d\n" % (step, i))
+    return em
+
+
+if "--other-update" in sys.argv and os.environ.get("RIVET_FAKE_SCENARIO") == "flood" and sys.argv[sys.argv.index("--other-update") + 1].startswith("ha:"):
+    flood("other", 3000)
+
 if "--other-update" in sys.argv:
     # Other software's Update / Install in HA (2026-10-31 b): a canned stream for the row,
     # nothing runs. The nginx image row always fails (the driver checks the red path).
@@ -382,6 +407,17 @@ if "--release-reboot" in sys.argv:
 plan = json.load(open(sys.argv[sys.argv.index("--plan") + 1]))
 scenario = os.environ.get("RIVET_FAKE_SCENARIO", "ok")
 n = len(plan["items"])
+
+
+def flooded():
+    """The system update of e2e flood: 12,000 lines and more during Install, then all is well."""
+    lines = int(os.environ.get("QA_FLOOD_LINES") or 12000)
+    print(json.dumps({"step": "download", "status": "ok", "pct": 100, "msg": "Downloaded.", "log": None}), flush=True)
+    em = flood("install", lines)
+    em.emit("install", "ok", pct=100, msg="RPM transaction complete.")
+    em.done("ok", reboot_required=False, kmod_verified=None, summary="Applied %d package(s)." % lines,
+            results={"dnf": {"planned": lines, "installed": lines, "missing": [], "leftover": []}})
+    return 0
 
 
 def simple():
@@ -514,4 +550,6 @@ def real_backend():
     return A.run_real(A.Emitter(), ids, resolve_only=False, state=state)
 
 
+if scenario == "flood":
+    sys.exit(flooded())
 sys.exit(real_backend() if scenario in ("warn", "fail", "cancel") else simple())

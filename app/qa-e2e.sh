@@ -47,6 +47,8 @@
 # "other-lanes" (2026-12-30) runs this PC, a Mac and Home Assistant side by side (about 20 s each), kills the page in the middle, and
 # prints the wall time against the sum (qa/driver-lanes.js). "other-lanes-after": tailscale is in the system update, so they wait for it.
 # "other-local" (2026-12-29) runs a local action (the owner's script behind a firmware row) through the real backend (qa/driver-local.js).
+# "flood" (2026-12-30): 12,000 lines and more of output without a pause, and real mouse clicks meanwhile (qa/driver-flood.js,
+# qa/hands.py: how long until each shows on the screen, does every click count, memory, the log files).
 # "steam" (2026-11-10) drives the Steam-only re-check (qa/driver-steam.js): focus and Quit Steam
 # against qa/fake-flatpak.sh, and checks that the fake collector never ran. Every scenario gets
 # that fake as `flatpak` (Steam running unless the scratch state.json says otherwise), so no run
@@ -61,10 +63,12 @@
 # after rivet-apply exited.
 set -u
 
-DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-lanes-after other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups"
+DEFAULT_SCENARIOS="ok warn fail crash held doctor recheck triage-late other other-row other-bulk other-remove other-fix other-hacs other-tick other-tick-fail other-tick-only other-local other-lanes other-lanes-after other-hacore other-hacore-none other-haos other-machines other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page looks abuse abuse-noclaude second-instance release steam flatpak-groups flood"
+# driven with a real mouse and a real window manager (qa/hands.py): they get qa/driver-lib.js in front of their driver
+WINDOW_SCENARIOS="flood"
 # hand-out order for QA_JOBS > 1, longest first (seconds measured 2026-12-24: looks 230, steam 45 ... abuse-noclaude 15);
 # a scenario missing here still runs, before the others
-LONGEST_FIRST="looks looks-real steam newer held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
+LONGEST_FIRST="looks looks-real flood steam newer held other-lanes other-lanes-after other-bulk other-hacore other-haos other elsewhere other-hacore-none flatpak-groups flatpak-real other-real other-machines-apply other-machines-tailscale other-machines-password other-machines-remove other-machines-apple other-machines-fix other-machines-routine other-machines-page other-row other-machines second-instance other-remove other-fix other-tick abuse other-tick-only other-tick-fail doctor ok other-hacs release crash warn recheck triage-late fail abuse-noclaude"
 
 qa_commit() {   # qa_commit DIR MESSAGE: commit everything in a scratch checkout
   [ -d "$1/.git" ] || git -c init.defaultBranch=main init -q "$1"
@@ -184,7 +188,13 @@ HERE=$(dirname "$(readlink -f "$0")")
 [ -n "${QA_WORKER:-}" ] && reserve_inotify 0
 qa_mask_services
 SHELL_LOG=$OUT/shell${QA_WORKER:+-$QA_WORKER}.log; rm -f "$SHELL_LOG"
-gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x860 > "$SHELL_LOG" 2>&1 &
+# The shell has a scratch HOME since 2026-12-30: default settings whatever this box has, and the QA extension
+# qa/hands@rivet.qa (a mouse and a window manager for the scenarios of WINDOW_SCENARIOS, see qa/hands.py)
+SHH=$OUT/home-shell${QA_WORKER:+-$QA_WORKER}; rm -rf "$SHH"; mkdir -p "$SHH/.config/glib-2.0/settings" "$SHH/.local/share/gnome-shell/extensions"
+ln -s "$HERE/qa/hands@rivet.qa" "$SHH/.local/share/gnome-shell/extensions/"
+printf "[org/gnome/shell]\nwelcome-dialog-last-shown-version='999'\nenabled-extensions=['hands@rivet.qa']\ndisable-user-extensions=false\n[org/gnome/desktop/interface]\nenable-hot-corners=false\n" > "$SHH/.config/glib-2.0/settings/keyfile"
+env HOME="$SHH" XDG_CONFIG_HOME="$SHH/.config" XDG_DATA_HOME="$SHH/.local/share" XDG_CACHE_HOME="$SHH/.cache" GSETTINGS_BACKEND=keyfile \
+  gnome-shell --headless --wayland --no-x11 --virtual-monitor "${QA_MONITOR:-1600x1000}" > "$SHELL_LOG" 2>&1 &
 SH=$!
 WD=$(qa_wait_display "$SHELL_LOG")
 if [ -z "$WD" ]; then echo "no headless wayland display"; tail -5 "$SHELL_LOG"; kill $SH; exit 1; fi
@@ -399,6 +409,11 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" RIVET_FAKE_SCENARIO=machines-routine \
       RIVET_NO_NOTIFY=1 python3 "$HERE/qa/fake-collect.py"
   fi
+  if [ "$SC" = flood ]; then
+    # 2026-12-30: 12,000 lines of output as fast as they come, and real clicks meanwhile
+    DRIVER=$HERE/qa/driver-flood.js; LIMIT=60; ENVX="FAKE_APPLY_SLOW=4"
+    mkdir -p "$QAHOME/.local/state/rivet"; cp "$HERE/ui/sample-state.json" "$QAHOME/.local/state/rivet/state.json"
+  fi
   APPDIR=$HERE
   if [ "$SC" = newer ]; then
     # 2026-12-27 j: the app runs from a scratch checkout of this tree, so a commit can land under the open
@@ -442,7 +457,9 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
   ln -sfn "$HERE/qa/fake-flatpak.sh" "$QAHOME/fakebin/flatpak"
   if [ "$SC" != steam ] && python3 -c "import json,os,sys; p=sys.argv[1]; sys.exit(os.path.exists(p) and json.load(open(p)).get('flags',{}).get('steam_running') is False)" \
       "$QAHOME/.local/state/rivet/state.json" 2>/dev/null; then touch "$FAKE_STEAM_DIR/steam-running"; fi
-  { echo "const SCENARIO = \"$SC\";"; [ -n "${QA_CUT:-}" ] && echo "const QA_CUT = $QA_CUT;"; cat "$DRIVER"; } > "$OUT/driver-$SC.js"
+  ANSWERS=$OUT/hands-$SC.log; LIB=/dev/null
+  case " $WINDOW_SCENARIOS " in *" $SC "*) LIB=$HERE/qa/driver-lib.js; ENVX="$ENVX RIVET_QA_UNIQUE=1" ;; esac
+  { echo "const SCENARIO = \"$SC\", QA_ANSWERS = \"$ANSWERS\";"; cat "$LIB"; [ -n "${QA_CUT:-}" ] && echo "const QA_CUT = $QA_CUT;"; cat "$DRIVER"; } > "$OUT/driver-$SC.js"
   [ -n "${QA_WORKER:-}" ] && launch_turn
   env $ENVX HOME="$QAHOME" RIVET_STATE_DIR="$QAHOME/.local/state/rivet" WAYLAND_DISPLAY="$WD" GDK_BACKEND=wayland \
     PATH="$QAHOME/fakebin:$PATH" FAKE_STEAM_DIR="$FAKE_STEAM_DIR" \
@@ -463,6 +480,7 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
         sleep 0.2
       done ) &
   fi
+  [ "$LIB" = /dev/null ] || QA_SHELL_LOG="$SHELL_LOG" QA_STATE_DIR="$QAHOME/.local/state/rivet" python3 "$HERE/qa/hands.py" "$LOG" "$APP" "$ANSWERS" "$SHOTS" 8>&- &
   if [ "$SC" = other-lanes ]; then
     ( while kill -0 $APP 2>/dev/null; do
         if grep -q '\[QA\] other-lanes: want the page killed' "$LOG"; then
@@ -674,6 +692,17 @@ run_scenario() {   # run_scenario NAME: prints its block, returns 0 when it pass
     echo "$SC: the page was killed and loaded again $n time(s) (want 1)"; [ "$n" = 1 ] || EXTRA=bad
     python3 "$HERE/qa/lanes-times.py" "$QAHOME/.local/state/rivet/lanes-times.log" || EXTRA=bad
     ls "$QAHOME/.local/state/rivet/logs" | grep '^apply' | tr '\n' ' '; echo "<- log files"
+  fi
+  if [ "$SC" = flood ]; then
+    F=$QAHOME/.local/state/rivet
+    for step in install:apply.log other:apply-ha.log; do
+      want=$(awk -v s="${step%%:*}" '$1 == s { n += $2 } END { print n + 0 }' "$F/flood-lines"); n=$(cat "$F/logs/${step#*:}" "$F/logs/${step#*:}.1" 2>/dev/null | grep -c '"log": "flood ')
+      echo "$SC: ${step#*:} has $n of the $want lines that were printed"; { [ "$n" = "$want" ] && [ "$n" -ge 3000 ]; } || EXTRA=bad
+    done
+    rm -f "$F"/logs/apply*.log*      # 100 MB of nothing
+  fi
+  if [ "$LIB" != /dev/null ] && grep -a 'CONSOLE.*ERROR\|receive(.*failed\|hit a bug' "$LOG" | head -5 | grep .; then
+    echo "$SC: the page's console has the errors above"; EXTRA=bad
   fi
   if [ "$SC" = newer ]; then
     n=$(grep -c 'qa: new python code' "$LOG"); m=$(grep -c "new python code, pid $PY\$" "$LOG")

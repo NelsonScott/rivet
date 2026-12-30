@@ -720,6 +720,45 @@ def side_by_side(rows, core, mbrew, mapt):
         os.environ["RIVET_APPLY_CMD"] = old
 
 
+def page_queue():
+    """2026-12-30: PageQueue, what stands between a run that prints without a pause and the page."""
+    print("\nthe page's queue (a flood of output, a page that does not answer):")
+    sent, timers = [], []
+    pq = U.PageQueue(lambda obj, taken: sent.append((obj, taken)), later=lambda ms, fn: timers.append(fn))
+    line = lambda i, t="progress": {"type": t, "event": {"step": "install", "status": "progress", "log": "line %d" % i}}
+    logs = lambda: [m["event"]["log"] for obj, _t in sent if obj["type"] == "many" for m in obj["msgs"]]
+
+    def tick():
+        todo, timers[:] = timers[:], []
+        for fn in todo:
+            fn()
+    for i in range(5):
+        pq.push(line(i))
+    check(sent == [] and len(timers) == 1, "lines wait for each other")
+    tick()
+    check(len(sent) == 1 and logs() == ["line %d" % i for i in range(5)], "and go out together, in order")
+    for i in range(5, 12005):
+        pq.push(line(i))
+    tick()
+    check(len(sent) == 1 and len(pq.lines) <= 2 * pq.KEEP, "a page that has not taken the last bundle gets no other; %d of 12000 lines are kept meanwhile" % len(pq.lines))
+    end = {"type": "progress", "event": {"step": "install", "status": "ok", "msg": "done"}}
+    pq.push(end)
+    check(sent[-1][0] is end and logs()[-1] == "line 12004", "a step that ends is never dropped, and comes after the lines before it")
+    sent[0][1]()
+    sent[1][1]()
+    pq.push(line(1, "other"))
+    tick()
+    check(sent[-1][0]["type"] == "many", "it answered: the next bundle goes out")
+    pq.reset()
+    pq.push(line(2))
+    tick()
+    n = len(sent)
+    sent[-2][1]()                                        # the answer of the page that is gone
+    pq.push(line(3))
+    tick()
+    check(n == len(sent) and pq.waiting, "a page that died: its late answer does not count for the new one")
+
+
 def machine_answers():
     """machineRoutine / machineKeep (2026-12-27 s): the answers go to rivet-apply, and the page gets the state after."""
     print("\nother machines: may Rivet do the routine things by itself, and Keep it:")
@@ -1763,6 +1802,7 @@ def run():
           "Remove on another machine: one named package, and only a well-formed name is passed on (%s)" % calls)
     machine_password(rows, core, mapt)
     never_stuck()
+    page_queue()
     machine_answers()
     side_by_side(rows, core, mbrew, mapt)
     del os.environ["RIVET_COLLECT_CMD"]

@@ -302,7 +302,7 @@ input{font-family:var(--font)}
 .seg button.on{background:var(--accent);color:var(--on-accent)}
 
 /* ---------- toast ---------- */
-.toast{position:absolute;left:50%;bottom:28px;transform:translateX(-50%);z-index:50;background:color-mix(in srgb,var(--bg) 85%,var(--fg) 15%);
+.toast{pointer-events:none;position:absolute;left:50%;bottom:28px;transform:translateX(-50%);z-index:50;background:color-mix(in srgb,var(--bg) 85%,var(--fg) 15%);
   color:var(--fg);border:1px solid var(--card-line);border-radius:12px;padding:10px 16px;font-size:13px;font-weight:600;box-shadow:0 12px 30px rgba(0,0,0,.35);
   display:flex;gap:10px;align-items:center;animation:fadein .15s ease}
 .toast .spin{width:14px;height:14px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:spin .9s linear infinite}

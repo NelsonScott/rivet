@@ -111,6 +111,7 @@
       if (msg.type === 'state') onState(msg.state);
       else if (msg.type === 'settings') onSettings(msg.settings);
       else if (msg.type === 'progress') onProgress(msg.event);
+      else if (msg.type === 'many') onMany(msg.msgs || []);
       else if (msg.type === 'held') onHeld(msg.event);
       else if (msg.type === 'doctor') onDoctor(msg.mode, msg.event);
       else if (msg.type === 'other') onOther(msg.event);
@@ -126,6 +127,14 @@
       state.lastBug = { where: 'receive ' + msg.type, error: String((err && err.message) || err) };
       try { toast('Rivet hit a bug handling a ' + msg.type + ' message (see the console)', false, 6000); } catch (e) { /* render itself is guarded */ }
     }
+  }
+
+  // Lines of output of a run, up to a few hundred at once (rivet_app.py PageQueue): one paint for all of them
+  function onMany(msgs) {
+    const was = _quiet;
+    _quiet = true;
+    try { msgs.forEach(receive); } finally { _quiet = was; }
+    renderProgress();
   }
 
   function onError(msg) {
@@ -379,12 +388,18 @@
   // left the page minutes behind: stuck on an old step, blank rows, clicks dead, and the "done" that
   // starts the ticked rows never handled. So: the first line of a burst paints at once, the rest at
   // most every 100 ms. Every other render (a click, the verdict) is immediate and cancels the timer.
-  let _progressAt = 0, _progressTimer = null;
+  // 2026-12-30: and on a slow or busy computer never more than about a third of the time goes into painting.
+  let _progressAt = 0, _progressTimer = null, _paintMs = 0;
   function renderProgress() {
     if (_quiet) return;
-    const now = Date.now();
-    if (now - _progressAt >= 100) { _progressAt = now; render(); return; }
-    if (!_progressTimer) _progressTimer = setTimeout(() => { _progressTimer = null; _progressAt = Date.now(); render(); }, 100);
+    const gap = Math.max(100, Math.min(1000, _paintMs * 3)), since = Date.now() - _progressAt;
+    if (since >= gap && !_progressTimer) { paintProgress(); return; }
+    if (!_progressTimer) _progressTimer = setTimeout(() => { _progressTimer = null; paintProgress(); }, Math.max(0, gap - since));
+  }
+  function paintProgress() {
+    const t0 = performance.now();
+    render();
+    _progressAt = Date.now(); _paintMs = performance.now() - t0;
   }
 
   /* ---- the run (2026-12-30, CONTRACT.md "Side by side") ----
@@ -433,7 +448,7 @@
       if (run.ticked) for (const l of run.lanes) for (const id of l.ids) if (!l.ran.includes(id) || l.now === id) state.ewTicked.add(id);
       for (const id of run.later || []) state.ewTicked.add(id);
       for (const ev of rp.system || []) onProgress(ev);
-      if (a) a.log = (rp.log || []).map(line => ({ line: String(line), cls: '' }));
+      if (a) a.log = (rp.log || []).slice(-LOG_LINES).map(line => ({ line: clipLine(line), cls: '' }));
       for (const ev of rp.other || []) onOther(ev);
     } finally { _quiet = false; }
   }
@@ -465,9 +480,13 @@
     return now.length ? 'Updating ' + andList(now) : 'Finishing…';
   }
 
+  // What the page keeps of a run's output: the last lines, each cut where nobody reads on. The log file has all of
+  // it. (2026-12-30: 800 lines, some of 4,000 characters, were written out again at every paint: the page froze.)
+  const LOG_LINES = 200, LOG_CHARS = 400;
+  function clipLine(line) { const s = String(line); return s.length > LOG_CHARS ? s.slice(0, LOG_CHARS) + ' … (cut here; the log file has the whole line)' : s; }
   function pushLog(a, line, cls) {
-    a.log.push({ line: String(line), cls: cls || '' });
-    if (a.log.length > 800) a.log.splice(0, a.log.length - 800);
+    a.log.push({ line: clipLine(line), cls: cls || '' });
+    if (a.log.length > LOG_LINES) a.log.splice(0, a.log.length - LOG_LINES);
   }
 
   /* ------------------------------------------------------------------ */
@@ -732,8 +751,26 @@
   const SCROLLERS = ['#list', '.hero.result', '.empty-held', '.applying', '.loading', '.modal-b'];
 
   let _quiet = false;            // a replay is being read: one paint at its end
+  // 2026-12-30: a paint replaces every element, and a click only counts when the element that was pressed is still
+  // there at the release. While output came in (a paint every 100 ms) that was hardly ever so: 0 of 10 clicks with a
+  // real mouse did anything. So while a button of the mouse is down nothing is painted; what came in meanwhile is
+  // painted right after the click. Not for longer than PRESS_MS: a release can get lost outside the window.
+  const PRESS_MS = 3000;
+  let _pressed = false, _owed = false, _pressTimer = null;
+  function released() {
+    if (!_pressed) return;
+    _pressed = false; clearTimeout(_pressTimer);
+    setTimeout(() => { if (_owed && !_pressed) render(); }, 0);          // after the click itself
+  }
+  document.addEventListener('pointerdown', () => { _pressed = true; clearTimeout(_pressTimer); _pressTimer = setTimeout(released, PRESS_MS); }, true);
+  document.addEventListener('pointerup', released, true);
+  document.addEventListener('pointercancel', released, true);
+  window.addEventListener('blur', released);
+
   function render() {
     if (_quiet) return;
+    if (_pressed) { _owed = true; return; }
+    _owed = false;
     if (_progressTimer) { clearTimeout(_progressTimer); _progressTimer = null; }
     try {
       renderAll();
@@ -742,6 +779,12 @@
     }
   }
 
+  let _overlay = '';
+  // what has the keyboard, so that it still has it in the new copy of the screen
+  function focusKey(n) {
+    if (!n || !n.dataset || !n.dataset.action || !(el.main.contains(n) || el.overlay.contains(n) || el.actions.contains(n))) return '';
+    return ['action', 'id', 'group', 'value', 'key', 'machine', 'pkg'].filter(k => n.dataset[k] != null).map(k => `[data-${k}="${CSS.escape(n.dataset[k])}"]`).join('');
+  }
   function renderAll() {
     el.menu.hidden = !state.menuOpen;
     const dark = document.documentElement.getAttribute('data-theme') === 'dark';
@@ -760,13 +803,16 @@
     const overlay = (state.modal === 'settings' ? renderSettings() : state.modal === 'held-confirm' ? renderHeldConfirm()
       : state.modal === 'ew-bulk' ? renderEwBulkConfirm() : state.modal === 'ew-remove' ? renderEwRemoveConfirm() : '')
       + renderLocalAsk() + (state.toast ? renderToast() : '');
-    const keep = SCROLLERS.map(sel => { const n = el.main.querySelector(sel); return n && n.scrollTop ? [sel, n.scrollTop] : null; }).filter(Boolean);
-    const shown = new Set(entering().map(enterKey));
+    const keep = SCROLLERS.map(sel => { const n = el.win.querySelector(sel); return n && n.scrollTop ? [sel, n.scrollTop] : null; }).filter(Boolean);
+    const shown = new Set(entering().map(enterKey)), focus = focusKey(document.activeElement);
+    // somebody who scrolled up in the running log is reading: it follows the output again once it is at its end
+    const was = el.main.querySelector('.log'), reading = was && was.scrollHeight - was.scrollTop - was.clientHeight > 40 ? was.scrollTop : null;
     renderHeader();
     el.main.innerHTML = html;
-    keep.forEach(([sel, top]) => { const n = el.main.querySelector(sel); if (n) n.scrollTop = top; });
-    if (state.view === 'applying' || (state.view === 'doctor' && state.doctor && /working|fixing/.test(state.doctor.phase))) { const log = el.main.querySelector('.log'); if (log) log.scrollTop = log.scrollHeight; }
-    el.overlay.innerHTML = overlay;
+    if (overlay !== _overlay) { el.overlay.innerHTML = overlay; _overlay = overlay; }      // an open list in Preferences survives the output of a run
+    keep.forEach(([sel, top]) => { const n = el.win.querySelector(sel); if (n) n.scrollTop = top; });
+    if (state.view === 'applying' || (state.view === 'doctor' && state.doctor && /working|fixing/.test(state.doctor.phase))) { const log = el.main.querySelector('.log'); if (log) log.scrollTop = reading == null ? log.scrollHeight : reading; }
+    if (focus && !document.activeElement.matches(focus)) { const n = el.win.querySelector(focus); if (n) n.focus({ preventScroll: true }); }
     holdStill(shown);
     scheduleCheckTick();
   }
@@ -882,7 +928,7 @@
       el.actions.innerHTML = '';
       el.searchWrap.style.display = 'none';
       el.menu.hidden = true; state.menuOpen = false;
-      el.overlay.innerHTML = '';
+      el.overlay.innerHTML = ''; _overlay = '';
       el.main.innerHTML = `<div class="hero crash" data-crash="1"><div class="inner">
         <div class="ring bad">!</div>
         <h1>Rivet hit a bug drawing this screen</h1>
@@ -1984,7 +2030,7 @@
       state.starting = false;           // 2026-12-30 b: refused as a whole (busy), there is no run message
       const info = ev.batch || {}, n = (info.ids || []).length - (info.ran || []).length;
       if (!state.run) state.ewBatch = null;
-      if (info.stopped) toast(`Stopped. ${n} not started.`, false, 4000);
+      if (info.stopped && state.view !== 'done') toast(`Stopped. ${n} not started.`, false, 4000);
       else if (info.ticked && state.view !== 'done') {     // the result screen says it per row; the list gets one line
         const ls = (info.lanes || []).filter(l => l.ids.length);
         const places = new Set(ls.map(l => l.kind === 'local' ? 'pc' : l.id)).size;   // your own scripts run on this PC
@@ -2033,7 +2079,7 @@
       if (ev.msg) r.msg = ev.msg;
       if (ev.pct != null) r.pct = ev.pct;
       const line = ev.log || (ev.status === 'fail' || ev.status === 'ok' ? ev.msg : null);
-      if (line) { r.lines.push(String(line)); if (r.lines.length > 200) r.lines.splice(0, r.lines.length - 200); }
+      if (line) { r.lines.push(clipLine(line)); if (r.lines.length > 200) r.lines.splice(0, r.lines.length - 200); }
       renderProgress();            // 2026-12-30: several rows stream at once
       return;
     }
