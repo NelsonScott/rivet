@@ -32,7 +32,7 @@ import machines_apply as MA  # noqa: E402
 import machines_left as ML  # noqa: E402
 import machines_remove as MR  # noqa: E402
 import other_fix  # noqa: E402
-from common import STATE_DIR, STATE_PATH  # noqa: E402
+from common import CONFIG_DIR, STATE_DIR, STATE_PATH  # noqa: E402
 
 FAKE = str(BACKEND / "fixtures" / "fake_ssh.py")
 FEED = {"Version": "1.90.6", "MacZipsVersion": "1.90.8"}
@@ -79,6 +79,11 @@ class Base(unittest.TestCase):
         for f in ("health.json", "state.json", "machines-left.json", "machines-tailscale.json", "machines-kept.json", "machines-routine.json"):
             (STATE_DIR / f).unlink(missing_ok=True)
         self.keep, self.keep_link = MA.CHECK_TIMEOUT_S, (MA.LINK_WAIT_S, MA.LINK_STEPS_S)
+        # With every module in ONE process (the way CI runs them) the folders this process uses were fixed by the
+        # first module that imported the backend, while the environment holds what the last one wrote. A rivet-apply
+        # started from here must read the folders this process writes (2026-12-30: CI was red for three days on it).
+        self.keep_dirs = {k: os.environ.get(k) for k in ("RIVET_STATE_DIR", "RIVET_CONFIG_DIR")}
+        os.environ.update(RIVET_STATE_DIR=str(STATE_DIR), RIVET_CONFIG_DIR=str(CONFIG_DIR))
         MA.LINK_WAIT_S = 0                          # a machine that is down is not waited for (TheLinkIsNotBackYet does)
         os.environ["RIVET_MACHINE_LINK_S"] = "0"    # nor by a rivet-apply these tests start
         MA._answered.clear()
@@ -87,6 +92,8 @@ class Base(unittest.TestCase):
     def tearDown(self):
         MA.CHECK_TIMEOUT_S = self.keep
         MA.LINK_WAIT_S, MA.LINK_STEPS_S = self.keep_link
+        for k, v in self.keep_dirs.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         for k in FAKE_KEYS:
             os.environ.pop(k, None)
 

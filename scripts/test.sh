@@ -4,7 +4,8 @@
 #   scripts/test.sh small     backend unit tests (one process per module, in parallel) + look contrast.
 #                             No network, no window, no GPU. Run on every change.
 #   scripts/test.sh medium    the bridge selftest and the real app in nested headless gnome-shells
-#                             (qa-e2e.sh, e2e-hardening.sh, the shell extension). Local only, fakes only.
+#                             (qa-e2e.sh, e2e-hardening.sh, the shell extension), and the backend tests once
+#                             more in ONE process, as CI runs them. Local only, fakes only.
 #   scripts/test.sh heavy     what needs this machine's own data or its live session (see `list`).
 #   scripts/test.sh all       small, then medium, then heavy; stops at the first tier that fails.
 #   scripts/test.sh list      what is in each tier, with counts. Runs nothing.
@@ -168,6 +169,11 @@ tier_medium() {
     roomy=0; echo "  note: only $free inotify instances free: the small shell runs go after the e2e run (slower)"
   fi
   [ "${RIVET_MEDIUM_SERIAL:-}" = 1 ] && roomy=0
+  # Every backend module in ONE process, the way CI runs them. Small gives each module its own process and scratch
+  # folders, so tests that only pass that way went unnoticed while CI was red for three days (2026-12-30).
+  mkdir -p "$OUT/scratch-one/state" "$OUT/scratch-one/config"
+  bg backend-one "backend tests in one process (as CI runs them)" env RIVET_STATE_DIR="$OUT/scratch-one/state" \
+    RIVET_CONFIG_DIR="$OUT/scratch-one/config" bash -c 'cd "$1/backend" && exec "$2" -m unittest discover -s tests' _ "$ROOT" "$PY"
   bg selftest "app selftest (bridge, no window)" "$PY" "$ROOT/app/selftest.py"
   # shellcheck disable=SC2086
   bg e2e "app e2e (nested headless shells)" env ${RIVET_E2E_JOBS:+QA_JOBS=$RIVET_E2E_JOBS} timeout 1500 dbus-run-session -- bash "$ROOT/app/qa-e2e.sh" "$OUT/e2e" $E2E_DEFAULT
@@ -179,7 +185,7 @@ tier_medium() {
   if [ "$roomy" != 1 ]; then while [ ! -e "$OUT/.shell-ext-headless.rc" ]; do sleep 0.2; done; fi
   bg shell-ext-transitions "shell extension: state transitions" \
     timeout 300 dbus-run-session -- bash "$ROOT/shell-ext/qa-transitions.sh" "$OUT/shell-ext-transitions"
-  collect selftest e2e e2e-hardening shell-ext-headless shell-ext-transitions
+  collect backend-one selftest e2e e2e-hardening shell-ext-headless shell-ext-transitions
   grep -qs 'file monitor unavailable' "$OUT/e2e-hardening/app.log" && echo "  note: the hardening app ran without its state.json monitor (no free inotify instance)"
 }
 
@@ -226,6 +232,7 @@ tier_list() {
   count_backend
   echo "  app/qa/looks-contrast.py                1 program (every look, light and dark)"
   echo "medium"
+  echo "  backend unit tests, all in one process  1 run (the way CI runs them)"
   echo "  app/selftest.py                         1 program ($(grep -c '^ *check(' "$ROOT/app/selftest.py") check() call sites)"
   echo "  app/qa-e2e.sh                           $(echo $E2E_DEFAULT | wc -w) scenarios: $E2E_DEFAULT"
   echo "  app/ui/qa/e2e-hardening.sh              1 scenario"

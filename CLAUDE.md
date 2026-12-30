@@ -39,8 +39,8 @@ One entry point, three tiers by cost. Small before every commit, medium before m
 heavy before a release.
 
 ```sh
-scripts/test.sh small    # 832 backend tests (one process per module, in parallel) + look contrast
-scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells
+scripts/test.sh small    # 862 backend tests (one process per module, in parallel) + look contrast
+scripts/test.sh medium   # bridge selftest, the real app and the shell extension in nested headless shells; the backend tests in one process
 scripts/test.sh heavy    # this machine's own state.json; RIVET_HEAVY_LIVE=1 adds the live-session paint check
 scripts/test.sh all      # small, then medium, then heavy; stops at the first tier that fails
 scripts/test.sh list     # what is in each tier, with counts
@@ -52,6 +52,11 @@ scripts/test.sh list     # what is in each tier, with counts
 | medium | PyGObject, GTK4, WebKitGTK 6, gnome-shell, dbus-run-session. Fakes only, scratch HOME | 283 s (was 1210 s serial); e2e alone 240 s (was 1102 s) |
 | heavy | `~/.local/state/rivet/state.json` from a real collect; a live GNOME session for `qa-render.sh` | not timed |
 
+- CI runs every backend module in ONE process (`unittest discover`), small one process per module. The two differ:
+  in one process the backend's folders are fixed by the first module that imports it, while `os.environ` holds what the
+  last module wrote, so a test that starts `rivet_apply.py` must hand it the folders its own process uses
+  (`test_machines_apply.Base` does). CI was red for three days on this without anyone looking (2026-12-27 to 30).
+  Medium now runs the one-process way too (`backend-one`), and after a push: `gh run list --branch main --limit 1`.
 - The runner uses `/usr/bin/python3` (override: `RIVET_PYTHON`). A uv or pyenv python first on
   PATH has no `rpm` and no `gi`: `test_apply.VerifyTest.test_epoch_zero_and_newer_than_planned`
   fails under it and the app cannot start.
