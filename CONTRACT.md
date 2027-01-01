@@ -937,7 +937,7 @@ in state.json, has another action, or is HA core without `--confirmed` (2026-11-
 in the update list, and below the hero when everything else is up to date (like Held back). One
 `.row.ew-row[data-id]` per item: severity dot, source tag, name, `installed → latest` with the
 bumped part in the severity colour, then **What it is** (`.ew-what`) and **Used by / where**
-(`.ew-used`, `used_by` · `where`), each with a small `.ai-tag` "AI" when listed in `ai`, the
+(`.ew-used`, `used_by` · `where`), each with a small `.ai-tag` "Suggested" when listed in `ai`, the
 `warning` in amber (`.ew-warn`) or, failing everything, the hint; a badge (MAJOR red / MINOR
 amber / PATCH green / NEW VERSION grey; CHECK FAILED solid red; CAN'T CHECK grey; UPDATED
 green) and one button by `action`: **Update** / **Install in HA** (`otherUpdate`; with
@@ -1297,7 +1297,7 @@ with **Update now**.
   (per release, once read), `checks` (`<installed>-><latest>`, final: checked / no_breaking),
   `failed` (anything else, reused for 1 h; an AI-off result is redone at once when AI is turned on).
 - **UI.** Badge PATCH / MONTHLY coloured by `risk` (green / amber / red). The one-line hint is
-  `core_check.line` with a leading AI tag when `ai`; red text when red, ⚠ amber when not fully
+  `core_check.line` with a leading Suggested tag when `ai`; red text when red, ⚠ amber when not fully
   checked. **Install in HA** always opens `.ew-core-confirm` in the row: "Install Home Assistant
   <v>?", patch / monthly, "Home Assistant restarts…", the config check and the backup (or that there
   is none), the line, up to 4 touches with what to do, the exact calls, **Release notes ↗**, Cancel /

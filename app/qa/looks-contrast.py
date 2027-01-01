@@ -91,7 +91,7 @@ def check(look, theme):
                 for f in ('--fg', '--fg-2', '--fg-3', '--fg-4', '--accent-text', '--yellow', '--red-text', '--green'):
                     pair(f, [s], '%s on %s' % (f, s))
             pair('--fg-2', ['--card', '--field'], 'source tag (--fg-2 on --field)')
-            pair('--accent-text', ['--card', '--accent-bg'], 'AI tag (--accent-text on --accent-bg)')
+            pair('--accent-text', ['--card', '--accent-bg'], 'Suggested tag (--accent-text on --accent-bg)')
             pair('--yellow', ['--card', '--yellow-bg'], 'minor badge (--yellow on --yellow-bg)')
             pair('--yellow', ['--card', '--yellow-banner'], 'warning banner')
             pair('--red-text', ['--card', '--red-bg'], 'major badge (--red-text on --red-bg)')

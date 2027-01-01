@@ -2787,7 +2787,7 @@ class Bridge:
         """--demo for Fix it and the HA restart: canned events, nothing runs."""
         fix = flag == "--other-fix"
         seq = ([("start", 0, "Gathering what happened… (demo)", None),
-                ("progress", 30, "Asking Claude (opus) to look into it… (demo)", "$ claude -p --model opus (Fix it tools only)"),
+                ("progress", 30, "Looking into it… (demo)", "$ claude -p --model opus (Fix it tools only)"),
                 ("progress", None, "Checking: state", "$ rivet-apply --fix-tool state %s" % rid)] if fix else
                [("start", 0, "Checking Home Assistant's configuration before restarting… (demo)", None),
                 ("progress", 40, "Home Assistant is restarting… (demo)", None)])

@@ -383,10 +383,10 @@ def run_claude(em: Emitter, prompt: str, model: str, *, tools: bool = True,
     timeout = timeout or (CLAUDE_TIMEOUT_S if tools else FALLBACK_TIMEOUT_S)
     argv = claude_argv(prompt, model, tools=tools, **argv_kw)
     if tools:
-        em.emit(step, "progress", 30, f"Asking Claude ({model}) to look into it…",
+        em.emit(step, "progress", 30, "Looking into it…",
                 f"$ claude -p --model {model} ({'read-only tools' if step == 'doctor' else 'Fix it tools only'})")
     else:
-        em.emit(step, "progress", 92, f"Asking Claude ({model}) for its verdict from the evidence alone…",
+        em.emit(step, "progress", 92, "Looking at the evidence alone…",
                 f"$ claude -p --model {model} (no tools)")
     # stderr is merged into stdout: its lines are not JSON and show up as log lines, and
     # nothing is left unread in a second pipe. The deadline holds while the CLI is silent.
@@ -829,7 +829,7 @@ def fake_diagnose(em: Emitter, scenario: str) -> int:
     for pct, msg, log in [
         (8, "Collecting evidence: last rivet-apply run…", None),
         (20, "Collecting evidence: kernels on disk…", None),
-        (30, "Asking Claude (opus) to look into it…", "$ claude -p --model opus (read-only tools)"),
+        (30, "Looking into it…", "$ claude -p --model opus (read-only tools)"),
         (36, "Checking: Which kernels does rpm know about?", "$ rpm -q kernel-core"),
         (None, None, "  kernel-core-7.2.5-200.fc44.x86_64"),
         (42, "Checking: NVIDIA modules per kernel", "$ ls /lib/modules/*/extra/nvidia/"),

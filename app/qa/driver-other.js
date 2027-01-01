@@ -456,7 +456,7 @@
     });
     then(() => shot('fix-offered-' + theme()), 8);
     then(() => runOf(AL).querySelector('[data-action="ew-fix"]').click(), 1);
-    until(() => runOf(AL) && runOf(AL).classList.contains('running') && /Checking: Fix it: (state|restart)|Asking Claude|Evidence/.test(txt('.st', runOf(AL))), 'Fix it streams', () => {
+    until(() => runOf(AL) && runOf(AL).classList.contains('running') && /Checking: Fix it: (state|restart)|Looking into it|Evidence/.test(txt('.st', runOf(AL))), 'Fix it streams', () => {
       log('fixing: "' + txt('.st', runOf(AL)) + '"');
       check(qa('.ew-row [data-action="ew-update"]:not(:disabled)').length === 0, 'Update buttons are disabled while Fix it runs');
       shot('fix-running-' + theme());
@@ -1293,9 +1293,9 @@
       shapeChecks(st().doc);
       check(it.core_check && it.core_check.status === 'checked', 'the row carries the investigation (status checked by the real backend)');
       check(txt('.badge', r) === 'MONTHLY' && r.querySelector('.badge').classList.contains(none ? 'minor' : 'major'), none ? 'badge MONTHLY in amber (a monthly release is never below yellow)' : 'badge MONTHLY in red (it touches an integration in use)');
-      check(none ? /^AI ?4 breaking changes, none touch an integration you use\.$/.test(txt('.ew-hint', r))
-        : /^AI ?2 of 4 breaking changes touch what you use\. Canned answer from qa\/fake-claude\.py \(core-touches\)\.$/.test(txt('.ew-hint', r)), 'the one plain line, from the real check');
-      check(!!r.querySelector('.ew-hint .ai-tag') && r.querySelector('.ew-hint').classList.contains('bad') === !none, 'tagged AI; red text only when it touches something');
+      check(none ? /^Suggested ?4 breaking changes, none touch an integration you use\.$/.test(txt('.ew-hint', r))
+        : /^Suggested ?2 of 4 breaking changes touch what you use\. Canned answer from qa\/fake-claude\.py \(core-touches\)\.$/.test(txt('.ew-hint', r)), 'the one plain line, from the real check');
+      check(!!r.querySelector('.ew-hint .ai-tag') && r.querySelector('.ew-hint').classList.contains('bad') === !none, 'tagged Suggested; red text only when it touches something');
       check(btnText(CORE) === 'Install in HA' && !!r.querySelector('.cb[data-action="ew-tick"]'), 'Install in HA, and a checkbox for Update now');
       check(!(grp().querySelector('.ew-bulk') || { title: '' }).title.includes('Core'), 'core is not in "Update the safe ones"');
       scrollTo(grp(), 20);

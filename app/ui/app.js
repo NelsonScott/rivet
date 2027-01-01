@@ -1479,8 +1479,8 @@
     if (ewUnused(it)) return ['', 'Nothing uses it; consider removing.'];
     return null;
   }
-  const AI_TITLE = 'Written by Claude (claude -p), not from a registry or this box';
-  const aiTag = (it, field) => (it.ai || []).includes(field) ? ` <span class="ai-tag" title="${AI_TITLE}">AI</span>` : '';
+  const AI_TITLE = 'Written by the optional helper. It may be wrong.';
+  const aiTag = (it, field) => (it.ai || []).includes(field) ? ` <span class="ai-tag" title="${AI_TITLE}">Suggested</span>` : '';
   // the exact thing a button will do, as the confirm panel and the details show it
   // (another machine by its name, like every other word; `alias`: as ssh knows it, for the tooltips)
   function ewDoes(it, alias) {
@@ -1614,7 +1614,7 @@
   function renderEwCoreConfirm(it) {
     const cc = it.core_check || {};
     const touches = (cc.touches || []).slice(0, 4);
-    const verdict = cc.line ? `<p class="${cc.risk === 'red' ? 'bad' : cc.status === 'checked' || cc.status === 'no_breaking' ? '' : 'warn'}">${cc.ai ? `<span class="ai-tag lead" title="${AI_TITLE}">AI</span>` : ''}${esc(cc.line)}</p>` : '';
+    const verdict = cc.line ? `<p class="${cc.risk === 'red' ? 'bad' : cc.status === 'checked' || cc.status === 'no_breaking' ? '' : 'warn'}">${cc.ai ? `<span class="ai-tag lead" title="${AI_TITLE}">Suggested</span>` : ''}${esc(cc.line)}</p>` : '';
     return `<div class="ew-confirm ew-core-confirm" data-id="${esc(it.id)}">
       <p><b>Install Home Assistant ${esc(it.latest || '')}?</b> ${cc.step === 'patch' ? 'A patch release.' : 'A monthly release (' + esc(it.installed || '') + ' → ' + esc(it.latest || '') + ').'}
         Home Assistant restarts: automations pause for a few minutes. Rivet checks the configuration first and stops if it is broken${it.backup ? ', and Home Assistant takes a backup before it installs' : '; this Home Assistant cannot take a backup with the update, so there is none'}.</p>
@@ -1677,7 +1677,7 @@
     let html = `<div class="row ew-row ${open ? 'open' : ''}" data-action="ew-expand" data-id="${esc(it.id)}" data-status="${esc(it.status)}" data-severity="${esc(it.severity)}" data-act="${esc(it.action || '')}" data-safe="${ewSafe(it) ? 1 : 0}" role="button" aria-expanded="${open}">
       ${cb}${grp === 'pc' ? `<span class="src mono">${esc(EW_SRC[it.source] || it.source)}</span>` : ''}
       <div class="body"><div class="hd"><span class="name" title="${esc(it.name)}">${esc(ewName(it))}</span><span class="ver">${ewVersion(it)}</span></div>
-        ${hint ? `<div class="ew-hint ${hint[0]}" title="${esc(hint[1])}">${hint[0] === 'warn' ? '<span class="ic" aria-hidden="true">⚠</span>' : ''}${hint[2] ? `<span class="ai-tag lead" title="${AI_TITLE}">AI</span>` : ''}${esc(hint[1])}</div>` : ''}</div>
+        ${hint ? `<div class="ew-hint ${hint[0]}" title="${esc(hint[1])}">${hint[0] === 'warn' ? '<span class="ic" aria-hidden="true">⚠</span>' : ''}${hint[2] ? `<span class="ai-tag lead" title="${AI_TITLE}">Suggested</span>` : ''}${esc(hint[1])}</div>` : ''}</div>
       ${ewBadge(it)}${ewSecondary(it)}<span class="ew-btn">${ewButton(it)}</span>${svgChev}</div>`;
     if (state.ewConfirm === it.id) html += renderEwConfirm(it);
     if (state.ewRestartAsk === it.id) html += renderEwRestartConfirm(it);
@@ -1688,7 +1688,7 @@
   }
   // the release check of a pending HA core update, in the details (2026-11-10)
   function ewCoreDetails(it, cc) {
-    const tag = cc.ai ? `<span class="ai-tag lead" title="${AI_TITLE}">AI</span>` : '';
+    const tag = cc.ai ? `<span class="ai-tag lead" title="${AI_TITLE}">Suggested</span>` : '';
     let h = `<div class="ew-core"><p class="ew-core-line ${cc.risk === 'red' ? 'bad' : ''}">${tag}${esc(cc.line || '')}</p>`;
     const touches = cc.touches || [];
     if (touches.length) h += `<ul class="ew-core-touches">${touches.map(t => `<li><b>${esc(t.integration)}</b> <span class="small">(${esc(t.release)}${t.by === 'notes' ? ', named in the notes' : ''})</span>: ${esc(t.what_changes)}. <span class="todo">${esc(t.what_to_do)}</span></li>`).join('')}</ul>`;
@@ -1757,7 +1757,7 @@
     if (ewMachine(it) && it.status === 'ok') about += ewMachineDetails(it);
     if (ewMachine(it)) about += ewAfterDetails(it);
     if (!about) about = `<p>${esc(it.hint || 'Nothing more is known about it.')}</p>`;
-    if ((it.ai || []).length) about += '<p class="small">Lines tagged AI were written by Claude (claude -p) and cached; nothing else on this box knew.</p>';
+    if ((it.ai || []).length) about += '<p class="small">Lines tagged Suggested were written by the optional helper, because nothing else on this box knew. They may be wrong.</p>';
     const all = (elsewhere() || {}).checked_at;     // the machines are read together; a kept row's own time is older
     const facts = [...(ewMachine(it) && src.status === 'ok' && src.checked && all ? [`${src.checked} machine${src.checked === 1 ? '' : 's'} checked ${hhmm(all)}`]
       : [`${esc(src.title || it.source)}: ${esc(src.status || '?')}${src.checked != null ? `, ${src.checked} checked` : ''}`, it.checked_at ? `checked ${hhmm(it.checked_at)}` : '']), it.kind ? `kind: ${esc(it.kind)}` : ''].filter(Boolean);
@@ -2208,7 +2208,7 @@
     render();
   }
   function ewStartFix(it) {
-    state.ewRuns[it.id] = { id: it.id, kind: 'fix', phase: 'running', lines: [], msg: ewMachine(it) ? `Looking at ${it.machine_label || 'the other machine'}…` : 'Claude is looking into it…', pct: null };
+    state.ewRuns[it.id] = { id: it.id, kind: 'fix', phase: 'running', lines: [], msg: ewMachine(it) ? `Looking at ${it.machine_label || 'the other machine'}…` : 'Looking into it…', pct: null };
     send({ cmd: 'otherFix', id: it.id });
   }
   function ewStartRemove(it, pkg) {
@@ -2798,12 +2798,12 @@
     if (d.phase === 'working' || d.phase === 'fixing') {
       const fixing = d.phase === 'fixing';
       const title = fixing ? (d.step === 'verify' ? 'Checking that it worked' : 'Running the fix')
-        : (d.pct != null && d.pct >= 30 ? 'Claude is looking into it' : 'Collecting evidence');
+        : (d.pct != null && d.pct >= 30 ? 'Looking into it' : 'Collecting evidence');
       const note = fixing ? 'Each step streams below. If a step fails, Rivet stops there and tells you which one.'
         : 'Step 1 of 2, looking only: nothing is changed yet. Claude Code has read-only tools on this pass (logs, packages, the journal). Next you get its diagnosis and, if there is one, a fix to approve; nothing runs until you press Run the fix.';
       const bar = d.pct != null ? `<div class="progress"><i style="width:${Math.max(2, Math.min(100, d.pct))}%"></i></div>` : `<div class="progress indet"><i></i></div>`;
       return `${bar}<div class="applying"><div class="center">
-        <div class="steps"><div class="step active"><span class="ic"></span><div><div class="t">${esc(title)}…</div><div class="d">${esc(d.msg || '')}</div></div></div></div>
+        <div class="steps"><div class="step active"><span class="ic"></span><div><div class="t">${esc(title)}…</div><div class="d">${esc(d.msg === title + '…' ? '' : d.msg || '')}</div></div></div></div>
         <div class="applying-note">${esc(note)}</div>
       </div></div>
       <div class="drawer"><div class="drawer-h"><span class="tri">▼</span><span class="t">Details</span><span class="s">${fixing ? 'bash · pkexec' : 'claude · rpm · dnf5 · journalctl'}</span></div>
@@ -2866,7 +2866,7 @@
       <p class="cause">${esc(r.summary || r.cause || '')}</p>
       ${ok && (g.after_fix || {}).expect ? `<div class="tally">${esc(g.after_fix.expect)}</div>` : ''}
       ${after ? `<div class="rebootline">${esc(after)}</div>` : ''}
-      <div class="actions"><button class="btn" data-action="back-to-list">Back to updates</button>${ok ? '' : '<button class="btn" data-action="fix-it">Ask Claude again</button>'}<button class="btn primary" data-action="check-now">Check again</button></div>
+      <div class="actions"><button class="btn" data-action="back-to-list">Back to updates</button>${ok ? '' : '<button class="btn" data-action="fix-it">Try again</button>'}<button class="btn primary" data-action="check-now">Check again</button></div>
       ${doctorDetails(d)}
     </div></div>`;
   }
@@ -3511,7 +3511,7 @@
     if (mode === 'diagnose') {
       at(100, { step: 'doctor', status: 'start', pct: 0, msg: 'Looking into what happened…' });
       at(400, { step: 'doctor', status: 'progress', pct: 12, msg: 'Collecting evidence: last rivet-apply run…' });
-      at(500, { step: 'doctor', status: 'progress', pct: 30, msg: 'Asking Claude (opus) to look into it…', log: '$ claude -p --model opus (read-only tools)' });
+      at(500, { step: 'doctor', status: 'progress', pct: 30, msg: 'Looking into it…', log: '$ claude -p --model opus (read-only tools)' });
       at(900, { step: 'doctor', status: 'progress', pct: 36, msg: 'Checking: Which kernels does rpm know about?', log: '$ rpm -q kernel-core' });
       at(300, { step: 'doctor', status: 'progress', log: '  kernel-core-7.2.5-200.fc44.x86_64' });
       at(700, { step: 'doctor', status: 'progress', pct: 45, msg: 'Checking: NVIDIA modules per kernel', log: '$ ls /lib/modules/*/extra/nvidia/' });

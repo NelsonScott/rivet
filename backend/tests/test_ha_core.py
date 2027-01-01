@@ -209,7 +209,7 @@ class ModelMayOnlyRaise(unittest.TestCase):
         self.assertEqual((c["touches"], c["verdict"], c["risk"]), ([], "unsure", "yellow"))   # a patch, but not green
 
     def test_bad_json_missing_claude_and_ai_off_say_so(self):
-        for ask, why in ((lambda p: "lorem ipsum", "Claude could not judge them"),
+        for ask, why in ((lambda p: "lorem ipsum", "They could not be judged"),
                          (lambda p: (_ for _ in ()).throw(RuntimeError("claude CLI not found")), "claude CLI not found"),
                          (lambda p: json.dumps({"verdict": "maybe"}), "verdict 'maybe'")):
             c = H.judge("2026.11.1", "2026.11.2", dict(NOTES, releases=[dict(NOTES["releases"][0], version="2026.11.2")]),
@@ -218,7 +218,7 @@ class ModelMayOnlyRaise(unittest.TestCase):
             self.assertIn(why, c["reason"])
         c = H.judge("2026.11.1", "2026.11.2", NOTES, NOT_MQTT, use_ai=False, ask=lambda p: self.fail("no claude when AI is off"))
         self.assertEqual((c["status"], c["risk"]), ("unchecked", "yellow"))
-        self.assertIn("AI is off", c["reason"])
+        self.assertIn("Explanations are off", c["reason"])
 
     def test_unreadable_notes_are_never_safe(self):
         c = H.judge("2026.11.1", "2026.11.2", {"ok": False, "error": "could not read the notes of 2026.11.2 (HTTP 500)",

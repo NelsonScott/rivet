@@ -10,7 +10,7 @@ what the earlier ones left empty:
      (quadlets, compose files, projects' package.json / scripts, user units) -> `used_by`;
   3. `claude -p` once per name+kind (the house pattern: the Claude Code CLI on the
      subscription, no API key), cached in know-cache.json. Lines written that way are
-     listed in the row's `ai`, and the UI tags them "AI".
+     listed in the row's `ai`, and the UI tags them "Suggested".
 
 Nothing here may hold up collection: layer 3 runs after state.json is written, with a
 hard budget, and a timeout or a refusal just leaves the line empty (retried after

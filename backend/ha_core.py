@@ -488,9 +488,9 @@ def judge(installed, latest, notes: dict, used: list[str] | None, *, use_ai: boo
                                changes, sorted(use))
             chk["model"] = MODEL
         except Exception as exc:  # noqa: BLE001 - a failed or unreadable answer is "could not check"
-            chk["reason"] = f"Claude could not judge them ({_short(exc, 160)})"
+            chk["reason"] = f"They could not be judged ({_short(exc, 160)})"
     else:
-        chk["reason"] = "AI is off in Preferences, so nobody read them against your setup"
+        chk["reason"] = "Explanations are off in Preferences, so nobody read them against your setup"
     chk["touches"] = touch_rows(verdict["touches"] if verdict else [])
     if verdict is None:
         chk["status"] = "unchecked"
