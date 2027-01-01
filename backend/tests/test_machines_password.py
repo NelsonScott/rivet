@@ -501,6 +501,29 @@ class RealShell(unittest.TestCase):
         f.unlink(missing_ok=True)
         return out
 
+    def left(self, token):
+        """What still runs with `token` in its command line (the writer is a copy of its shell, so it carries the shell's).
+        Waits up to 3 s for a shell that is on its way out, and ends what stays so a failing test leaves nothing itself."""
+        end = time.time() + 3
+        while True:
+            pids = []
+            for p in Path("/proc").iterdir():
+                if p.name.isdigit() and int(p.name) != os.getpid():
+                    try:
+                        if token.encode() in (p / "cmdline").read_bytes():
+                            pids.append(int(p.name))
+                    except OSError:
+                        pass
+            if not pids or time.time() > end:
+                break
+            time.sleep(0.05)
+        for pid in pids:
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
+        return pids
+
     def test_a_step_gets_the_password_through_the_helper_and_nothing_is_left(self):
         for shell in self.SHELLS:
             with self.subTest(shell=shell):
@@ -544,16 +567,32 @@ class RealShell(unittest.TestCase):
         for shell in self.SHELLS:
             for sig in (1, 15):                     # INT is ignored from birth in anything started in the background
                 with self.subTest(shell=shell, sig=sig):
-                    p = subprocess.Popen([*shell, "-c", slow, "rivet"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=self.env)
+                    token = f"rivet-stopped-{os.getpid()}-{shell[0]}-{sig}"
+                    p = subprocess.Popen([*shell, "-c", slow, token], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=self.env)
                     p.stdin.write((CANARY + "\n").encode())
                     p.stdin.close()
                     self.assertEqual(p.stdout.readline(), b"up\n")
                     self.assertEqual(len(list((self.d / "tmp").iterdir())), 1)
                     p.send_signal(sig)
-                    p.stdout.read()                 # the writer loop is gone too, or this would never end
+                    p.stdout.read()
                     p.stdout.close()
                     self.assertEqual(p.wait(10), 128 + sig)
                     self.assertEqual(list((self.d / "tmp").iterdir()), [])
+                    self.assertEqual(self.left(token), [])      # the writer too: its output is /dev/null, the pipe above does not show it
+
+    def test_a_step_that_ends_at_once_leaves_no_shell_behind(self):
+        """2027-01-01: the writer was stopped once, before the folder went. A shell that has only just been started
+        and has not reset its traps yet loses that TERM, finds the FIFO still there and waits in open() for good,
+        with the password in its memory: 72 of 200 such runs under dash, and ten of them on the PC after one night of tests."""
+        for shell in self.SHELLS:
+            with self.subTest(shell=shell):
+                token = f"rivet-at-once-{os.getpid()}-{shell[0]}"
+                for _ in range(40):
+                    cp = subprocess.run([*shell, "-c", MP.PREPARE + "exit 0\n", token], input=(CANARY + "\n").encode(),
+                                        capture_output=True, timeout=20, env=self.env)
+                    self.assertEqual(cp.returncode, 0, cp.stderr)
+                self.assertEqual(self.left(token), [])
+                self.assertEqual(list((self.d / "tmp").iterdir()), [])
 
     def test_the_check_is_one_attempt(self):
         for shell in self.SHELLS:
@@ -580,7 +619,8 @@ class Pins(unittest.TestCase):
             "export LC_ALL=C", "IFS= read -r RIVET_PW", "exec </dev/null",
             'RIVET_D=$(mktemp -d "${TMPDIR:-/tmp}/rivet.XXXXXXXX") || { echo "no private folder could be made here"; exit 78; }',
             "RIVET_W=",
-            'rivet_clean() { if [ -n "$RIVET_W" ]; then kill "$RIVET_W" 2>/dev/null; fi; rm -rf "$RIVET_D"; }',
+            'rivet_clean() { if [ -n "$RIVET_W" ]; then kill "$RIVET_W" 2>/dev/null; fi; rm -rf "$RIVET_D"; '
+            'if [ -n "$RIVET_W" ]; then kill "$RIVET_W" 2>/dev/null; fi; }',      # twice: see the new-shell note above PREPARE
             "trap rivet_clean EXIT", 'trap "exit 129" HUP', 'trap "exit 130" INT', 'trap "exit 143" TERM',
             'mkfifo -m 600 "$RIVET_D/p" || { echo "no private pipe could be made here"; exit 78; }',
             'printf "%s\\n" "#!/bin/sh" "IFS= read -r p < \\"\\${0%/*}/p\\" && printf \\"%s\\\\n\\" \\"\\$p\\"" > "$RIVET_D/askpass"',

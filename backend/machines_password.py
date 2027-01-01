@@ -11,7 +11,8 @@ Where the password is, and where it never is:
   comes back is scrubbed of it before it is shown or logged.
 - On the other machine it is a shell variable that is never exported, and it is handed over through a
   FIFO in a 0700 `mktemp -d` folder: a FIFO holds no data on disk. Next to it lies a two-line helper
-  (SUDO_ASKPASS) without the password in it. A trap removes the folder on every way out.
+  (SUDO_ASKPASS) without the password in it. A trap removes the folder and stops the shell that holds
+  the password on every way out.
 - Why a helper at all: Homebrew's own source (Library/Homebrew/system_command.rb, utils/sudo.sh, bin/brew;
   read on a real Mac, 2026-12-27) drops root's cached login before its first use, so logging in beforehand
   does not help; it clears the environment but lets SUDO_ASKPASS through, and calls `sudo -A` when it is set.
@@ -54,13 +55,18 @@ exit 77
 
 # In front of a step's own script. The writer loop hands the password to whoever opens the FIFO (the
 # helper, once per root command of the step) and waits in open() the rest of the time.
+# rivet_clean stops the writer twice, before and after the folder goes (2027-01-01). A shell that has only
+# just been started and has not reset its traps yet loses a TERM; it then found the FIFO still there and
+# waited in open() for good, with the password in its memory. After `rm -rf` the second TERM meets it in
+# open() with its traps reset, or it has not looked yet and then finds no FIFO. Measured: a step that ends
+# at once left the writer behind in 72 of 200 runs under dash (bash 5 of 200); with the second kill 0 of 1,200.
 PREPARE = r"""
 export LC_ALL=C
 IFS= read -r RIVET_PW
 exec </dev/null
 RIVET_D=$(mktemp -d "${TMPDIR:-/tmp}/rivet.XXXXXXXX") || { echo "no private folder could be made here"; exit 78; }
 RIVET_W=
-rivet_clean() { if [ -n "$RIVET_W" ]; then kill "$RIVET_W" 2>/dev/null; fi; rm -rf "$RIVET_D"; }
+rivet_clean() { if [ -n "$RIVET_W" ]; then kill "$RIVET_W" 2>/dev/null; fi; rm -rf "$RIVET_D"; if [ -n "$RIVET_W" ]; then kill "$RIVET_W" 2>/dev/null; fi; }
 trap rivet_clean EXIT
 trap "exit 129" HUP
 trap "exit 130" INT
